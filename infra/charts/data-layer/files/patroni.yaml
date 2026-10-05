@@ -1,0 +1,57 @@
+# Static Patroni config (OQ30 Option 2). Mounted from a ConfigMap at
+# /etc/patroni/patroni.yml. Nothing environment-specific lives here; the
+# StatefulSet supplies these through environment variables (env overrides YAML):
+#
+#   PATRONI_NAME                       pod name (downward API: metadata.name)
+#   PATRONI_RESTAPI_CONNECT_ADDRESS    $(POD_IP):8008 (downward API: status.podIP)
+#   PATRONI_POSTGRESQL_CONNECT_ADDRESS $(POD_IP):5432
+#   PATRONI_ETCD3_HOSTS                etcd member addresses (chart value)
+#   PATRONI_SUPERUSER_PASSWORD         from the generated Secret
+#   PATRONI_REPLICATION_PASSWORD       from the generated Secret
+#
+# WARNING: everything under bootstrap.dcs is written to etcd ONCE, when the
+# cluster is first initialised. Editing this file afterwards changes nothing.
+# Use `patronictl edit-config`, or tear the cluster down and recreate it.
+
+scope: fyp-pg
+namespace: /service/
+
+restapi:
+  listen: 0.0.0.0:8008
+
+etcd3:
+  protocol: http
+
+bootstrap:
+  dcs:
+    # ttl, loop_wait and retry_timeout are deliberately left at Patroni's
+    # defaults. Laptop timings are never used to tune the baseline.
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        wal_keep_size: 128MB
+  initdb:
+    - encoding: UTF8
+    # Required for pg_rewind; cannot be added to an existing cluster.
+    - data-checksums
+
+postgresql:
+  listen: 0.0.0.0:5432
+  data_dir: /home/postgres/pgdata/data
+  pgpass: /tmp/pgpass
+  authentication:
+    superuser:
+      username: postgres
+    replication:
+      username: replicator
+  # Lab settings: password auth from any pod address. Tighten before EKS.
+  pg_hba:
+    - local all all trust
+    - host all all 127.0.0.1/32 scram-sha-256
+    - host replication replicator 0.0.0.0/0 scram-sha-256
+    - host all all 0.0.0.0/0 scram-sha-256
