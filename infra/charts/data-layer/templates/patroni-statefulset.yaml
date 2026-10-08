@@ -1,0 +1,141 @@
+{{- include "data-layer.guardNamespace" . }}
+{{- $p := .Values.patroni }}
+# Three Patroni members, one per zone. Each pod runs Patroni as PID 1 (D67),
+# which starts and supervises Postgres. Leader election goes through etcd
+# (D62, etcd3 mode), so no Kubernetes RBAC is needed.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: patroni
+  labels:
+    {{- include "data-layer.commonLabels" . | nindent 4 }}
+    {{- include "data-layer.patroni.selectorLabels" . | nindent 4 }}
+spec:
+  serviceName: patroni
+  replicas: {{ $p.replicas }}
+  # Safe: the "initialize" key in etcd lets exactly one member run initdb;
+  # the others wait and clone from it with pg_basebackup.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "data-layer.patroni.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "data-layer.commonLabels" . | nindent 8 }}
+        {{- include "data-layer.patroni.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Restart pods when patroni.yml changes (local settings only; see the
+        # ConfigMap note about bootstrap.dcs).
+        checksum/config: {{ .Files.Get "files/patroni.yml" | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: {{ $p.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        runAsNonRoot: true
+        # Makes the volume group-writable by uid 999. Needed on EBS later;
+        # kind's local-path volumes ignore it, which is harmless.
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              {{- include "data-layer.patroni.selectorLabels" . | nindent 14 }}
+      containers:
+        - name: patroni
+          image: {{ include "data-layer.image" $p.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgresql
+              containerPort: 5432
+            - name: patroni-api
+              containerPort: 8008
+          env:
+            # Order matters: $(POD_IP) below only expands if POD_IP is defined first.
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: PATRONI_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: PATRONI_ETCD3_HOSTS
+              value: {{ include "data-layer.etcd.clientHosts" . | quote }}
+            - name: PATRONI_RESTAPI_CONNECT_ADDRESS
+              value: "$(POD_IP):8008"
+            - name: PATRONI_POSTGRESQL_CONNECT_ADDRESS
+              value: "$(POD_IP):5432"
+            - name: PATRONI_SUPERUSER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $p.credentialsSecret }}
+                  key: superuser-password
+            - name: PATRONI_REPLICATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $p.credentialsSecret }}
+                  key: replication-password
+            # Lets `kubectl exec ... -- patronictl list` work without -c.
+            - name: PATRONICTL_CONFIG_FILE
+              value: /etc/patroni/patroni.yml
+          # /readiness: 200 on the leader, or on a replica that is streaming
+          # and within maximum_lag_on_failover of the leader.
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: patroni-api
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # /liveness: 200 while Patroni's HA loop is running; 503 once the
+          # last loop is older than ttl (leader) or 2*ttl (replica). It runs no
+          # SQL, so a long pg_basebackup or pg_rewind does not fail it.
+          # 6 x 10 s = 60 s before a restart, deliberately looser than the
+          # docs' 30 s example so a slow loop on a loaded laptop is not killed.
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: patroni-api
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - name: pgdata
+              mountPath: /home/postgres/pgdata
+            - name: config
+              mountPath: /etc/patroni
+              readOnly: true
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: config
+          configMap:
+            name: patroni-config
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ $p.shmSize }}
+  # One PVC per pod (pgdata-patroni-0, -1, -2). PGDATA is the "data"
+  # subdirectory so initdb can create it with the 0700 mode Postgres demands.
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+        labels:
+          {{- include "data-layer.patroni.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $p.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $p.storage.size }}

@@ -1,3 +1,4 @@
+# infra/charts/data-layer/values.yaml
 # Defaults shared by every environment.
 # Environment files (values-local.yaml, values-eks.yaml) override only what differs.
 # Every image is pulled by digest (R5). An empty digest fails the render on purpose.
@@ -10,7 +11,7 @@ etcd:
   replicas: 3              # D62: one member per zone. Must stay odd.
   clusterToken: fyp-etcd
   # Keeps etcd's history from growing without limit while Patroni rewrites
-  # its leader key every loop_wait. Proposed default, see OQ42.
+  # its leader key every loop_wait. D80.
   autoCompaction:
     mode: periodic
     retention: "1h"
@@ -29,3 +30,21 @@ patroni:
     repository: public.ecr.aws/i6w7o2q3/fyp/patroni
     tag: ""
     digest: ""
+  replicas: 3              # one member per zone (1 leader + 2 replicas)
+  # D78: created by infra/scripts/create-secrets.sh, never by the chart.
+  credentialsSecret: patroni-credentials
+  # Patroni is PID 1 (D67). On SIGTERM it stops Postgres and releases the
+  # leader key; 30 s is enough on an idle cluster. Check the logs on deletion.
+  terminationGracePeriodSeconds: 30
+  storage:
+    size: 2Gi
+    storageClassName: ""   # empty = cluster default
+  # Postgres uses /dev/shm for parallel query; the container default is 64Mi.
+  # This memory counts against the memory limit below.
+  shmSize: 256Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

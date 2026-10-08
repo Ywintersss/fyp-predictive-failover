@@ -1,0 +1,16 @@
+{{- include "data-layer.guardNamespace" . }}
+# D68: one static patroni.yml for every pod, mounted at /etc/patroni/patroni.yml.
+# Per-pod values (name, addresses) and passwords come from env vars in the
+# StatefulSet, which override the file.
+# Reminder: bootstrap.dcs is copied into etcd once, at initdb. Editing it here
+# later changes nothing; use `patronictl edit-config` instead.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: patroni-config
+  labels:
+    {{- include "data-layer.commonLabels" . | nindent 4 }}
+    {{- include "data-layer.patroni.selectorLabels" . | nindent 4 }}
+data:
+  patroni.yml: |
+    {{- .Files.Get "files/patroni.yaml" | nindent 4 }}

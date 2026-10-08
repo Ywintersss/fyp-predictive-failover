@@ -51,7 +51,7 @@ app.kubernetes.io/component: dcs
 {{- join "," $members -}}
 {{- end -}}
 
-{{/* Client endpoints for etcdctl and, later, PATRONI_ETCD3_HOSTS: host:2379,host:2379,... */}}
+{{/* Client endpoints for etcdctl and PATRONI_ETCD3_HOSTS: host:2379,host:2379,... */}}
 {{- define "data-layer.etcd.clientHosts" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $hosts := list -}}
@@ -59,4 +59,9 @@ app.kubernetes.io/component: dcs
 {{- $hosts = append $hosts (printf "%s:2379" (include "data-layer.etcd.memberHost" (dict "i" $i "ns" $ns))) -}}
 {{- end -}}
 {{- join "," $hosts -}}
+{{- end -}}
+
+{{- define "data-layer.patroni.selectorLabels" -}}
+app.kubernetes.io/name: patroni
+app.kubernetes.io/component: database
 {{- end -}}
