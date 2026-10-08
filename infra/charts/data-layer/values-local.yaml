@@ -1,0 +1,19 @@
+# kind cluster "fyp" (infra/local/kind-fyp.yaml)
+# helm upgrade --install data-layer infra/charts/data-layer -n data --create-namespace -f infra/charts/data-layer/values-local.yaml
+
+etcd:
+  image:
+    # Fill in from:
+    #   docker buildx imagetools inspect gcr.io/etcd-development/etcd:v3.6.14
+    # Use the top-level "Digest:" line (the index), and check the manifest
+    # list includes linux/amd64 and linux/arm64 (D75).
+    digest: "sha256:a491baeaa0cb0c9cd89c0062ac44ece53886e3e5bddad18d2daf36678ce665b6"
+  storage:
+    storageClassName: standard   # kind's local-path provisioner
+
+patroni:
+  image:
+    # Local-only build (amd64). Replace with the CI index digest before any
+    # recorded run. This digest must never appear in a recorded run.
+    tag: 17-4.1.5-e9ed956
+    digest: "sha256:e9b4bb01a56011845deaf5b9ee214604b89096153c58362155fba9d10429ae12"

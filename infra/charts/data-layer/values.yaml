@@ -1,0 +1,31 @@
+# Defaults shared by every environment.
+# Environment files (values-local.yaml, values-eks.yaml) override only what differs.
+# Every image is pulled by digest (R5). An empty digest fails the render on purpose.
+
+etcd:
+  image:
+    repository: gcr.io/etcd-development/etcd
+    tag: v3.6.14           # D77: latest 3.6 patch on 8 Oct 2026
+    digest: ""             # index digest (amd64 + arm64), set in the environment file
+  replicas: 3              # D62: one member per zone. Must stay odd.
+  clusterToken: fyp-etcd
+  # Keeps etcd's history from growing without limit while Patroni rewrites
+  # its leader key every loop_wait. Proposed default, see OQ42.
+  autoCompaction:
+    mode: periodic
+    retention: "1h"
+  storage:
+    size: 1Gi
+    storageClassName: ""   # empty = cluster default
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+patroni:
+  image:
+    repository: public.ecr.aws/i6w7o2q3/fyp/patroni
+    tag: ""
+    digest: ""

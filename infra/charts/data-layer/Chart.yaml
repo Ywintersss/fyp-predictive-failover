@@ -1,0 +1,6 @@
+apiVersion: v2
+name: data-layer
+description: etcd and Patroni (PostgreSQL 17) for the FYP predictive failover testbed. Written in-house (D61).
+type: application
+version: 0.1.0
+appVersion: "17-4.1.5"

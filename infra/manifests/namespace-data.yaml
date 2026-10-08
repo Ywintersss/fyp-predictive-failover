@@ -1,0 +1,11 @@
+# D76: the data layer (etcd, Patroni, later PgBouncer) lives in namespace "data".
+# Applied by infra/scripts/create-secrets.sh before the Secret is created,
+# because the Secret must exist before the Helm release that reads it.
+# Kept outside the Helm chart on purpose: "helm uninstall" must never delete
+# the namespace, the Secret inside it, or Helm's own release record.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data
+  labels:
+    app.kubernetes.io/part-of: data-layer

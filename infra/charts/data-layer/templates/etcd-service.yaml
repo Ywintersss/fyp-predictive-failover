@@ -1,0 +1,28 @@
+{{- include "data-layer.guardNamespace" . }}
+# Headless Service: gives each etcd pod a stable DNS name
+# (etcd-0.etcd.data.svc.cluster.local) instead of one load-balanced IP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: etcd
+  labels:
+    {{- include "data-layer.commonLabels" . | nindent 4 }}
+    {{- include "data-layer.etcd.selectorLabels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  # Peers must resolve each other BEFORE any of them is Ready, because an
+  # etcd member only becomes Ready once quorum exists. Without this the
+  # cluster waits for itself forever.
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "data-layer.etcd.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: client
+      port: 2379
+      targetPort: client
+    - name: peer
+      port: 2380
+      targetPort: peer
+    - name: metrics
+      port: 2381
+      targetPort: metrics

@@ -1,0 +1,107 @@
+{{- include "data-layer.guardNamespace" . }}
+{{- $e := .Values.etcd }}
+{{- $ns := .Release.Namespace }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: etcd
+  labels:
+    {{- include "data-layer.commonLabels" . | nindent 4 }}
+    {{- include "data-layer.etcd.selectorLabels" . | nindent 4 }}
+spec:
+  serviceName: etcd
+  replicas: {{ $e.replicas }}
+  # Start all members at once. The default (OrderedReady) deadlocks: etcd-0
+  # is not Ready until quorum exists, and etcd-1 will not start until etcd-0
+  # is Ready.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "data-layer.etcd.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "data-layer.commonLabels" . | nindent 8 }}
+        {{- include "data-layer.etcd.selectorLabels" . | nindent 8 }}
+    spec:
+      # One member per zone. DoNotSchedule means a member stays Pending rather
+      # than doubling up in a zone, which would hide a broken spread.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              {{- include "data-layer.etcd.selectorLabels" . | nindent 14 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: etcd
+          image: {{ include "data-layer.image" $e.image | quote }}
+          imagePullPolicy: IfNotPresent
+          # The image is distroless (no shell), so no "sh -c". Kubernetes
+          # itself expands $(POD_NAME) inside command arguments.
+          command: ["/usr/local/bin/etcd"]
+          args:
+            - --name=$(POD_NAME)
+            - --data-dir=/var/lib/etcd/data
+            - --listen-client-urls=http://0.0.0.0:2379
+            - --advertise-client-urls=http://$(POD_NAME).etcd.{{ $ns }}.svc.cluster.local:2379
+            - --listen-peer-urls=http://0.0.0.0:2380
+            - --initial-advertise-peer-urls=http://$(POD_NAME).etcd.{{ $ns }}.svc.cluster.local:2380
+            - --listen-metrics-urls=http://0.0.0.0:2381
+            - --initial-cluster={{ include "data-layer.etcd.initialCluster" . }}
+            # Only read on first start. Once the data dir holds a member, etcd
+            # ignores the initial-* flags, so restarts rejoin normally.
+            - --initial-cluster-state=new
+            - --initial-cluster-token={{ $e.clusterToken }}
+            - --auto-compaction-mode={{ $e.autoCompaction.mode }}
+            - --auto-compaction-retention={{ $e.autoCompaction.retention }}
+            - --logger=zap
+            - --log-outputs=stderr
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Lets "kubectl exec etcd-0 -- etcdctl ..." work without flags.
+            - name: ETCDCTL_ENDPOINTS
+              value: {{ include "data-layer.etcd.clientHosts" . | quote }}
+          ports:
+            - name: client
+              containerPort: 2379
+            - name: peer
+              containerPort: 2380
+            - name: metrics
+              containerPort: 2381
+          # /readyz and /livez (etcd 3.6+) on the metrics port.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 3
+          # Generous on purpose: a restart during bootstrap or a short quorum
+          # loss must not turn into a kill loop.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml $e.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/etcd
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $e.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $e.storage.size }}
