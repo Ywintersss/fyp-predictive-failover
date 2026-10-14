@@ -1,0 +1,195 @@
+# Builds the in-house Patroni image (D63, D67) for linux/amd64 and linux/arm64
+# and pushes it to ECR Public (D71, D75). Triggers and skip rule: D87.
+#
+# CI never edits values files (D73). After a build, copy the index digest from
+# the run summary into infra/charts/data-layer/values-local.yaml by hand.
+#
+# Setup, once: infra/scripts/bootstrap-ci-role.sh (creates the AWS role and
+# sets the AWS_CI_ROLE_ARN and AWS_ACCOUNT_ID repository variables).
+name: patroni-image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/images/patroni/**"
+  # Manual run: always builds, ignoring the cosmetic filter.
+  # Use it after changing this workflow, or if a previous build failed.
+  workflow_dispatch:
+
+# One image build at a time; a second push waits instead of racing the first.
+concurrency:
+  group: patroni-image
+  cancel-in-progress: false
+
+env:
+  IMAGE: public.ecr.aws/i6w7o2q3/fyp/patroni
+  ECR_REPOSITORY: fyp/patroni
+  CONTEXT: infra/images/patroni
+
+jobs:
+  decide:
+    # Manual runs started from another branch are refused here.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.filter.outputs.build }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history, so the filter can reach github.event.before
+
+      - name: Decide whether this push needs a new image
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "### Change filter: build (manual run, filter bypassed)" >> "$GITHUB_STEP_SUMMARY"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          decision=$(.github/scripts/image-change-filter.sh "$BEFORE" "$GITHUB_SHA" "$CONTEXT" 2> reasons.txt)
+          {
+            echo "### Change filter: $decision"
+            sed 's/^/- /' reasons.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$decision" = "build" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Work out the tag (D73 rule)
+        id: tag
+        if: steps.filter.outputs.build == 'true'
+        run: |
+          dockerfile="$CONTEXT/Dockerfile"
+          pg_major=$(sed -nE 's/^ARG PG_BASE=postgres:([0-9]+)-.*/\1/p' "$dockerfile")
+          patroni=$(sed -nE 's/^ARG PATRONI_VERSION=([^[:space:]]+).*/\1/p' "$dockerfile")
+          if [ -z "$pg_major" ] || [ -z "$patroni" ]; then
+            echo "::error::Could not read PG_BASE or PATRONI_VERSION from $dockerfile"
+            exit 1
+          fi
+          # Fixed 7 characters, so the same commit always gives the same tag.
+          tag="${pg_major}-${patroni}-${GITHUB_SHA::7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Tag: \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # lets this job ask GitHub for an OIDC token to give to AWS
+    env:
+      TAG: ${{ needs.decide.outputs.tag }}
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@v5
+
+      - name: Get short-lived AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          aws-region: us-east-1 # the ECR Public API exists only in us-east-1
+          role-session-name: patroni-image-${{ github.run_id }}
+
+      - name: Refuse to overwrite an existing tag
+        run: |
+          if out=$(aws ecr-public describe-images --repository-name "$ECR_REPOSITORY" \
+                     --image-ids imageTag="$TAG" 2>&1); then
+            echo "::error::Tag $TAG already exists in ECR Public. Tags are never overwritten (D73)."
+            exit 1
+          elif grep -q ImageNotFoundException <<< "$out"; then
+            echo "Tag $TAG is free."
+          else
+            # Any other error (network, permissions) must stop the run:
+            # pushing without knowing could overwrite a tag.
+            echo "$out"
+            echo "::error::Could not check whether $TAG exists"
+            exit 1
+          fi
+
+      - name: Register QEMU so this amd64 runner can build arm64
+        uses: docker/setup-qemu-action@v4
+
+      - name: Start a BuildKit builder that can build several platforms
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ECR Public
+        run: |
+          aws ecr-public get-login-password \
+            | docker login --username AWS --password-stdin public.ecr.aws
+
+      - name: Build both platforms and push
+        run: |
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE:$TAG" \
+            --metadata-file "$RUNNER_TEMP/build-meta.json" \
+            --push \
+            "$CONTEXT"
+
+      - name: Check the pushed index lists both platforms
+        id: index
+        run: |
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build-meta.json")
+          case "$digest" in sha256:*) ;; *) echo "::error::No digest in build metadata"; exit 1 ;; esac
+          # Reading by digest proves the registry really holds this index.
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" > "$RUNNER_TEMP/index.json"
+          for arch in amd64 arm64; do
+            if ! jq -e --arg a "$arch" \
+                 'any(.manifests[]; .platform.os == "linux" and .platform.architecture == $a)' \
+                 "$RUNNER_TEMP/index.json" > /dev/null; then
+              echo "::error::linux/$arch is missing from the index (D75)"
+              exit 1
+            fi
+          done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Run each platform once and record versions
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          ref="$IMAGE@$DIGEST"
+          {
+            echo "## Patroni image built"
+            echo
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Tag | \`$TAG\` |"
+            echo "| **Index digest (copy this)** | \`$DIGEST\` |"
+            echo "| Full reference | \`$ref\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            pg=$(docker run --rm --platform "linux/$arch" --entrypoint postgres "$ref" --version)
+            pa=$(docker run --rm --platform "linux/$arch" --entrypoint patroni "$ref" --version)
+            echo "| linux/$arch | $pg; $pa |" >> "$GITHUB_STEP_SUMMARY"
+            docker run --rm --platform "linux/$arch" --entrypoint cat "$ref" \
+              /opt/patroni/requirements.lock > "$RUNNER_TEMP/requirements-$arch.lock"
+          done
+          {
+            echo
+            echo "<details><summary>Python packages (requirements.lock, arm64)</summary>"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/requirements-arm64.lock"
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! diff -q "$RUNNER_TEMP/requirements-amd64.lock" "$RUNNER_TEMP/requirements-arm64.lock" > /dev/null; then
+            echo "::warning::amd64 and arm64 resolved different Python packages; see the diff below"
+            diff "$RUNNER_TEMP/requirements-amd64.lock" "$RUNNER_TEMP/requirements-arm64.lock" || true
+          fi

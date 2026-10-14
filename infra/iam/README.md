@@ -1,0 +1,1 @@
+### This directory is a config record for AWS github actions OIDC provider and role
