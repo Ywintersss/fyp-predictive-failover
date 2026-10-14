@@ -173,11 +173,23 @@ jobs:
             echo "| **Index digest (copy this)** | \`$DIGEST\` |"
             echo "| Full reference | \`$ref\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+          # Run each platform by its OWN manifest digest, not the index digest.
+          # Docker's local store keeps one image per reference; pulling the
+          # index digest twice (amd64, then arm64) fails with
+          # "cannot overwrite digest".
           for arch in amd64 arm64; do
-            pg=$(docker run --rm --platform "linux/$arch" --entrypoint postgres "$ref" --version)
-            pa=$(docker run --rm --platform "linux/$arch" --entrypoint patroni "$ref" --version)
-            echo "| linux/$arch | $pg; $pa |" >> "$GITHUB_STEP_SUMMARY"
-            docker run --rm --platform "linux/$arch" --entrypoint cat "$ref" \
+            pdigest=$(jq -r --arg a "$arch" \
+              '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' \
+              "$RUNNER_TEMP/index.json")
+            if ! [[ "$pdigest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Expected one linux/$arch manifest digest, got: $pdigest"
+              exit 1
+            fi
+            pref="$IMAGE@$pdigest"
+            pg=$(docker run --rm --platform "linux/$arch" --entrypoint postgres "$pref" --version)
+            pa=$(docker run --rm --platform "linux/$arch" --entrypoint patroni "$pref" --version)
+            echo "| linux/$arch | \`$pdigest\` (do not copy); $pg; $pa |" >> "$GITHUB_STEP_SUMMARY"
+            docker run --rm --platform "linux/$arch" --entrypoint cat "$pref" \
               /opt/patroni/requirements.lock > "$RUNNER_TEMP/requirements-$arch.lock"
           done
           {
