@@ -1,11 +1,16 @@
 # Builds the in-house Patroni image (D63, D67) for linux/amd64 and linux/arm64
-# and pushes it to ECR Public (D71, D75). Triggers and skip rule: D87.
+# and pushes it to ECR Public (D71, D75). Decision register: D73 and the entries that follow it.
 #
 # CI never edits values files (D73). After a build, copy the index digest from
 # the run summary into infra/charts/data-layer/values-local.yaml by hand.
 #
-# Setup, once: infra/scripts/bootstrap-ci-role.sh (creates the AWS role and
-# sets the AWS_CI_ROLE_ARN and AWS_ACCOUNT_ID repository variables).
+# Setup, once: the OIDC provider and IAM role are created in the IAM console
+# from the JSON in infra/iam/, and the AWS_CI_ROLE_ARN and AWS_ACCOUNT_ID
+# repository variables are set with `gh variable set`.
+#
+# Actions are pinned by full commit SHA (D73); the comment names the release.
+# To update one: git ls-remote --tags https://github.com/<owner>/<action> and
+# take the commit of the new release.
 name: patroni-image
 
 on:
@@ -40,7 +45,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Check out the pushed commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0 # full history, so the filter can reach github.event.before
 
@@ -94,10 +99,10 @@ jobs:
       TAG: ${{ needs.decide.outputs.tag }}
     steps:
       - name: Check out the pushed commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Get short-lived AWS credentials through OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
           allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
@@ -121,10 +126,10 @@ jobs:
           fi
 
       - name: Register QEMU so this amd64 runner can build arm64
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Start a BuildKit builder that can build several platforms
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to ECR Public
         run: |

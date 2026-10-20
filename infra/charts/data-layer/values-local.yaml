@@ -13,7 +13,7 @@ etcd:
 
 patroni:
   image:
-    # Local-only build (amd64). Replace with the CI index digest before any
-    # recorded run. This digest must never appear in a recorded run.
+    # Patroni image 17-4.1.5-4ee3b14 (D90): PostgreSQL 17.11, Patroni 4.1.5, psycopg 3.3.6
+    # Built by CI (D87) for linux/amd64 + linux/arm64. This is the INDEX digest; never paste a platform digest here.
     tag: 17-4.1.5-e9ed956
-    digest: "sha256:e9b4bb01a56011845deaf5b9ee214604b89096153c58362155fba9d10429ae12"
+    digest: "sha256:f72885b5a2c87edd9ba4c2b8d9c14f8b1568dda6551350c5b021168cc63a3455"
