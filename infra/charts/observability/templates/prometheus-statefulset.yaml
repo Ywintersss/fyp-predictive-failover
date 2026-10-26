@@ -1,0 +1,110 @@
+{{- include "observability.guards" . -}}
+# One Prometheus pod with its own persistent volume (D93).
+# A StatefulSet, not a Deployment, because:
+#   - its PVC (data-prometheus-0) is kept on `helm uninstall` and on scale-down,
+#     and is reattached on reinstall;
+#   - it never starts a second pod on the same data before the first has
+#     stopped, which a Deployment's rolling update would do.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: prometheus
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "prometheus") | nindent 4 }}
+spec:
+  serviceName: prometheus
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "observability.selectorLabels" (dict "root" . "component" "prometheus") | nindent 6 }}
+  # Explicit, although these are the defaults: deleting or scaling the
+  # StatefulSet never deletes the metrics volume.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  template:
+    metadata:
+      labels:
+        {{- include "observability.labels" (dict "root" . "component" "prometheus") | nindent 8 }}
+      annotations:
+        # A change to prometheus.yml restarts the pod on `helm upgrade` (as D83).
+        checksum/config: {{ .Files.Get "files/prometheus.yml" | sha256sum }}
+    spec:
+      # Prometheus only scrapes static addresses; it never talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      # Placement: D92 on kind (values-local.yaml), empty elsewhere.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.prometheus.uid }}
+        runAsGroup: {{ .Values.prometheus.uid }}
+        fsGroup: {{ .Values.prometheus.uid }}
+        seccompProfile:
+          type: RuntimeDefault
+      # Time to finish writing the head block before the kill.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: prometheus
+          image: {{ include "observability.image" .Values.prometheus.image }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time={{ .Values.prometheus.retention.time }}
+            - --storage.tsdb.retention.size={{ .Values.prometheus.retention.size }}
+            - --web.listen-address=:9090
+          ports:
+            - name: web
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: web
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: web
+            # Replaying a large write-ahead log after a restart can take a while.
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.prometheus.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "observability.selectorLabels" (dict "root" . "component" "prometheus") | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.prometheus.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.prometheus.storage.size }}

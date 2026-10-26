@@ -1,0 +1,8 @@
+apiVersion: v2
+name: observability
+description: Prometheus and Grafana for the FYP predictive failover cluster (D91). Written in-house; official images pinned by index digest.
+type: application
+version: 0.1.0
+# Prometheus LTS version / Grafana version. Informational only: the digests in
+# the values files decide what actually runs.
+appVersion: "prom-3.13.2_graf-13.2.4"

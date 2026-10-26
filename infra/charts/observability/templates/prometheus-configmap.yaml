@@ -1,0 +1,10 @@
+{{- include "observability.guards" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "prometheus") | nindent 4 }}
+data:
+  prometheus.yml: |-
+    {{- .Files.Get "files/prometheus.yml" | nindent 4 }}

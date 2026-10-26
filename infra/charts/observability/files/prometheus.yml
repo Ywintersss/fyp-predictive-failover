@@ -1,0 +1,54 @@
+# Prometheus configuration, mounted from ConfigMap `prometheus-config`.
+# A change to this file changes the pod's checksum annotation, so
+# `helm upgrade` restarts Prometheus. Its data stays on the volume.
+#
+# Targets are static (Q3 Option 1): the six StatefulSet pod DNS names are
+# stable (D77, D83) and the cluster always has exactly 3 Patroni + 3 etcd pods.
+# Each target gets a `pod` label so panels can show "patroni-0" instead of
+# the full DNS name.
+
+global:
+  # 5 s so a leader change shows on the dashboard within about 5 to 10 s.
+  scrape_interval: 5s
+  # Below the interval, so a scrape of a paused node gives up before the next one starts.
+  scrape_timeout: 3s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # Prometheus watching itself (TSDB size, scrape durations).
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          pod: prometheus-0
+
+  # Patroni REST API, port 8008 (D83).
+  - job_name: patroni
+    metrics_path: /metrics
+    # Prometheus 3 refuses a scrape whose Content-Type it cannot read unless a
+    # fallback is set. Patroni sends plain text, so name that format explicitly.
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets: ["patroni-0.patroni.data.svc.cluster.local:8008"]
+        labels:
+          pod: patroni-0
+      - targets: ["patroni-1.patroni.data.svc.cluster.local:8008"]
+        labels:
+          pod: patroni-1
+      - targets: ["patroni-2.patroni.data.svc.cluster.local:8008"]
+        labels:
+          pod: patroni-2
+
+  # etcd client port, plain HTTP on 2379 (D77).
+  - job_name: etcd
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["etcd-0.etcd.data.svc.cluster.local:2379"]
+        labels:
+          pod: etcd-0
+      - targets: ["etcd-1.etcd.data.svc.cluster.local:2379"]
+        labels:
+          pod: etcd-1
+      - targets: ["etcd-2.etcd.data.svc.cluster.local:2379"]
+        labels:
+          pod: etcd-2

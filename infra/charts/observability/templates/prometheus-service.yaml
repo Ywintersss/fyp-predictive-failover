@@ -1,0 +1,19 @@
+{{- include "observability.guards" . -}}
+# Headless Service: gives the StatefulSet pod a stable DNS name
+# (prometheus-0.prometheus.monitoring.svc.cluster.local) and is the address
+# Grafana's datasource uses. With one replica, the Service name resolves
+# straight to that pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "prometheus") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "observability.selectorLabels" (dict "root" . "component" "prometheus") | nindent 4 }}
+  ports:
+    - name: web
+      port: 9090
+      targetPort: web

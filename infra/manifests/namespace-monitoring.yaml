@@ -1,0 +1,11 @@
+# Namespace for the observability chart (Prometheus and Grafana).
+# Defined here, never inside the chart, so `helm uninstall observability`
+# cannot delete the namespace, the Grafana Secret or Helm's release record
+# (same rule as D79 for `data`).
+# Applied by infra/scripts/create-grafana-secret.sh before it creates the Secret.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/part-of: fyp-predictive-failover

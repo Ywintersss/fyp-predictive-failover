@@ -1,0 +1,55 @@
+# Defaults shared by every environment.
+# Environment-specific values (digests, storage class, kind-only placement)
+# live in values-local.yaml (and later values-eks.yaml).
+#
+# The chart refuses to render unless:
+#   - the release namespace is `monitoring` (D79 pattern), and
+#   - every image digest is `sha256:` followed by 64 hex characters (D64 pattern).
+
+prometheus:
+  image:
+    repository: quay.io/prometheus/prometheus
+    # Set per environment. Left empty here so a missing digest fails at
+    # `helm template`, not at image pull.
+    digest: ""
+  # The Prometheus image runs as `nobody`. Set explicitly instead of relying
+  # on the image default (same approach as uid 999 in D83).
+  uid: 65534
+  retention:
+    time: 15d
+    # Kept below the volume size: the write-ahead log and compaction need headroom.
+    size: 4GB
+  storage:
+    size: 5Gi
+    # Empty means the cluster's default StorageClass.
+    storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+grafana:
+  image:
+    repository: docker.io/grafana/grafana
+    digest: ""
+  uid: 472
+  # Secret created by infra/scripts/create-grafana-secret.sh.
+  adminSecretName: grafana-admin
+  # Lets someone open dashboards without logging in (read-only Viewer role).
+  # Off by default; values-local.yaml decides for kind.
+  anonymousViewer: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+
+# Pod placement for both Prometheus and Grafana.
+# Empty by default. D92 (control-plane node) is kind-only, so it is set in
+# values-local.yaml and must never leak into EKS values.
+placement:
+  nodeSelector: {}
+  tolerations: []

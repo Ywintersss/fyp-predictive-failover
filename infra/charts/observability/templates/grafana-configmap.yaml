@@ -1,0 +1,50 @@
+{{- include "observability.guards" . -}}
+# Grafana provisioning: what Grafana loads from files at start-up, instead of
+# being clicked together in the UI. Grafana is stateless (emptyDir), so these
+# files are the only lasting copy of its setup.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "grafana") | nindent 4 }}
+data:
+  datasources.yaml: |-
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.{{ .Release.Namespace }}.svc.cluster.local:9090
+        isDefault: true
+        editable: false
+        jsonData:
+          # Matches the scrape interval, so Grafana never asks for a finer
+          # step than Prometheus actually has data for.
+          timeInterval: 5s
+  dashboards.yaml: |-
+    apiVersion: 1
+    providers:
+      - name: fyp
+        folder: FYP
+        type: file
+        # Read-only in the UI: edits must go into the chart's JSON file,
+        # otherwise they vanish on the next pod restart.
+        allowUiUpdates: false
+        disableDeletion: true
+        updateIntervalSeconds: 30
+        options:
+          path: /etc/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "grafana") | nindent 4 }}
+data:
+{{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
+  {{ base $path }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}

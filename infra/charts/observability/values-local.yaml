@@ -1,0 +1,30 @@
+# kind cluster values. Install with:
+#   helm install observability infra/charts/observability \
+#     -n monitoring -f infra/charts/observability/values-local.yaml
+
+prometheus:
+  image:
+    # quay.io/prometheus/prometheus:v3.13.2 (3.13 LTS), index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 21 Oct 2026.
+    digest: sha256:508729e0e2d18e11fd742a5a5ca70e557b940a93948c3c95fd0123a6fd538b69
+  storage:
+    # kind's local-path class. It does not enforce the size; retention.size is the real cap.
+    storageClassName: standard
+
+grafana:
+  image:
+    # docker.io/grafana/grafana:13.2.4, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 21 Oct 2026.
+    digest: sha256:dbbc38ea21103cefb50396340cd88afec779c7e070b0a7bf5a75b4ce46651d3f
+  # Grafana is only reachable through `kubectl port-forward` on this machine.
+  anonymousViewer: true
+
+# D92: run on fyp-control-plane, which hosts no Patroni or etcd pod,
+# so pausing a worker never takes monitoring down with it.
+placement:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
