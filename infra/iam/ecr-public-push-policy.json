@@ -11,7 +11,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "PushAndCheckFypPatroniOnly",
+      "Sid": "PushAndCheckFypServicesImages",
       "Effect": "Allow",
       "Action": [
         "ecr-public:BatchCheckLayerAvailability",
@@ -21,7 +21,12 @@
         "ecr-public:PutImage",
         "ecr-public:DescribeImages"
       ],
-      "Resource": "arn:aws:ecr-public::149536466796:repository/fyp/patroni"
+      "Resource": [
+        "arn:aws:ecr-public::149536466796:repository/fyp/patroni",
+        "arn:aws:ecr-public::149536466796:repository/fyp/pgbouncer",
+        "arn:aws:ecr-public::149536466796:repository/fyp/wallet-services",
+        "arn:aws:ecr-public::149536466796:repository/fyp/loadgen"
+      ]
     }
   ]
 }
