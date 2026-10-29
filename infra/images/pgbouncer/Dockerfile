@@ -11,22 +11,6 @@
 #   docker buildx imagetools inspect public.ecr.aws/docker/library/debian:trixie-slim
 ARG DEBIAN_BASE=public.ecr.aws/docker/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
-# ---------------------------------------------------------------- key stage
-# Fetches the apt.postgresql.org signing key and refuses it unless its
-# fingerprint is the one published on https://www.postgresql.org/download/linux/debian/.
-# curl and gnupg stay in this stage and never reach the final image.
-FROM ${DEBIAN_BASE} AS pgdg-key
-ARG PGDG_FINGERPRINT=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
- && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL -o /pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
- && fpr=$(gpg --show-keys --with-colons /pgdg.asc | awk -F: '$1 == "fpr" {print $10; exit}') \
- && if [ "$fpr" != "$PGDG_FINGERPRINT" ]; then \
-      echo "PGDG key fingerprint is $fpr, expected $PGDG_FINGERPRINT" >&2; exit 1; \
-    fi
-
-# ---------------------------------------------------------------- final image
 FROM ${DEBIAN_BASE}
 
 # The build fails unless `pgbouncer --version` reports exactly this version.
@@ -40,16 +24,13 @@ ARG PGBOUNCER_VERSION=1.26.1
 ARG PGBOUNCER_UID=100
 ARG PGBOUNCER_GID=102
 
-COPY --from=pgdg-key /pgdg.asc /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
-
-# The repository line is the one documented for apt.postgresql.org (manual
-# setup), on this image's own codename. ca-certificates is needed for HTTPS.
+# Repository setup by its documented method: postgresql-common (from Debian's
+# own signed archive, and a dependency of pgbouncer anyway) ships
+# apt.postgresql.org.sh and the PGDG signing keyring, so no key is fetched over
+# the network. The script reads the codename from /etc/os-release.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && . /etc/os-release \
- && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
-      > /etc/apt/sources.list.d/pgdg.list \
- && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates postgresql-common \
+ && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
  && apt-get install -y --no-install-recommends pgbouncer \
  && rm -rf /var/lib/apt/lists/*
 
