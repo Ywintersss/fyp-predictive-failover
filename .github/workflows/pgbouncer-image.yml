@@ -1,0 +1,211 @@
+# Builds the in-house PgBouncer image (D122) for linux/amd64 and linux/arm64
+# and pushes it to ECR Public (D71, D75). Same structure as patroni-image.yml
+# (D87, D88).
+#
+# CI never edits values files (D73). After a build, pin the index digest with
+#   infra/scripts/pin-image.sh fyp/pgbouncer <tag>
+# which writes it into infra/charts/db-routing/values-local.yaml (D131).
+#
+# Setup, once: the ECR Public repository fyp/pgbouncer exists in us-east-1,
+# and the IAM role's permission policy (infra/iam/ecr-public-push-policy.json)
+# lists it. AWS_CI_ROLE_ARN and AWS_ACCOUNT_ID are the same repository
+# variables the Patroni workflow uses.
+#
+# Actions are pinned by full commit SHA (D73); the comment names the release.
+# To update one: git ls-remote --tags https://github.com/<owner>/<action> and
+# take the commit of the new release.
+name: pgbouncer-image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/images/pgbouncer/**"
+  # Manual run: always builds, ignoring the cosmetic filter.
+  # Use it after changing this workflow, or if a previous build failed.
+  workflow_dispatch:
+
+# One image build at a time; a second push waits instead of racing the first.
+concurrency:
+  group: pgbouncer-image
+  cancel-in-progress: false
+
+env:
+  IMAGE: public.ecr.aws/i6w7o2q3/fyp/pgbouncer
+  ECR_REPOSITORY: fyp/pgbouncer
+  CONTEXT: infra/images/pgbouncer
+
+jobs:
+  decide:
+    # Manual runs started from another branch are refused here.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.filter.outputs.build }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0 # full history, so the filter can reach github.event.before
+
+      - name: Decide whether this push needs a new image
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "### Change filter: build (manual run, filter bypassed)" >> "$GITHUB_STEP_SUMMARY"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          decision=$(.github/scripts/image-change-filter.sh "$BEFORE" "$GITHUB_SHA" "$CONTEXT" 2> reasons.txt)
+          {
+            echo "### Change filter: $decision"
+            sed 's/^/- /' reasons.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$decision" = "build" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Work out the tag
+        id: tag
+        if: steps.filter.outputs.build == 'true'
+        run: |
+          dockerfile="$CONTEXT/Dockerfile"
+          version=$(sed -nE 's/^ARG PGBOUNCER_VERSION=([^[:space:]]+).*/\1/p' "$dockerfile")
+          if [ -z "$version" ]; then
+            echo "::error::Could not read PGBOUNCER_VERSION from $dockerfile"
+            exit 1
+          fi
+          # Fixed 7 characters, so the same commit always gives the same tag.
+          tag="${version}-${GITHUB_SHA::7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Tag: \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # lets this job ask GitHub for an OIDC token to give to AWS
+    env:
+      TAG: ${{ needs.decide.outputs.tag }}
+      VERSION: ${{ needs.decide.outputs.version }}
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Get short-lived AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          aws-region: us-east-1 # the ECR Public API exists only in us-east-1
+          role-session-name: pgbouncer-image-${{ github.run_id }}
+
+      - name: Refuse to overwrite an existing tag
+        run: |
+          if out=$(aws ecr-public describe-images --repository-name "$ECR_REPOSITORY" \
+                     --image-ids imageTag="$TAG" 2>&1); then
+            echo "::error::Tag $TAG already exists in ECR Public. Tags are never overwritten (D73)."
+            exit 1
+          elif grep -q ImageNotFoundException <<< "$out"; then
+            echo "Tag $TAG is free."
+          else
+            # Any other error (network, permissions) must stop the run:
+            # pushing without knowing could overwrite a tag.
+            echo "$out"
+            echo "::error::Could not check whether $TAG exists"
+            exit 1
+          fi
+
+      - name: Register QEMU so this amd64 runner can build arm64
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Start a BuildKit builder that can build several platforms
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to ECR Public
+        run: |
+          aws ecr-public get-login-password \
+            | docker login --username AWS --password-stdin public.ecr.aws
+
+      - name: Build both platforms and push
+        run: |
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE:$TAG" \
+            --metadata-file "$RUNNER_TEMP/build-meta.json" \
+            --push \
+            "$CONTEXT"
+
+      - name: Check the pushed index lists both platforms
+        id: index
+        run: |
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build-meta.json")
+          case "$digest" in sha256:*) ;; *) echo "::error::No digest in build metadata"; exit 1 ;; esac
+          # Reading by digest proves the registry really holds this index.
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" > "$RUNNER_TEMP/index.json"
+          for arch in amd64 arm64; do
+            if ! jq -e --arg a "$arch" \
+                 'any(.manifests[]; .platform.os == "linux" and .platform.architecture == $a)' \
+                 "$RUNNER_TEMP/index.json" > /dev/null; then
+              echo "::error::linux/$arch is missing from the index (D75)"
+              exit 1
+            fi
+          done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Run each platform once and check the version
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          ref="$IMAGE@$DIGEST"
+          {
+            echo "## PgBouncer image built"
+            echo
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Tag | \`$TAG\` |"
+            echo "| PGBOUNCER_VERSION | \`$VERSION\` |"
+            echo "| **Index digest (pin this)** | \`$DIGEST\` |"
+            echo "| Full reference | \`$ref\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Run each platform by its OWN manifest digest, not the index digest.
+          # Docker's local store keeps one image per reference; pulling the
+          # index digest twice (amd64, then arm64) fails with
+          # "cannot overwrite digest".
+          for arch in amd64 arm64; do
+            pdigest=$(jq -r --arg a "$arch" \
+              '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' \
+              "$RUNNER_TEMP/index.json")
+            if ! [[ "$pdigest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Expected one linux/$arch manifest digest, got: $pdigest"
+              exit 1
+            fi
+            pref="$IMAGE@$pdigest"
+            pv=$(docker run --rm --platform "linux/$arch" "$pref" pgbouncer --version | head -n 1)
+            pkg=$(docker run --rm --platform "linux/$arch" "$pref" cat /opt/pgbouncer/VERSION)
+            echo "| linux/$arch | \`$pdigest\` (do not pin); $pv; package \`$pkg\` |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$pv" != "PgBouncer $VERSION" ]; then
+              echo "::error::linux/$arch reports '$pv', expected 'PgBouncer $VERSION'"
+              exit 1
+            fi
+            case "$pkg" in
+              "$VERSION"-*) ;;
+              *) echo "::error::linux/$arch package version '$pkg' does not start with $VERSION-"; exit 1 ;;
+            esac
+          done
