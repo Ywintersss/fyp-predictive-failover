@@ -1,0 +1,14 @@
+# kind cluster values for the db-routing chart (D107).
+# Skeleton created in P4-S1 Phase A so that infra/scripts/pin-image.sh has a
+# file to pin into; the rest of the chart (and the kind placement) arrives in
+# Phase B.
+#
+# Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
+
+haproxy:
+  image:
+    digest: ""
+
+pgbouncer:
+  image:
+    digest: ""
