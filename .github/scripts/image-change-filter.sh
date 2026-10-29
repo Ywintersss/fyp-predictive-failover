@@ -18,7 +18,7 @@
 #   - *.md files are cosmetic (they never enter the image).
 #   - Added, deleted or chmod-changed files always build.
 #
-# Try it locally:  infra/scripts/image-change-filter.sh HEAD~1 HEAD infra/images/patroni
+# Try it locally:  .github/scripts/image-change-filter.sh HEAD~1 HEAD infra/images/patroni
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then

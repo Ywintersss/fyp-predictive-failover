@@ -1,3 +1,12 @@
 # Shell scripts must keep LF endings or the container fails with
 # "/bin/sh^M: bad interpreter" if anyone checks out on Windows.
 *.sh text eol=lf
+# Files that end up inside an image or a ConfigMap, or are parsed by tools
+# that reject CR (HAProxy, PgBouncer, Helm, GitHub Actions, the IAM console).
+*.cfg text eol=lf
+*.ini text eol=lf
+*.conf text eol=lf
+Dockerfile text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf

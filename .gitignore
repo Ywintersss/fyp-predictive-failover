@@ -1,1 +1,5 @@
 docs/evidence
+
+# Windows "downloaded from the internet" markers (NTFS alternate data streams
+# copied into WSL). Never part of the project.
+*:Zone.Identifier
