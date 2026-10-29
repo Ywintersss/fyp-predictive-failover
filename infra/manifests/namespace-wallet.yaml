@@ -1,0 +1,12 @@
+# The wallet services (built in the application repository) live in namespace
+# "wallet". Applied by infra/scripts/create-wallet-secrets.sh before the
+# Secret wallet-db-credentials is created, because the Secret must exist
+# before the Helm release that reads it.
+# Kept outside every Helm chart on purpose (D79): "helm uninstall" must never
+# delete the namespace, the Secret inside it, or Helm's own release record.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wallet
+  labels:
+    app.kubernetes.io/part-of: fyp-predictive-failover

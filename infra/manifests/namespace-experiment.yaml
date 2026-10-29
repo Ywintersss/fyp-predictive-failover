@@ -1,0 +1,10 @@
+# The load generator and experiment jobs (later steps) live in namespace
+# "experiment". Applied by infra/scripts/bootstrap-local.sh.
+# Kept outside every Helm chart on purpose (D79): "helm uninstall" must never
+# delete the namespace or Helm's own release record.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: experiment
+  labels:
+    app.kubernetes.io/part-of: fyp-predictive-failover
