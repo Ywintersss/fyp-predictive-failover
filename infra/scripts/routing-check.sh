@@ -7,7 +7,8 @@
 #                      the pod that answered and pg_is_in_recovery()
 #   read               ten separate connections to HAProxy :5001
 #   watch [SECONDS]    the write query once a second (default 300 s, or until
-#                      Ctrl-C): timestamp, pod and recovery flag, or the error
+#                      Ctrl-C): timestamp, attempt duration in ms, pod and
+#                      recovery flag, or the error
 #   pgbouncer          SHOW CONFIG and SHOW DATABASES on PgBouncer's admin
 #                      console as pgbouncer_stats, then one login attempt as
 #                      wallet_writer on wallet_rw, showing the error text
@@ -182,12 +183,15 @@ read)
 watch)
   pod_map
   echo "watch: ${HAPROXY_HOST}:5000 once a second for ${SECONDS_ARG} s (Ctrl-C stops). Times are UTC, from the pod."
+  echo "columns: attempt start, attempt duration (connect + query), result"
   # The loop runs inside the pod and ends on its own after SECONDS, so it
   # cannot outlive an interrupted kubectl exec for long.
   # shellcheck disable=SC2016
   superuser_pgpass | in_pod 'end=$(( $(date +%s) + $3 ))
 while [ "$(date +%s)" -lt "$end" ]; do
-  printf "%s  " "$(date -u +%H:%M:%S.%3N)"; '"${PSQL_ONE}"'
+  t0=$(date +%s%3N); ts=$(date -u +%H:%M:%S.%3N)
+  r=$('"${PSQL_ONE}"')
+  printf "%s  %5sms  %s\n" "$ts" "$(( $(date +%s%3N) - t0 ))" "$r"
   sleep 1
 done' 5000 "${QUERY}" "${SECONDS_ARG}" | name_ips
   ;;
