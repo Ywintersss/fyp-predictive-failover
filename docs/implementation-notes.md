@@ -101,3 +101,44 @@ what changed, and any choice the brief did not fix.
 
 **Deviations:**
 - Release `db-routing` is at revision 2 (`helm upgrade`), not revision 1 from a single `helm install`, because of the fix above.
+
+## 2026-10-30 · P4-S1 · Phase C
+
+**Approved before this phase:** Phase B. Tag `p4-s1-b-chart` on `9e92856`. No logging change; the steady-state check uses HAProxy's stats CSV, not log counts.
+
+**What changed:**
+- `infra/scripts/routing-check.sh` (new). Modes `write`, `read`, `watch [s]`, `pgbouncer` (from the brief), plus `stats` and `steady [s]` (the user's steady-state rule).
+  - psql runs in a Patroni pod, container `patroni`. Passwords are piped from the Secrets into the pod on stdin and live only in a mode-0600 pgpass file there, removed on exit. They are never a local file, an argument or output.
+  - Kubeconfig rule 2: `KUBECONFIG` if set, otherwise a private kubeconfig from `kind get kubeconfig --name fyp`, removed by a trap.
+  - `PSQL_POD` picks the pod psql runs in. The switchover `watch` ran from `patroni-1`, which took no part in it.
+  - shellcheck clean.
+
+**Cluster rebuilt at the user's instruction:** `kind delete cluster --name fyp`, then a fresh `bootstrap-local.sh` (exit 0). This overrides the brief's rule 3 for this one action only. All Phase C checks ran on that cluster, and `db-routing` is at revision 1.
+
+**New rule (user, Phase C item 6):** after any change to Secret `data/pgbouncer-auth`, run `kubectl -n data rollout restart deploy/pgbouncer`. PgBouncer reads `userlist.txt` only at start and on RELOAD, and this chart has no `admin_users`, so a restart is the only way the new file is read.
+
+**Choices this brief did not fix:**
+1. **`steady` pass rule:** the user set the rule. It passes when, for every server in `patroni_primary` and `patroni_replicas`, `lastchg` at the end is at least the window and `chkdown` and the status are unchanged, with no MAINT status, on the same HAProxy pod (UID compared). An increase in `chkfail` (failed checks that did not reach `fall`) is printed as a note, not a failure. The brief asks for such checks to be reported, and the user's rule did not make them fail.
+2. **DNS changes come from the log, not the CSV.** HAProxy fills the CSV `addr` column only with `stats show-legends`. Adding that would change `haproxy.cfg` and restart HAProxy (revision 2). So `steady` fails if any unprefixed log line in the window matches `changed its IP|resolution|DNS|maintenance`. A resolution failure also shows as `MAINT (resolution)` in the status, which the CSV rule already catches.
+3. **The unprefixed log stream** is the lines that do not start with `[`. The `[WARNING] (pid) :` stderr copies are excluded (Phase B open question 1).
+4. **`watch` defaults to 300 s** and its loop runs inside the pod with its own end time. An interrupted `kubectl exec` without a TTY can leave the remote process running, so the time limit keeps it from outliving the interruption for long.
+5. **`pgbouncer` mode also tries one `wallet_writer` login** on `wallet_rw`, so check 4's error comes from the same script.
+
+**Mistake and fix:**
+- The first `steady` run used `continue` outside a loop in awk, which gawk refuses. The verdict step failed and printed `RESULT: FAIL`, even though the tables showed no change.
+- I replaced it with `next` and tested the verdict offline: the real tables pass, and synthetic changes (chkdown, MAINT, a missing server) fail. Then I re-ran the full 600 s window, which passed.
+- The failed run is kept as `docs/evidence/20261030-171605-p4s1-c-steady-run1-awk-bug.txt`.
+
+**Results** (evidence under `docs/evidence/20261030-17*-p4s1-c-*.txt`):
+- Guards: wrong namespace, a tag for each image, and an empty digest are all refused.
+- `write`: leader `patroni-2`, `f`.
+- `read`: 5 + 5 over `patroni-0` and `patroni-1`, all `t`.
+- `pgbouncer`: config values as set. `wallet_rw` uses port 5000 and `wallet_ro` uses 5001. The `wallet_writer` login is refused by PostgreSQL: PgBouncer logs `server login failed: FATAL password authentication failed`, and PostgreSQL logs `Role "wallet_writer" does not exist`.
+- Switchover `patroni-2` → `patroni-0` (approved): one failed write (a 2 s connect timeout), then `patroni-0` `f`. In `patroni_primary`, `patroni-0` went UP at 09:14:48.354 and `patroni-2` went DOWN at 09:14:49.653, an overlap of about 1.30 s. These are kind timings, not measurements.
+- Steady 600 s: PASS, with zero log lines and no chkfail change.
+- Idempotency: second bootstrap exit 0. Pod UIDs, restarts, Secret resourceVersions and Helm revisions are identical, and the wallet secrets report "no write made".
+
+**Read-only reports (user items 4 and 5):**
+- The `patroni` Service is headless with `publishNotReadyAddresses: true`. The Patroni readiness probe is `GET /readiness` on `patroni-api`, with initial delay 5 s, period 10 s, timeout 5 s, failureThreshold 3 and successThreshold 1.
+- PgBouncer: `auth_type scram-sha-256`. `userlist.txt` holds plaintext passwords (3 users, 48 characters each, no SCRAM verifiers).
+- PgBouncer live values: `server_check_delay 30`, `server_check_query` empty, `server_idle_timeout 600`, `server_lifetime 3600`, `server_reset_query DISCARD ALL`. All of these are the defaults.
