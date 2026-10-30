@@ -1,0 +1,83 @@
+{{- include "db-routing.guards" . -}}
+# One HAProxy (D105). It holds no state: its whole configuration is the
+# haproxy-config ConfigMap.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: haproxy
+  labels:
+    {{- include "db-routing.labels" (dict "root" . "component" "haproxy") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "db-routing.selectorLabels" (dict "root" . "component" "haproxy") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "db-routing.labels" (dict "root" . "component" "haproxy") | nindent 8 }}
+      annotations:
+        # Restart HAProxy when haproxy.cfg changes (D83 pattern). A restart
+        # cuts every pooled connection, so no change is made just before a run.
+        checksum/haproxy-cfg: {{ .Files.Get "files/haproxy.cfg" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      # Placement: control-plane on kind (values-local.yaml), empty elsewhere.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.haproxy.uid }}
+        runAsGroup: {{ .Values.haproxy.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: haproxy
+          image: {{ include "db-routing.image" .Values.haproxy.image }}
+          imagePullPolicy: IfNotPresent
+          # The image's entrypoint adds -W -db (master-worker, foreground).
+          args: ["haproxy", "-f", "/etc/haproxy/haproxy.cfg"]
+          ports:
+            - name: pg-write
+              containerPort: 5000
+            - name: pg-read
+              containerPort: 5001
+            - name: stats
+              containerPort: 8404
+          # /healthz answers while HAProxy runs, whatever the backends' state.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: stats
+            periodSeconds: 5
+          # Lenient: about a minute of failures before a restart, so a slow
+          # laptop never restarts HAProxy mid-demonstration. A restart cuts
+          # every connection and looks exactly like a failover.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: stats
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.haproxy.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/haproxy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: haproxy-config

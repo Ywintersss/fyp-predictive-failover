@@ -1,0 +1,16 @@
+{{- include "db-routing.guards" . -}}
+# The services' only database endpoint:
+#   pgbouncer.data.svc.cluster.local:6432, database wallet_rw or wallet_ro.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer
+  labels:
+    {{- include "db-routing.labels" (dict "root" . "component" "pgbouncer") | nindent 4 }}
+spec:
+  selector:
+    {{- include "db-routing.selectorLabels" (dict "root" . "component" "pgbouncer") | nindent 4 }}
+  ports:
+    - name: pgbouncer
+      port: 6432
+      targetPort: pgbouncer

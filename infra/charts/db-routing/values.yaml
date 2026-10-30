@@ -1,0 +1,54 @@
+# Defaults shared by every environment.
+# Environment-specific values (digests, kind-only placement) live in
+# values-local.yaml (and later values-eks.yaml).
+#
+# The chart refuses to render unless:
+#   - the release namespace is `data` (D79 pattern), and
+#   - every image digest is `sha256:` followed by 64 hex characters (D64 pattern).
+#
+# The routing settings fixed by the decision register (ports, health checks,
+# timeouts) are in files/haproxy.cfg and files/pgbouncer.ini, not here, so
+# they cannot be changed per environment by accident.
+
+haproxy:
+  image:
+    # Official image, 3.4 LTS, from ECR Public's Docker Official Images mirror (D71).
+    repository: public.ecr.aws/docker/library/haproxy
+    # Set per environment. Left empty here so a missing digest fails at
+    # `helm template`, not at image pull.
+    digest: ""
+  # The official image runs as user `haproxy`, uid 99 / gid 99. Set explicitly
+  # instead of relying on the image default (same approach as D83).
+  uid: 99
+  gid: 99
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+pgbouncer:
+  image:
+    # In-house image (D122), built by .github/workflows/pgbouncer-image.yml.
+    repository: public.ecr.aws/i6w7o2q3/fyp/pgbouncer
+    digest: ""
+  # The Debian package creates `postgres`, uid 100 / gid 102; the image build
+  # fails if that ever changes (infra/images/pgbouncer/Dockerfile).
+  uid: 100
+  gid: 102
+  # Secret created by infra/scripts/create-wallet-secrets.sh (D127).
+  authSecretName: pgbouncer-auth
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+# Pod placement for both HAProxy and PgBouncer.
+# Empty by default. The control-plane placement is kind-only, so it is set in
+# values-local.yaml and must never leak into EKS values.
+placement:
+  nodeSelector: {}
+  tolerations: []

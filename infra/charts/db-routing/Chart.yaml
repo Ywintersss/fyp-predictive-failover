@@ -1,0 +1,8 @@
+apiVersion: v2
+name: db-routing
+description: HAProxy and PgBouncer between the wallet services and Patroni (D105, D107). Written in-house; images pinned by index digest.
+type: application
+version: 0.1.0
+# HAProxy LTS version / PgBouncer version. Informational only: the digests in
+# the values files decide what actually runs.
+appVersion: "haproxy-3.4.7_pgbouncer-1.26.1"

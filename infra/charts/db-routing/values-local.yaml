@@ -1,7 +1,6 @@
-# kind cluster values for the db-routing chart (D107).
-# Skeleton created in P4-S1 Phase A so that infra/scripts/pin-image.sh has a
-# file to pin into; the rest of the chart (and the kind placement) arrives in
-# Phase B.
+# kind cluster values. Install with:
+#   helm install db-routing infra/charts/db-routing \
+#     -n data -f infra/charts/db-routing/values-local.yaml
 #
 # Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
 
@@ -16,3 +15,14 @@ pgbouncer:
     # public.ecr.aws/i6w7o2q3/fyp/pgbouncer:1.26.1-d421fb6, index lists linux/amd64 + linux/arm64.
     # Checked with `docker buildx imagetools inspect` on 30 Oct 2026.
     digest: sha256:de1e3306a5817dac1ef16786a427d44d87411a5e03ed065fb6bb9c61e12d246d
+
+# Every worker hosts a Patroni pod, so a crash test that pauses a worker must
+# not take the routing layer down with the primary. Run on fyp-control-plane,
+# which hosts no Patroni or etcd pod (same pattern as D92).
+placement:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule

@@ -1,0 +1,88 @@
+{{- include "db-routing.guards" . -}}
+# One PgBouncer (D105). Configuration from the pgbouncer-config ConfigMap,
+# passwords from the pgbouncer-auth Secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer
+  labels:
+    {{- include "db-routing.labels" (dict "root" . "component" "pgbouncer") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "db-routing.selectorLabels" (dict "root" . "component" "pgbouncer") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "db-routing.labels" (dict "root" . "component" "pgbouncer") | nindent 8 }}
+      annotations:
+        # Restart PgBouncer when pgbouncer.ini changes (D83 pattern). A restart
+        # drops every client connection, so no change is made just before a run.
+        checksum/pgbouncer-ini: {{ .Files.Get "files/pgbouncer.ini" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      # Placement: control-plane on kind (values-local.yaml), empty elsewhere.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.pgbouncer.uid }}
+        runAsGroup: {{ .Values.pgbouncer.gid }}
+        # Group owner of the mounted Secret files, so mode 0440 lets
+        # PgBouncer read userlist.txt and nobody else.
+        fsGroup: {{ .Values.pgbouncer.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pgbouncer
+          image: {{ include "db-routing.image" .Values.pgbouncer.image }}
+          imagePullPolicy: IfNotPresent
+          # The image's entrypoint runs `exec pgbouncer $PGBOUNCER_CONFIG`.
+          env:
+            - name: PGBOUNCER_CONFIG
+              value: /etc/pgbouncer/pgbouncer.ini
+          ports:
+            - name: pgbouncer
+              containerPort: 6432
+          readinessProbe:
+            tcpSocket:
+              port: pgbouncer
+            periodSeconds: 5
+          # Lenient, as for HAProxy: a restart drops every client connection.
+          livenessProbe:
+            tcpSocket:
+              port: pgbouncer
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.pgbouncer.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pgbouncer
+              readOnly: true
+            # A directory mount, never subPath, so Secret updates reach the
+            # pod (PgBouncer rereads the file on RELOAD or restart).
+            - name: auth
+              mountPath: /etc/pgbouncer-auth
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: pgbouncer-config
+        - name: auth
+          secret:
+            secretName: {{ .Values.pgbouncer.authSecretName }}
+            defaultMode: 0440

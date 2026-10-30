@@ -1,0 +1,10 @@
+{{- include "db-routing.guards" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: haproxy-config
+  labels:
+    {{- include "db-routing.labels" (dict "root" . "component" "haproxy") | nindent 4 }}
+data:
+  haproxy.cfg: |-
+    {{- .Files.Get "files/haproxy.cfg" | nindent 4 }}

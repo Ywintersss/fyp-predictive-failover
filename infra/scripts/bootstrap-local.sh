@@ -7,7 +7,10 @@
 #   4. wait for one Patroni leader and two streaming replicas
 #   5. namespace `monitoring` + Grafana Secret (create-grafana-secret.sh)
 #   6. Helm release `observability`: Prometheus + Grafana (D91)
-#   7. evidence snapshot                       (gate-snapshot.sh, D85)
+#   7. namespace `experiment`                  (D132)
+#   8. namespace `wallet` + wallet Secrets     (create-wallet-secrets.sh, D127)
+#   9. Helm release `db-routing`: HAProxy + PgBouncer (D105, D107)
+#  10. evidence snapshot                       (gate-snapshot.sh, D85)
 #
 # Idempotent: every step skips what already exists. Helm releases are only
 # ever INSTALLED, never upgraded, so re-running this can never roll the
@@ -26,6 +29,8 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 KIND_CONFIG="${REPO_ROOT}/infra/local/kind-fyp.yaml"
 DATA_CHART="${REPO_ROOT}/infra/charts/data-layer"
 OBS_CHART="${REPO_ROOT}/infra/charts/observability"
+ROUTING_CHART="${REPO_ROOT}/infra/charts/db-routing"
+MANIFESTS="${REPO_ROOT}/infra/manifests"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
 PATRONI_WAIT_SECONDS=600
 
@@ -40,7 +45,7 @@ done
 docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop first."
 
 # ---------------------------------------------------------------- 1. cluster
-step "1/7 kind cluster '${CLUSTER}'"
+step "1/10 kind cluster '${CLUSTER}'"
 if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
   echo "Cluster '${CLUSTER}' already exists; skipping create."
 else
@@ -58,11 +63,11 @@ echo "Using context: $(kubectl config current-context)"
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 
 # ---------------------------------------------------------------- 2. data secret
-step "2/7 Namespace 'data' and Patroni Secret"
+step "2/10 Namespace 'data' and Patroni Secret"
 "${SCRIPTS}/create-secrets.sh"
 
 # ---------------------------------------------------------------- 3. data-layer
-step "3/7 Helm release 'data-layer'"
+step "3/10 Helm release 'data-layer'"
 if helm status data-layer -n data >/dev/null 2>&1; then
   echo "Release data-layer already installed; skipping (never upgraded here, D83)."
 else
@@ -71,7 +76,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 4. wait for Patroni
-step "4/7 Waiting for etcd and Patroni"
+step "4/10 Waiting for etcd and Patroni"
 kubectl -n data rollout status statefulset/etcd --timeout=300s
 kubectl -n data rollout status statefulset/patroni --timeout="${PATRONI_WAIT_SECONDS}s"
 
@@ -99,11 +104,11 @@ while :; do
 done
 
 # ---------------------------------------------------------------- 5. grafana secret
-step "5/7 Namespace 'monitoring' and Grafana Secret"
+step "5/10 Namespace 'monitoring' and Grafana Secret"
 "${SCRIPTS}/create-grafana-secret.sh"
 
 # ---------------------------------------------------------------- 6. observability
-step "6/7 Helm release 'observability'"
+step "6/10 Helm release 'observability'"
 if helm status observability -n monitoring >/dev/null 2>&1; then
   echo "Release observability already installed; skipping (use helm upgrade on purpose)."
 else
@@ -113,8 +118,28 @@ fi
 kubectl -n monitoring rollout status statefulset/prometheus --timeout=300s
 kubectl -n monitoring rollout status deployment/grafana --timeout=300s
 
-# ---------------------------------------------------------------- 7. evidence
-step "7/7 Evidence snapshot"
+# ---------------------------------------------------------------- 7. experiment namespace
+step "7/10 Namespace 'experiment'"
+kubectl apply -f "${MANIFESTS}/namespace-experiment.yaml"
+
+# ---------------------------------------------------------------- 8. wallet secrets
+step "8/10 Namespace 'wallet' and wallet Secrets"
+# Applies namespace-wallet.yaml itself; writes nothing when nothing is missing.
+"${SCRIPTS}/create-wallet-secrets.sh"
+
+# ---------------------------------------------------------------- 9. db-routing
+step "9/10 Helm release 'db-routing'"
+if helm status db-routing -n data >/dev/null 2>&1; then
+  echo "Release db-routing already installed; skipping (use helm upgrade on purpose)."
+else
+  helm install db-routing "${ROUTING_CHART}" -n data \
+    -f "${ROUTING_CHART}/values-local.yaml"
+fi
+kubectl -n data rollout status deployment/haproxy --timeout=300s
+kubectl -n data rollout status deployment/pgbouncer --timeout=300s
+
+# ---------------------------------------------------------------- 10. evidence
+step "10/10 Evidence snapshot"
 "${SCRIPTS}/gate-snapshot.sh" bootstrap
 
 cat <<'EOF'

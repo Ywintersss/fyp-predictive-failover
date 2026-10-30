@@ -1,0 +1,24 @@
+{{- include "db-routing.guards" . -}}
+# PgBouncer connects here; services never do (D105).
+#   haproxy.data.svc.cluster.local:5000  writes (current primary)
+#   haproxy.data.svc.cluster.local:5001  reads (replicas)
+#   haproxy.data.svc.cluster.local:8404  /healthz, /metrics, /stats
+apiVersion: v1
+kind: Service
+metadata:
+  name: haproxy
+  labels:
+    {{- include "db-routing.labels" (dict "root" . "component" "haproxy") | nindent 4 }}
+spec:
+  selector:
+    {{- include "db-routing.selectorLabels" (dict "root" . "component" "haproxy") | nindent 4 }}
+  ports:
+    - name: pg-write
+      port: 5000
+      targetPort: pg-write
+    - name: pg-read
+      port: 5001
+      targetPort: pg-read
+    - name: stats
+      port: 8404
+      targetPort: stats
