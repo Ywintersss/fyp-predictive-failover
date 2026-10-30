@@ -48,3 +48,56 @@ what changed, and any choice the brief did not fix.
 ## 2026-10-29 · P4-S1 · Phase A (correction to choice 5 above)
 
 - **Choice 5 is replaced.** The Dockerfile no longer fetches the PGDG key in a separate stage. It installs `postgresql-common` from Debian's signed archive, which `pgbouncer` depends on anyway, and runs its `/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y`. That is the documented method the brief names, and it uses the keyring that ships in the package. The earlier reason given ("would also need lsb-release") was wrong: the script reads `/etc/os-release`. Trust now rests on Debian's archive key, not on a fingerprint typed into the Dockerfile. The resulting image is the same (PgBouncer 1.26.1, package `1.26.1-1.pgdg13+1`, uid 100 and gid 102, about 200 MB, no curl or gnupg), and both platforms pass the gates.
+
+## 2026-10-30 · P4-S1 · Phase B
+
+**User decisions on 30 Oct 2026:**
+- Phase A approved, and the tag `p4-s1-a-image` placed on `d421fb6`.
+- Skeleton values file approved. The 200 MB image accepted.
+- For PgBouncer: an explicit `unix_socket_dir` (empty or /tmp), no logfile, and, if the auth volume has a `defaultMode`, `fsGroup 102` with mode 0440.
+- `readOnlyRootFilesystem` stays off.
+
+**Before the work started:**
+- The user pinned `fyp/pgbouncer:1.26.1-d421fb6` but not HAProxy. At the user's request, `pin-image.sh haproxy 3.4.7` was run (commit `d3c94bb`, with both pins).
+- The pinned PgBouncer image was pulled and checked: PgBouncer 1.26.1, package `1.26.1-1.pgdg13+1`, uid 100 and gid 102, index lists amd64 and arm64.
+
+**What changed:** the `db-routing` chart (`2754dd1`), the newline and checksum fix (see below), and bootstrap steps 7 to 9. The release `db-routing` is installed on kind with the user's agreement.
+
+**Choices the brief did not fix:**
+1. **Routing values live in `files/haproxy.cfg` and `files/pgbouncer.ini`, not in `values.yaml`.** They are fixed by the register, so an environment's values file cannot change them by accident. `values.yaml` holds only images, uids, resources and placement.
+2. **Resolvers:**
+   - `timeout resolve 1s` and `timeout retry 1s`, which are the 3.4 defaults made explicit.
+   - `hold nx`, `hold refused`, `hold timeout` and `hold other` are all 5s, so DNS alone marks a server DOWN only after 5 s of failures. That is longer than the health-check detection of about 2 s, so the checks decide.
+   - `hold valid` is not set. Checked against the 3.4.7 manual (`doc/configuration.txt`, tag v3.4.7): `hold valid` "applies only to do-resolve actions... does not affect dynamic resolution of servers".
+   - `resolve-prefer ipv4`, because kind is IPv4-only.
+3. **No per-connection logs.** `log global` and `option log-health-checks` are set in `defaults`, and every frontend has `no log`.
+4. **`global maxconn 1000`.** This bounds memory under the 256Mi limit. The only clients are PgBouncer (at most 20 server connections) and the check scripts.
+5. **The stats frontend has its own short timeouts** (`timeout client 10s`, `timeout http-request 5s`), so the 30m TCP defaults don't apply to HTTP probes.
+6. **The read backend has no `on-marked-down shutdown-sessions`.** D105 names it for the write backend only. A replica promoted to leader keeps serving existing read sessions correctly.
+7. **PgBouncer pools:**
+   - `default_pool_size 10` and `max_client_conn 200`.
+   - `min_pool_size 0` and `reserve_pool_size 0`, so every server connection after a failover is opened on demand and is part of the measured recovery.
+   - At most 20 server connections, against PostgreSQL's `max_connections` of 100 (the Patroni default; not set in `patroni.yaml`).
+8. **No `admin_users`.** The admin console is read-only, through `stats_users = pgbouncer_stats`. A Secret update reaches the pod file, but PgBouncer rereads it only on RELOAD or restart. Without an admin user, that means a restart (`kubectl rollout restart deployment/pgbouncer`).
+9. **PgBouncer keeps `log_connections` and `log_disconnections` at their defaults (on).** Unlike HAProxy, PgBouncer's connection lines show server logins and closes around a failover, which is the evidence wanted. The services pool their own connections, so the volume stays low.
+10. **The ConfigMap is mounted as a directory at `/etc/pgbouncer`, and the Secret at `/etc/pgbouncer-auth`.** Keeping them separate means neither hides the other.
+11. **HAProxy config at `/etc/haproxy/haproxy.cfg`, with `args` set,** rather than mounting over `/usr/local/etc/haproxy`, which holds the image's `errors/` directory. The image's entrypoint still adds `-W -db`.
+12. **Probes:**
+    - Readiness every 5 s.
+    - Liveness after 10 s, every 10 s, with a 5 s timeout and 6 failures allowed, so about a minute of failure before a restart.
+    - HAProxy probes `/healthz` (`monitor-uri`), which answers 200 whatever the backends' state. PgBouncer probes TCP 6432.
+
+**Mistake and fix:**
+- **The first install (revision 1) crash-looped HAProxy:** "Missing LF on last line". The ConfigMap templates used `|-`, which strips the file's final newline, and HAProxy 3.4 refuses that. My static check missed it, because the Python extraction I used to pull the file out of the render added a newline back.
+- **The fix:** `|` instead of `|-`, and the checksum annotations now hash the rendered ConfigMap template (Grafana's pattern) instead of `files/*`. That way a template-only change also rolls the pods. Applied with `helm upgrade db-routing` (revision 2) to the release just installed. `data-layer` and `observability` were not touched.
+- **The re-check:** it now compares the extracted file byte for byte with `files/*` (both identical) and runs `haproxy -c` on that exact file (exit 0).
+
+**Found during the install:**
+- The kind cluster had been recreated on 30 Oct 2026 at 14:25, by the bootstrap from before steps 7 to 9 existed (`docs/evidence/20261030-142531-bootstrap.txt`). So the `wallet` namespace and both wallet Secrets from Phase A were gone, and PgBouncer waited on a missing `pgbouncer-auth`.
+- `namespace-experiment.yaml` was applied and `create-wallet-secrets.sh` was run (all four passwords generated, both Secrets created), exactly as the new bootstrap steps 7 and 8 do.
+- The current leader is `patroni-0`.
+
+**Observation for Phase C:** `kubectl logs deploy/haproxy` shows every health-check line twice. One copy comes from the stdout logger. The other is the same message as `[WARNING] (pid) :` on stderr, which HAProxy prints because it runs in the foreground. The Phase C count must use one of the two, not both.
+
+**Deviations:**
+- Release `db-routing` is at revision 2 (`helm upgrade`), not revision 1 from a single `helm install`, because of the fix above.
