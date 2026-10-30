@@ -6,5 +6,5 @@ metadata:
   labels:
     {{- include "db-routing.labels" (dict "root" . "component" "haproxy") | nindent 4 }}
 data:
-  haproxy.cfg: |-
+  haproxy.cfg: |
     {{- .Files.Get "files/haproxy.cfg" | nindent 4 }}

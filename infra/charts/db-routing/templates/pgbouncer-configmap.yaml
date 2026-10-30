@@ -6,5 +6,5 @@ metadata:
   labels:
     {{- include "db-routing.labels" (dict "root" . "component" "pgbouncer") | nindent 4 }}
 data:
-  pgbouncer.ini: |-
+  pgbouncer.ini: |
     {{- .Files.Get "files/pgbouncer.ini" | nindent 4 }}

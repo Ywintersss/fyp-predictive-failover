@@ -17,9 +17,9 @@ spec:
       labels:
         {{- include "db-routing.labels" (dict "root" . "component" "pgbouncer") | nindent 8 }}
       annotations:
-        # Restart PgBouncer when pgbouncer.ini changes (D83 pattern). A restart
+        # Restart PgBouncer when its rendered ConfigMap changes (D83 pattern). A restart
         # drops every client connection, so no change is made just before a run.
-        checksum/pgbouncer-ini: {{ .Files.Get "files/pgbouncer.ini" | sha256sum }}
+        checksum/pgbouncer-config: {{ include (print $.Template.BasePath "/pgbouncer-configmap.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
       # Placement: control-plane on kind (values-local.yaml), empty elsewhere.

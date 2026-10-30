@@ -17,9 +17,9 @@ spec:
       labels:
         {{- include "db-routing.labels" (dict "root" . "component" "haproxy") | nindent 8 }}
       annotations:
-        # Restart HAProxy when haproxy.cfg changes (D83 pattern). A restart
+        # Restart HAProxy when its rendered ConfigMap changes (D83 pattern). A restart
         # cuts every pooled connection, so no change is made just before a run.
-        checksum/haproxy-cfg: {{ .Files.Get "files/haproxy.cfg" | sha256sum }}
+        checksum/haproxy-config: {{ include (print $.Template.BasePath "/haproxy-configmap.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
       # Placement: control-plane on kind (values-local.yaml), empty elsewhere.
