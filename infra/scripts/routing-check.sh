@@ -88,7 +88,7 @@ runner_pod() {
   if [[ -n "${PSQL_POD:-}" ]]; then echo "${PSQL_POD}"; return; fi
   kubectl -n "${NS}" get pods -l app.kubernetes.io/name=patroni \
     --field-selector=status.phase=Running \
-    -o go-template='{{range .items}}{{.metadata.name}}{{"\n"}}{{end}}' | head -n 1
+    -o go-template='{{range .items}}{{.metadata.name}}{{"\n"}}{{end}}' | awk 'NR == 1'  # not head: an early exit would SIGPIPE kubectl under pipefail
 }
 
 # pgpass lines on stdout, straight from the Secrets. Never stored locally.
@@ -144,7 +144,8 @@ PSQL_ONE='psql -X -A -t -q -v ON_ERROR_STOP=1 -U postgres -d postgres -h '"${HAP
 # HAProxy's stats CSV, through the API server's pod proxy.
 haproxy_pod() {
   kubectl -n "${NS}" get pods -l app.kubernetes.io/name=haproxy \
-    -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.uid}}{{"\n"}}{{end}}' | head -n 1
+    --field-selector=status.phase=Running \
+    -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.uid}}{{"\n"}}{{end}}' | awk 'NR == 1'  # not head: an early exit would SIGPIPE kubectl under pipefail
 }
 stats_table() { # pod outfile -> "pxname svname status chkfail chkdown lastchg check_status"
   kubectl get --raw "/api/v1/namespaces/${NS}/pods/$1:8404/proxy/stats;csv;norefresh" \
