@@ -258,3 +258,233 @@ and Helm revisions (all 1): diff empty.
 1. Review commits `3065d21` and the report commit, then push `main` yourself.
 2. Approve, and I'll create the tag `p4-s1-routing`.
 3. Any future change to Secret `data/pgbouncer-auth` must be followed by `kubectl -n data rollout restart deploy/pgbouncer` (implementation notes, item 6).
+
+## 9. Phase C2
+
+Written 2026-10-30, after you accepted the Phase C checks. You approved two `db-routing` changes and three switchovers (steps 2, 7 and 8) in the same message. All times are UTC.
+
+### 9.1 Summary
+
+- **Before any change:** the revision-1 HAProxy had made **3 hidden connect retries** (`wretr 3`) to `patroni_primary/patroni-2` during the Phase C switchover. That is the default `retries 3`. The Phase B config comment claimed the default was safe; it was not, and this broke rule 8 / D22 (see the correction in the implementation notes).
+- **Reproduced on revision 1:** a held read session through :5001 survived the promotion of its replica and went on answering from the new primary with `f`.
+- **Changes:** `retries 0` in `defaults`, which covers both backends, and `on-marked-down shutdown-sessions` on `patroni_replicas`. Applied with `helm upgrade db-routing` (revision 2). Only the HAProxy pod rolled; `data-layer` is untouched.
+- **On revision 2:**
+  - The held session is closed by HAProxy about 1 s after the promotion.
+  - A write-port switchover gives 3 fast errors (22 to 38 ms), with no 2 s timeouts.
+  - `wretr` is 0 on every server.
+- **PgBouncer:** `server_check_query <empty>` means an empty query is sent as the check. The check is not disabled.
+
+### 9.2 Files
+
+| Commit | File | Purpose |
+|---|---|---|
+| `1ad3797` | `infra/charts/db-routing/files/haproxy.cfg` | `retries 0` with the D22 comment, and `on-marked-down shutdown-sessions` on `patroni_replicas` |
+| `689347c` | `infra/scripts/routing-check.sh` | `awk 'NR == 1'` instead of `head -n 1` under `pipefail`. The HAProxy pod must be Running (§9.6) |
+| `21cbf91` | `infra/scripts/routing-check.sh` | `watch` prints each attempt's duration in ms |
+| this commit | `docs/checkpoints/p4-s1-c.md`, `docs/implementation-notes.md` | This section, plus the notes entry with its Phase B correction |
+
+Evidence, under `docs/evidence/`:
+- `20261030-175404-p4s1-c2-step1-counters.txt` (the step 1 file; its name is the time it was written)
+- `20261030-175448-p4s1-c2-step2-held-rev1.txt`
+- `20261030-1755*-p4s1-c2-step6-rev2.txt`
+- `20261030-175658-p4s1-c2-step7-held-rev2.txt`
+- `20261030-175755-p4s1-c2-step8-9-switchover-rev2.txt`
+- `20261030-180000-p4s1-c2-step11-server-check-query.txt`
+
+### 9.3 Before the change (steps 1 and 2, revision 1)
+
+**Step 1.** Counters from pod `haproxy-6bd4f97d56-wschp`, read-only. That pod had lived through the Phase C switchover `patroni-2` → `patroni-0`.
+
+```
+pxname            svname     status  wretr  wredis  econ  eresp  cli_abrt  srv_abrt
+patroni_primary   patroni-0  UP      0      0       0     0      0         0
+patroni_primary   patroni-1  DOWN    0      0       0     0      0         0
+patroni_primary   patroni-2  DOWN    3      0       0     1      0         1
+patroni_replicas  patroni-0  DOWN    0      0       0     0      0         0
+patroni_replicas  patroni-1  UP      0      0       0     0      0         0
+patroni_replicas  patroni-2  UP      0      0       0     0      0         0
+
+$ grep -n -E "retries|redispatch" infra/charts/db-routing/files/haproxy.cfg
+39:    # Rule 8, no retries on the write path: `retries` stays at its default and
+40:    # `option redispatch` is deliberately absent, so a failed connect to the
+48:    resolve_retries 3          (DNS resolver setting, not a connection retry)
+```
+
+There was no `retries` line and no `option redispatch`. So the default `retries 3` applied, and HAProxy retried the connect to the old leader 3 times. This is the most likely reason the single failed write in §4.6 took the whole 2 s `PGCONNECT_TIMEOUT` (Phase C open question 1).
+
+**Step 2.** One psql session as `postgres` through `haproxy:5001`, held open. It was run from `patroni-0`, the leader. HAProxy placed it on `patroni-1`, so I switched over `patroni-0` → `patroni-1`.
+
+```
+09:54:48.754  09:54:48.751 10.244.2.5 t 475         <- held session on patroni-1, replica (backend pid 475)
+switchover issued 09:54:48.987, "Successfully switched over to patroni-1" 09:54:51.521
+09:54:51.586  09:54:51.585 10.244.2.5 f 475         <- SAME session (pid 475), now the primary
+  ... every 0.25 s, f, pid 475, until the script stopped sending at 09:55:02.897
+09:55:03.150  psql exit 0
+
+HAProxy:
+09:54:52.782 Server patroni_replicas/patroni-1 is DOWN. 1 active and 0 backup servers left. 1 sessions active, ...
+```
+
+Your expectation is confirmed. HAProxy marked the server DOWN in `patroni_replicas` but left the one active session open. The read session kept answering from the new primary with `f` for more than 11 s, until the client closed it.
+
+### 9.4 The changes (steps 3 to 5)
+
+`files/haproxy.cfg`, `defaults` section:
+
+```
+    # D22 forbids hidden retries: a failed connect must reach the client as
+    # an error, not be retried inside HAProxy. The default is `retries 3`
+    # (seen as wretr 3 during a switchover), so it is set to 0 here, for both
+    # backends. `option redispatch` is deliberately absent, so a connection is
+    # never quietly re-sent to another server either.
+    retries 0
+```
+
+In `backend patroni_replicas`:
+
+```
+    default-server check port 8008 inter 1s fall 2 rise 1 on-marked-down shutdown-sessions resolvers k8s resolve-prefer ipv4 init-addr last,libc,none
+```
+
+**Checks before the upgrade:**
+- `helm lint` passed. kubeconform found 6 of 6 valid.
+- The rendered `haproxy.cfg` is byte-identical to `files/haproxy.cfg`.
+- `haproxy -c` in the pinned image exits 0. Its only NOTICEs say the Patroni names cannot be resolved outside the cluster, which `init-addr none` allows.
+- `helm template` against `helm get manifest` (revision 1) differs only in those two config hunks and the `checksum/haproxy-config` annotation.
+
+**Upgrade:**
+
+```
+$ helm upgrade db-routing infra/charts/db-routing -n data -f infra/charts/db-routing/values-local.yaml --wait --timeout 300s
+STATUS: deployed   REVISION: 2
+helm list -A: data-layer 1, db-routing 2, observability 1
+```
+
+Only HAProxy rolled: `haproxy-6bd4f97d56-wschp` was replaced by `haproxy-54957d658b-t8zb5` (10.244.0.10, `fyp-control-plane`). PgBouncer, Patroni and etcd kept their pods (0 restarts).
+
+### 9.5 Re-checks on revision 2
+
+**Step 6:** with `patroni-1` as leader (left by step 2):
+
+```
+write: patroni-1 (10.244.2.5) in_recovery=f
+read:  5 patroni-0 t, 5 patroni-2 t
+stats: patroni_primary   patroni-1 UP, patroni-0/2 DOWN
+       patroni_replicas  patroni-0/2 UP, patroni-1 DOWN
+```
+
+**Step 7:** the held read session. It landed on `patroni-0`, so I switched over `patroni-1` → `patroni-0`. Queries went on the same session every 0.25 s from the moment the switchover was issued.
+
+```
+09:56:58.336  10.244.3.4 t 622      <- held session on patroni-0, replica (pid 622)
+switchover issued 09:56:58.561; "Successfully switched over" 09:57:01.166; returned 09:57:01.202
+09:57:00.650  10.244.3.4 t 622
+09:57:00.902  10.244.3.4 f 622      <- promoted; same session now on the primary
+09:57:01.153  ... f 622
+09:57:01.404  ... f 622
+09:57:01.655  ... f 622
+09:57:01.907  server closed the connection unexpectedly
+              	This probably means the server terminated abnormally
+              	before or while processing the request.
+09:57:01.910  connection to server was lost
+09:57:01.912  psql exit 2
+
+HAProxy:
+09:57:00.796 Health check for server patroni_replicas/patroni-0 failed, ... 503 ... status: 1/2 UP.
+09:57:01.798 Server patroni_replicas/patroni-0 is DOWN. 1 active and 0 backup servers left. 1 sessions active, ...
+```
+
+HAProxy closed the session when it marked `patroni-0` DOWN at 09:57:01.798. The error reached the client at 09:57:01.907, on the next query after the close. That is:
+- **0.71 s** after `patronictl` returned,
+- **1.0 s** after the session first answered `f`,
+- **3.35 s** after the switchover command was issued.
+
+Between 09:57:00.902 and 09:57:01.655, four queries on the held read session answered from the new primary with `f`. That is the `fall 2` × `inter 1s` detection window and cannot be shorter with these check values.
+
+**Step 8:** one switchover, `patroni-0` → `patroni-2`, with `watch` on :5000 running from `patroni-1`. Columns: attempt start, duration (connect + query), result.
+
+```
+switchover issued 09:57:55.952; "Successfully switched over to patroni-2" 09:57:58.590; returned 09:57:58.627
+09:57:55.655   29ms  patroni-0 (10.244.3.4) in_recovery=f
+09:57:56.687   38ms  FATAL:  terminating connection due to administrator command
+                     server closed the connection unexpectedly ... connection to server was lost
+09:57:57.728   22ms  psql: error: connection to server at "haproxy.data.svc.cluster.local" (10.96.108.198),
+                     port 5000 failed: server closed the connection unexpectedly ...
+09:57:58.753   25ms  psql: error: connection to server at "haproxy.data.svc.cluster.local" (10.96.108.198),
+                     port 5000 failed: server closed the connection unexpectedly ...
+09:57:59.781   29ms  patroni-2 (10.244.1.5) in_recovery=f
+  ... patroni-2 f, 26 to 34 ms each, to 09:58:25
+
+HAProxy:
+09:57:58.546 Health check for server patroni_primary/patroni-0 failed ... status: 1/2 UP.
+09:57:58.872 Server patroni_primary/patroni-2 is UP.
+09:57:59.547 Server patroni_primary/patroni-0 is DOWN. ... 0 sessions active
+```
+
+| Attempt | Duration | Error | What it was |
+|---|---|---|---|
+| 09:57:56.687 | 38 ms | `FATAL: terminating connection due to administrator command` | Connected to `patroni-0` while PostgreSQL was shutting down for the demotion. The FATAL is PostgreSQL's own |
+| 09:57:57.728 | 22 ms | `server closed the connection unexpectedly` at connect | HAProxy accepted, then its connect to `patroni-0` (PostgreSQL stopped) failed with no retry, so HAProxy closed the client connection |
+| 09:57:58.753 | 25 ms | same | same. `patroni-0` was still UP in `patroni_primary` until 09:57:59.547 |
+
+All three are fast errors and none is a 2 s timeout, as you expected.
+- **Overlap in `patroni_primary`:** `patroni-2` UP at 09:57:58.872, `patroni-0` DOWN at 09:57:59.547, so **≈ 0.68 s**.
+- **Write gap:** last good write on `patroni-0` at 09:57:55.655 (attempt start), first on `patroni-2` at 09:57:59.781. These are kind timings, not measurements.
+
+**Step 9:** counters on `haproxy-54957d658b-t8zb5` after both revision-2 switchovers:
+
+```
+pxname            svname     status  wretr  wredis  econ  eresp  cli_abrt  srv_abrt
+patroni_primary   patroni-0  DOWN    0      0       2     1      0         1
+patroni_primary   patroni-1  DOWN    0      0       0     0      0         0
+patroni_primary   patroni-2  UP      0      0       0     0      0         0
+patroni_primary   BACKEND    UP      0      0       2     1      0         1
+patroni_replicas  patroni-0  UP      0      0       0     0      0         0
+patroni_replicas  patroni-1  UP      0      0       0     0      0         0
+patroni_replicas  patroni-2  DOWN    0      0       0     0      0         0
+patroni_replicas  BACKEND    UP      0      0       0     0      0         0
+```
+
+**`wretr` is 0 on all six servers and both backends,** and `wredis` is 0. `econ 2` on `patroni_primary/patroni-0` is the two connect failures in the table above, each reported once and never retried.
+
+After step 8: `patroni-2` is leader (TL 5). `write` returns `patroni-2 f`, and `read` gives 5 `patroni-0 t` and 5 `patroni-1 t`.
+
+**Step 10:** no 10-minute steady-state rerun, as instructed.
+
+### 9.6 Step 11: `server_check_query <empty>`
+
+The image has no PgBouncer docs, because its dpkg path excludes strip `/usr/share/doc` and `/usr/share/man`. So I downloaded the exact package, `pgbouncer_1.26.1-1.pgdg13+1_amd64.deb`, with `apt-get download` inside a throwaway `--user 0` run of the pinned image, and read its `pgbouncer(5)` man page:
+
+```
+server_check_query
+  Simple do-nothing query to check if the server connection is alive.
+  If an empty string, then sanity checking is disabled.
+  If <empty> then send empty query as sanity check.
+  Default: <empty>
+server_check_delay
+  How long to keep released connections available for immediate re-use,
+  without running server_check_query on it. If 0 then the check is always run.
+  Default: 30.0
+```
+
+`SHOW CONFIG` shows `server_check_query | <empty> | <empty>`, the literal default for both the value and the default. In the same output, settings that really are empty strings (`auth_dbname`, and `unix_socket_dir`, which we set to empty) show as blank. So:
+- **PgBouncer sends an empty query as the sanity check.** The check is not disabled.
+- It runs on a server connection taken from the pool after more than 30 s idle (`server_check_delay 30`).
+
+No change was made.
+
+### 9.7 Also found, and deviations
+
+1. **`routing-check.sh read` once exited silently** during step 6, right after the HAProxy rollout. It printed its header and nothing else, not even "psql runs in pod". The next run, and six more runs in the same construct, all worked.
+   - The silent exit narrows it to `runner_pod`. My probable cause is `kubectl … | head -n 1` under `set -o pipefail`: if `head` exits first, kubectl dies of SIGPIPE, and `set -e` stops the script without a message. **Not reproduced, so not proven.**
+   - Fixed in `689347c`: `awk 'NR == 1'` reads all of its input. `haproxy_pod` also now selects only Running pods, because during a rollout the old, Completed pod could be picked first.
+   - The failed run and the rerun are both in the step 6 evidence file.
+2. **`watch` now prints each attempt's duration** (`21cbf91`), which step 8 needed. This is a small change to the Phase C script.
+3. **Rule 8 / D22 was broken from Phase B until revision 2.** The Phase B config relied on the default `retries`, which is 3. It is now explicitly 0. The implementation notes carry a correction entry for the Phase B record. No other deviations.
+
+### 9.8 Open questions
+
+1. **Held read sessions after a promotion:** with `shutdown-sessions` on the read backend, a read session on a promoted replica still answers from the new primary for up to about 1 s (`fall 2` × `inter 1s`) before HAProxy closes it (§9.5, step 7). Is that acceptable for the experiment's read path, or should it be recorded in the decision register?
+2. **The Phase C open question 1 (the 2 s connect timeout)** now has a probable cause: `retries 3` (§9.3). Revision 2 shows fast errors instead. I'm closing it unless you want it kept.
+
+The tag `p4-s1-routing` goes on the commit that adds this section, as you instructed.

@@ -142,3 +142,29 @@ what changed, and any choice the brief did not fix.
 - The `patroni` Service is headless with `publishNotReadyAddresses: true`. The Patroni readiness probe is `GET /readiness` on `patroni-api`, with initial delay 5 s, period 10 s, timeout 5 s, failureThreshold 3 and successThreshold 1.
 - PgBouncer: `auth_type scram-sha-256`. `userlist.txt` holds plaintext passwords (3 users, 48 characters each, no SCRAM verifiers).
 - PgBouncer live values: `server_check_delay 30`, `server_check_query` empty, `server_idle_timeout 600`, `server_lifetime 3600`, `server_reset_query DISCARD ALL`. All of these are the defaults.
+
+## 2026-10-30 · P4-S1 · Phase C2
+
+**Approved by the user:** two `db-routing` changes and three switchovers. Details are in `docs/checkpoints/p4-s1-c.md` §9.
+
+**Correction to the Phase B entry and to `haproxy.cfg` as of `2754dd1`:**
+- The Phase B config said "`retries` stays at its default" under rule 8. HAProxy's default is `retries 3`, so connect retries were happening inside HAProxy. That broke rule 8 / D22.
+- It was seen as `wretr 3` on `patroni_primary/patroni-2` after the Phase C switchover. It is the probable cause of the 2 s connect timeout reported in Phase C.
+- **Fixed in `1ad3797`:** `retries 0` in `defaults`, covering both backends, still with no `option redispatch`.
+
+**What changed:**
+- `haproxy.cfg`: `retries 0`, and `on-marked-down shutdown-sessions` on `patroni_replicas`. A held read session on a replica that gets promoted is now closed when HAProxy marks it DOWN in the read backend. Before, it went on answering from the new primary. Applied with `helm upgrade db-routing` (revision 2). Only HAProxy rolled; `data-layer` is untouched.
+- `routing-check.sh`:
+  - `awk 'NR == 1'` instead of `head -n 1` (a possible SIGPIPE under pipefail; one silent `read` exit that was not reproduced).
+  - HAProxy pod selection is limited to Running pods.
+  - `watch` prints each attempt's duration.
+
+**Results on revision 2:**
+- A held read session is closed about 1 s after the promotion (error `server closed the connection unexpectedly`).
+- A write-port switchover gave 3 errors of 22 to 38 ms, with no 2 s timeouts.
+- `wretr` is 0 everywhere.
+
+**PgBouncer `server_check_query`:**
+- Its live value is the literal default `<empty>`. Per `pgbouncer(5)` in the 1.26.1 package, that sends an empty query as the sanity check; an empty string would disable it.
+- The image has no man pages, so the package was downloaded inside a throwaway run of the pinned image to read them.
+- No change.
