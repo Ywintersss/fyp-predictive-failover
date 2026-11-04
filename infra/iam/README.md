@@ -39,9 +39,13 @@ issues the token. In step 3 the application repository's token was found to
 carry the ID form above, so that exact value went into the trust policy
 (D171). Why GitHub sends it for that repository is not recorded here. This repository's token carried the
 name form when the PgBouncer image was built on 30 Oct 2026 (the role was
-assumed with the name-form value only). Whether it still does is what the
-claims workflow below answers. Do not change a value on a guess: a wrong
-`sub` locks that repository's CI out.
+assumed with the name-form value only), and still did on 4 Nov 2026: the
+`oidc-claims` run on `main` (session `oidc-claims-41786355146`) printed
+`sub` = `repo:Ywintersss/fyp-predictive-failover:ref:refs/heads/main`,
+`repository_id` 1286404539, `repository_owner_id` 115452231, and assumed the
+role. So the two repositories, under the same owner, receive different
+forms. Do not change a value on a guess: a wrong `sub` locks that
+repository's CI out.
 
 ## When a run fails with "Not authorized to perform sts:AssumeRoleWithWebIdentity"
 
