@@ -6,7 +6,9 @@
 
 services:
   image:
-    digest: ""
+    # public.ecr.aws/i6w7o2q3/fyp/wallet-services:0.1.0-b38d8b3, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 4 Nov 2026.
+    digest: sha256:82f320065dc62c44d0d7f1e35926390a4353268eb15dba15ef9acb95560d8d93
 
 # D173: every worker hosts a Patroni pod, so a crash test that pauses a worker
 # must not take a single-replica service down with its Patroni member. Run on
