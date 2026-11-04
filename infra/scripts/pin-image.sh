@@ -24,7 +24,8 @@ set -euo pipefail
 
 # alias | full repository | chart | top-level key whose image.digest is pinned
 TABLE="haproxy|public.ecr.aws/docker/library/haproxy|db-routing|haproxy
-fyp/pgbouncer|public.ecr.aws/i6w7o2q3/fyp/pgbouncer|db-routing|pgbouncer"
+fyp/pgbouncer|public.ecr.aws/i6w7o2q3/fyp/pgbouncer|db-routing|pgbouncer
+fyp/wallet-services|public.ecr.aws/i6w7o2q3/fyp/wallet-services|wallet|services"
 
 usage() {
   echo "usage: $0 [--dry-run] <repository> <tag>" >&2

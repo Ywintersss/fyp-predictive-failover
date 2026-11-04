@@ -1,0 +1,47 @@
+# Defaults shared by every environment.
+# Environment-specific values (the digest, kind-only placement) live in
+# values-local.yaml (and later values-eks.yaml).
+#
+# Only what may differ between environments is here (D175 item 2). Hosts,
+# ports, the Secret name and keys, and the db-init hook settings are fixed by
+# the decision register and are written in the templates, so they cannot be
+# changed per environment by accident (D107 note).
+#
+# The chart refuses to render unless:
+#   - the release namespace is `wallet` (D79 pattern), and
+#   - services.image.digest is `sha256:` followed by 64 hex characters (D64 pattern).
+
+services:
+  image:
+    # In-house image (D121), built in the application repository. One image
+    # for account, transaction and db-init; the container args pick the command.
+    repository: public.ecr.aws/i6w7o2q3/fyp/wallet-services
+    # Set per environment. Left empty here so a missing digest fails at
+    # `helm template`, not at image pull.
+    digest: ""
+  # The image runs as `wallet`, uid 10001 / gid 10001. Set explicitly instead
+  # of relying on the image default (same approach as D83).
+  uid: 10001
+  gid: 10001
+  # Each of the account and transaction containers (D175 item 4).
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+dbInit:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+# Pod placement for the services, the db-init Job and the probe pods.
+# Empty by default. The control-plane placement is kind-only (D173), so it is
+# set in values-local.yaml and must never leak into EKS values.
+placement:
+  nodeSelector: {}
+  tolerations: []

@@ -1,0 +1,20 @@
+# kind cluster values for the wallet chart (D175).
+# Skeleton created in P4-S4 Phase A so that infra/scripts/pin-image.sh has a
+# file to pin into; Chart.yaml and the templates arrive in Phase B.
+#
+# Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
+
+services:
+  image:
+    digest: ""
+
+# D173: every worker hosts a Patroni pod, so a crash test that pauses a worker
+# must not take a single-replica service down with its Patroni member. Run on
+# fyp-control-plane, which hosts no Patroni or etcd pod (same as D139).
+placement:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
