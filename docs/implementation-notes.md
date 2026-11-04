@@ -168,3 +168,27 @@ what changed, and any choice the brief did not fix.
 - Its live value is the literal default `<empty>`. Per `pgbouncer(5)` in the 1.26.1 package, that sends an empty query as the sanity check; an empty string would disable it.
 - The image has no man pages, so the package was downloaded inside a throwaway run of the pinned image to read them.
 - No change.
+
+## 2026-11-04 · P4-S4 · Phase A
+
+**Commits:** `d08cece` (hygiene), `5960417` (trust record), `a19e430` (check-drift.sh, README), `208ee7d` (oidc-claims workflow), `91f3dcf` (pin-image.sh row, wallet values skeleton), `6404fb7` (wallet pin), `d366207` (README records the claims result). Details are in `docs/checkpoints/p4-s4-a.md`.
+
+**What changed:**
+- `.gitattributes`: LF for `*.tpl` and `*.md`. `git add --renormalize .` changed no file.
+- `infra/iam/github-oidc-trust.json`: the user's edit, committed unchanged. The application repository's `sub` is the `@id` form (D171).
+- `infra/iam/check-drift.sh`: rewritten for the managed policy (D156). It checks the trust policy, that there are no inline policies, that exactly one policy is attached, and the default version's document. Every check runs. The `sub` list is sorted before comparing, because `jq -S` keeps array order. Exit 2 wins over 1.
+- `.github/workflows/oidc-claims.yml` (D174): dispatch only. It prints eight claims, never the token, and tries the role with `continue-on-error`.
+- `infra/scripts/pin-image.sh`: row `fyp/wallet-services` → `infra/charts/wallet`, key `services`.
+- `infra/charts/wallet/values.yaml` and `values-local.yaml` (D175 item 2, D173 placement).
+
+**Results:**
+- `check-drift.sh` exits 0 live, before and after the claims run.
+- This repository's CI token carries `repo:Ywintersss/fyp-predictive-failover:ref:refs/heads/main` (the repository-name form) and assumed the role on 4 Nov 2026 (session `oidc-claims-41786355146`). No trust policy change.
+- Image facts: every `WALLET_*` name matches the brief. `httpx2` is 2.13.1 and `asyncpg` 0.32.0. Seed account 1 is `b26e716d-611b-5249-80e3-ef020da47b16`.
+- The pin diff is two inserted comment lines and one replaced digest line. The digest equals the brief's.
+
+**Choices the brief did not fix:**
+- `check-drift.sh` compares the managed policy's document even when the policy is not attached, using the caller's account to build the ARN.
+- `oidc-claims.yml` copies `allowed-account-ids` and `role-session-name` from the image workflows, and has no main-only guard.
+- The image's CLI also lists `query` and `notification` (step 6). The brief named four subcommands.
+- Kind and this laptop are amd64 only; nothing in this phase exercises the arm64 image.
