@@ -10,6 +10,15 @@
 # The chart refuses to render unless:
 #   - the release namespace is `wallet` (D79 pattern), and
 #   - services.image.digest is `sha256:` followed by 64 hex characters (D64 pattern).
+#
+# Passwords come from the Secret wallet/wallet-db-credentials
+# (infra/scripts/create-wallet-secrets.sh, D127). Nothing in this chart
+# watches that Secret. After it changes:
+#   1. helm upgrade wallet infra/charts/wallet -n wallet \
+#        -f infra/charts/wallet/values-local.yaml --timeout 5m
+#      so the pre-upgrade db-init sets the new role passwords, then
+#   2. kubectl -n wallet rollout restart deploy/account deploy/transaction
+#      so the services read the new writer password.
 
 services:
   image:

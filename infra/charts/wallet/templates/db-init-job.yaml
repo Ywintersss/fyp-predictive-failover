@@ -1,0 +1,86 @@
+{{- include "wallet.guards" . -}}
+# db-init (D114, D115) as a pre-install and pre-upgrade hook (D172, amends D125):
+# on every install and upgrade the roles, database, migrations and seed are
+# brought up to date before any Deployment changes. If it fails, Helm marks
+# the release failed and the Deployments are left as they were.
+#
+# Delete policy before-hook-creation only: the Job, and its log, stay until
+# the next install or upgrade replaces them. Never add hook-succeeded: it
+# deletes the successful Job, whose log is exit check 1's evidence.
+#
+# It connects to HAProxy's write port as the superuser, never to PgBouncer:
+# on a fresh cluster the roles it would log in as do not exist yet, and the
+# superuser is not in PgBouncer's user list (D144).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-init
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "db-init" "component" "db-init") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        {{- include "wallet.labels" (dict "root" . "name" "db-init" "component" "db-init") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Placement: control-plane on kind (values-local.yaml, D173), empty elsewhere.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.services.uid }}
+        runAsGroup: {{ .Values.services.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: db-init
+          image: {{ include "wallet.image" .Values.services.image }}
+          imagePullPolicy: IfNotPresent
+          args: ["db-init"]
+          env:
+            - name: WALLET_INIT_HOST
+              value: {{ include "wallet.initHost" . | quote }}
+            - name: WALLET_INIT_PORT
+              value: {{ include "wallet.initPort" . | quote }}
+            - name: WALLET_SUPERUSER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wallet.credentialsSecret" . }}
+                  key: superuser-password
+            - name: WALLET_OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wallet.credentialsSecret" . }}
+                  key: owner-password
+            - name: WALLET_WRITER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wallet.credentialsSecret" . }}
+                  key: writer-password
+            - name: WALLET_READER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wallet.credentialsSecret" . }}
+                  key: reader-password
+          resources:
+            {{- toYaml .Values.dbInit.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

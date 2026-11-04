@@ -1,0 +1,79 @@
+{{- include "wallet.guards" . -}}
+# Account Service (D121). One replica (D175 item 6). It reads the database
+# through PgBouncer's wallet_rw as wallet_writer and gets that password only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: account
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "account" "component" "services") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "wallet.selectorLabels" (dict "root" . "name" "account") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wallet.labels" (dict "root" . "name" "account" "component" "services") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      # No ACCOUNT_SERVICE_HOST-style variables injected for every Service in the namespace.
+      enableServiceLinks: false
+      # Placement: control-plane on kind (values-local.yaml, D173), empty elsewhere.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.services.uid }}
+        runAsGroup: {{ .Values.services.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: account
+          image: {{ include "wallet.image" .Values.services.image }}
+          imagePullPolicy: IfNotPresent
+          args: ["account"]
+          env:
+            - name: WALLET_POOL_HOST
+              value: {{ include "wallet.poolHost" . | quote }}
+            - name: WALLET_POOL_PORT
+              value: {{ include "wallet.poolPort" . | quote }}
+            - name: WALLET_WRITER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wallet.credentialsSecret" . }}
+                  key: writer-password
+          ports:
+            - name: http
+              containerPort: 8000
+          # /healthz never touches the database (D167), so a failover never
+          # makes the kubelet restart a healthy service.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.services.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Checked in Phase B: both services start and answer /healthz on a
+            # read-only root filesystem, so no emptyDir is needed.
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

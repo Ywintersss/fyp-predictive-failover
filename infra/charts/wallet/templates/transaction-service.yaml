@@ -1,0 +1,16 @@
+{{- include "wallet.guards" . -}}
+# transaction.wallet.svc.cluster.local:8000: T1 (POST /api/transfers).
+apiVersion: v1
+kind: Service
+metadata:
+  name: transaction
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "transaction" "component" "services") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "wallet.selectorLabels" (dict "root" . "name" "transaction") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

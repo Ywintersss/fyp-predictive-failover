@@ -1,0 +1,17 @@
+{{- include "wallet.guards" . -}}
+# account.wallet.svc.cluster.local:8000. The Transaction Service calls it
+# (WALLET_ACCOUNT_URL, D175 item 1).
+apiVersion: v1
+kind: Service
+metadata:
+  name: account
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "account" "component" "services") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "wallet.selectorLabels" (dict "root" . "name" "account") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

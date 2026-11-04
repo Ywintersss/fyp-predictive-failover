@@ -1,0 +1,8 @@
+apiVersion: v2
+name: wallet
+description: Account and Transaction services, and db-init as a pre-install/pre-upgrade hook Job (D172, D175). Written in-house; one image pinned by index digest.
+type: application
+version: 0.1.0
+# Wallet services image version and the commit it was built from.
+# Informational only: the digest in the values files decides what actually runs.
+appVersion: "wallet-services-0.1.0-b38d8b3"
