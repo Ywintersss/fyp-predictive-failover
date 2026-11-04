@@ -38,6 +38,9 @@ async def main() -> int:
         return 2
     counts = {"true": 0, "false": 0, "errors": 0, "reconnects": 0}
     first_false = last_false = None
+    # Every server address that answered before the first `false`, in order seen.
+    # Exit check 4 needs exactly one: the replica that will be promoted.
+    before_false: list[str] = []
     print(f"hold: {POOL_HOST}:{POOL_PORT}/wallet_ro as wallet_reader, every {INTERVAL} s for {seconds:g} s")
     print("columns: elapsed (monotonic), clock_timestamp() on the server, server address, pg_is_in_recovery()")
     conn = await connect(password)
@@ -71,6 +74,8 @@ async def main() -> int:
             print(f"first server address: {row['addr']}", flush=True)
             first = False
         flag = "true" if row["in_recovery"] else "false"
+        if first_false is None and flag == "true" and row["addr"] not in before_false:
+            before_false.append(row["addr"])
         counts[flag] += 1
         if flag == "false":
             first_false = elapsed if first_false is None else first_false
@@ -81,6 +86,8 @@ async def main() -> int:
     span = f"{last_false - first_false:.3f} s" if first_false is not None else "n/a (no false answers)"
     print(f"counts: true={counts['true']} false={counts['false']} errors={counts['errors']} reconnects={counts['reconnects']}")
     print(f"first-to-last false: {span}  (kind timing, not a measurement)")
+    label = "before the first false" if first_false is not None else "(no false answers, so all answers)"
+    print(f"distinct server addresses {label}: {len(before_false)}: {' '.join(before_false) or 'none'}")
     return 0
 
 
