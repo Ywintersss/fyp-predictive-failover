@@ -10,12 +10,18 @@
 #   7. namespace `experiment`                  (D132)
 #   8. namespace `wallet` + wallet Secrets     (create-wallet-secrets.sh, D127)
 #   9. Helm release `db-routing`: HAProxy + PgBouncer (D105, D107)
-#  10. evidence snapshot                       (gate-snapshot.sh, D85)
+#  10. Helm release `wallet`: Account + Transaction, db-init hook (D172, D175)
+#  11. evidence snapshot                       (gate-snapshot.sh, D85)
 #
 # Idempotent: every step skips what already exists. Helm releases are only
 # ever INSTALLED, never upgraded, so re-running this can never roll the
 # Patroni pods and cause a failover (D83). Change a release on purpose,
 # with `helm upgrade`, never through this script.
+#
+# Release state (D176): before each install the script reads the release's
+# state. Absent: install. `deployed`: skip. Anything else (`failed`,
+# `pending-install`, `pending-upgrade`, ...): stop, and print how to inspect
+# and remove it. This script never uninstalls anything itself.
 #
 # Every command here targets the kind cluster through a private kubeconfig,
 # whatever your current kubectl context is (for example an EKS context later).
@@ -30,6 +36,7 @@ KIND_CONFIG="${REPO_ROOT}/infra/local/kind-fyp.yaml"
 DATA_CHART="${REPO_ROOT}/infra/charts/data-layer"
 OBS_CHART="${REPO_ROOT}/infra/charts/observability"
 ROUTING_CHART="${REPO_ROOT}/infra/charts/db-routing"
+WALLET_CHART="${REPO_ROOT}/infra/charts/wallet"
 MANIFESTS="${REPO_ROOT}/infra/manifests"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
 PATRONI_WAIT_SECONDS=600
@@ -37,15 +44,46 @@ PATRONI_WAIT_SECONDS=600
 step() { printf '\n==> %s\n' "$*"; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Prints a release's state: `absent`, or `.info.status` from `helm status -o json`
+# (`deployed`, `failed`, `pending-install`, ...). Any other helm error stops
+# the script, so an unreachable cluster is never mistaken for "not installed".
+release_state() { # name namespace
+  local out
+  if out="$(helm status "$1" -n "$2" -o json 2>&1)"; then
+    jq -r '.info.status' <<< "${out}"
+  elif grep -q 'release: not found' <<< "${out}"; then
+    echo absent
+  else
+    die "could not read the state of release $1 in namespace $2: ${out}"
+  fi
+}
+
+# Installs a release when absent, skips it when deployed, stops otherwise (D176).
+# Returns 0 when the caller should install, 1 when it should skip.
+needs_install() { # name namespace
+  local state
+  # release_state runs in a subshell, so its die only ends that subshell.
+  state="$(release_state "$1" "$2")" || exit 1
+  case "${state}" in
+    absent)   return 0 ;;
+    deployed) echo "Release $1 already deployed; skipping (never upgraded here; use helm upgrade on purpose)."; return 1 ;;
+    *)
+      printf 'ERROR: release %s in namespace %s is in state "%s", not deployed.\n' "$1" "$2" "${state}" >&2
+      printf '  Inspect it:  helm status %s -n %s; helm history %s -n %s\n' "$1" "$2" "$1" "$2" >&2
+      printf '  Remove it, if you decide to (this script never does):  helm uninstall %s -n %s\n' "$1" "$2" >&2
+      exit 1 ;;
+  esac
+}
+
 # ---------------------------------------------------------------- 0. checks
 step "Checking tools"
-for tool in docker kind kubectl helm openssl git; do
+for tool in docker kind kubectl helm openssl git jq; do
   command -v "${tool}" >/dev/null || die "${tool} not found on PATH"
 done
 docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop first."
 
 # ---------------------------------------------------------------- 1. cluster
-step "1/10 kind cluster '${CLUSTER}'"
+step "1/11 kind cluster '${CLUSTER}'"
 if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
   echo "Cluster '${CLUSTER}' already exists; skipping create."
 else
@@ -63,20 +101,19 @@ echo "Using context: $(kubectl config current-context)"
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 
 # ---------------------------------------------------------------- 2. data secret
-step "2/10 Namespace 'data' and Patroni Secret"
+step "2/11 Namespace 'data' and Patroni Secret"
 "${SCRIPTS}/create-secrets.sh"
 
 # ---------------------------------------------------------------- 3. data-layer
-step "3/10 Helm release 'data-layer'"
-if helm status data-layer -n data >/dev/null 2>&1; then
-  echo "Release data-layer already installed; skipping (never upgraded here, D83)."
-else
+step "3/11 Helm release 'data-layer'"
+# Never upgraded here: any data-layer upgrade rolls the Patroni pods (D83).
+if needs_install data-layer data; then
   helm install data-layer "${DATA_CHART}" -n data \
     -f "${DATA_CHART}/values-local.yaml"
 fi
 
 # ---------------------------------------------------------------- 4. wait for Patroni
-step "4/10 Waiting for etcd and Patroni"
+step "4/11 Waiting for etcd and Patroni"
 kubectl -n data rollout status statefulset/etcd --timeout=300s
 kubectl -n data rollout status statefulset/patroni --timeout="${PATRONI_WAIT_SECONDS}s"
 
@@ -104,14 +141,12 @@ while :; do
 done
 
 # ---------------------------------------------------------------- 5. grafana secret
-step "5/10 Namespace 'monitoring' and Grafana Secret"
+step "5/11 Namespace 'monitoring' and Grafana Secret"
 "${SCRIPTS}/create-grafana-secret.sh"
 
 # ---------------------------------------------------------------- 6. observability
-step "6/10 Helm release 'observability'"
-if helm status observability -n monitoring >/dev/null 2>&1; then
-  echo "Release observability already installed; skipping (use helm upgrade on purpose)."
-else
+step "6/11 Helm release 'observability'"
+if needs_install observability monitoring; then
   helm install observability "${OBS_CHART}" -n monitoring \
     -f "${OBS_CHART}/values-local.yaml"
 fi
@@ -119,27 +154,37 @@ kubectl -n monitoring rollout status statefulset/prometheus --timeout=300s
 kubectl -n monitoring rollout status deployment/grafana --timeout=300s
 
 # ---------------------------------------------------------------- 7. experiment namespace
-step "7/10 Namespace 'experiment'"
+step "7/11 Namespace 'experiment'"
 kubectl apply -f "${MANIFESTS}/namespace-experiment.yaml"
 
 # ---------------------------------------------------------------- 8. wallet secrets
-step "8/10 Namespace 'wallet' and wallet Secrets"
+step "8/11 Namespace 'wallet' and wallet Secrets"
 # Applies namespace-wallet.yaml itself; writes nothing when nothing is missing.
 "${SCRIPTS}/create-wallet-secrets.sh"
 
 # ---------------------------------------------------------------- 9. db-routing
-step "9/10 Helm release 'db-routing'"
-if helm status db-routing -n data >/dev/null 2>&1; then
-  echo "Release db-routing already installed; skipping (use helm upgrade on purpose)."
-else
+step "9/11 Helm release 'db-routing'"
+if needs_install db-routing data; then
   helm install db-routing "${ROUTING_CHART}" -n data \
     -f "${ROUTING_CHART}/values-local.yaml"
 fi
 kubectl -n data rollout status deployment/haproxy --timeout=300s
 kubectl -n data rollout status deployment/pgbouncer --timeout=300s
 
-# ---------------------------------------------------------------- 10. evidence
-step "10/10 Evidence snapshot"
+# ---------------------------------------------------------------- 10. wallet
+step "10/11 Helm release 'wallet'"
+# The pre-install hook runs db-init first (D172). Helm 4 waits for that Job
+# (default wait strategy hookOnly) up to --timeout; no --wait, because the
+# rollout checks below already wait for the Deployments.
+if needs_install wallet wallet; then
+  helm install wallet "${WALLET_CHART}" -n wallet \
+    -f "${WALLET_CHART}/values-local.yaml" --timeout 5m
+fi
+kubectl -n wallet rollout status deployment/account --timeout=300s
+kubectl -n wallet rollout status deployment/transaction --timeout=300s
+
+# ---------------------------------------------------------------- 11. evidence
+step "11/11 Evidence snapshot"
 "${SCRIPTS}/gate-snapshot.sh" bootstrap
 
 cat <<'EOF'
