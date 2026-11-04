@@ -235,3 +235,31 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Server addresses use `host(inet_server_addr())`.
 - `gate-snapshot.sh` is unchanged: it lists no releases or namespaces.
 - Kind is amd64 only; the arm64 image is not exercised.
+
+## 2026-11-04 · P4-S4 · Phase C
+
+**Commits:** `ed5c5ea` (hold summary: distinct addresses before the first false; user addition 3), `051fe7f` (routing-check.sh login line wording; user addition 4). Details are in `docs/checkpoints/p4-s4-c.md`.
+
+**Approved by the user:** `kind delete cluster --name fyp`. The rebuild with `bootstrap-local.sh` took 193 s, and every release was at revision 1.
+
+**Results (kind timings, not measurements). All seven exit checks pass.**
+1. **db-init:** one pod, first attempt succeeded, no `init.failed`. Counts 3/1/1/1000 match; found `passwords_set` 3, `settings_changed` 2, `database_fixes` 3 (amended rule, Phase B entry). The upgrade went to revision 2, with all seven counts 0 and the services' pod UIDs and restarts unchanged.
+2. **Transfer:** 201, read back on the leader with `pg_is_in_recovery=False`.
+3. **Pools:** `SHOW POOLS` lists `wallet_rw` / `wallet_writer`.
+4. **Held read connection:**
+   - Run 1 was not judged: two addresses appeared before the switchover.
+   - Run 2: one address before the first `false`. `false` span 1.5 s, 0 errors, 0 reconnects, and all 265 later answers `true` from replicas.
+5. **Burst 5/s for 90 s with a switchover:** 439 × 201 and 11 × 503 `UPSTREAM_UNAVAILABLE`. Sum RM 10,000,000.0000 before and after, count delta 439, pod UIDs and restarts unchanged, `wallet_rw` still served.
+6. **Drift:** `check-drift.sh` exit 0.
+7. **Second bootstrap:** no difference.
+
+**Finding: the laptop VM's wall clock steps.**
+- **What:** the WSL2 VM that runs Docker Desktop, and so every kind node, steps its wall clock −0.5 s and then +3.25 s every ~32.7 s. That is a drift of about +2.7 s per cycle against the monotonic clock.
+- **Effect on PgBouncer:** at each backward step, PgBouncer closes idle server connections with "server idle timeout" (age 4–32 s, against a `server_idle_timeout` of 600). A held `wallet_ro` client is then moved to whichever replica HAProxy's round-robin picks next. That caused check 4 run 1's second address.
+- **Mechanism:** inferred from exact timing, not from PgBouncer's source.
+- **Effect on timings:** wall-clock timings on this laptop carry ~3 s steps, so probes should time with the monotonic clock.
+
+**Choices the brief did not fix:**
+- Check 4 run 2 was started right after a forward clock step.
+- The switchovers ran through scratch drivers, kept in `docs/evidence/20261104-p4s4-c-driver-*`, using the step 1 `patronictl switchover --leader --candidate --force` command.
+- Check 5's driver timed its 30 s wait with the wall clock. On the monotonic clock the switchover was issued at about 27.3 s.
