@@ -9,7 +9,7 @@
 #   watch [SECONDS]    the write query once a second (default 300 s, or until
 #                      Ctrl-C): timestamp, attempt duration in ms, pod and
 #                      recovery flag, or the error
-#   pgbouncer          SHOW CONFIG and SHOW DATABASES on PgBouncer's admin
+#   pgbouncer          SHOW CONFIG, SHOW DATABASES and SHOW POOLS on PgBouncer's admin
 #                      console as pgbouncer_stats, then one login attempt as
 #                      wallet_writer on wallet_rw, showing the error text
 #   stats              HAProxy's server table for both Patroni backends
@@ -205,6 +205,8 @@ echo "== SHOW CONFIG"
 $P -U pgbouncer_stats -d pgbouncer -c "SHOW CONFIG" 2>&1
 echo "== SHOW DATABASES"
 $P -U pgbouncer_stats -d pgbouncer -c "SHOW DATABASES" 2>&1
+echo "== SHOW POOLS"
+$P -U pgbouncer_stats -d pgbouncer -c "SHOW POOLS" 2>&1
 echo "== Login as wallet_writer on wallet_rw (fails until the role exists, step 3/4)"
 $P -A -t -U wallet_writer -d wallet_rw -c "SELECT current_user" 2>&1 || echo "(psql exit $?)"
 '
