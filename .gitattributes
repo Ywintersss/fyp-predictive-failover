@@ -10,3 +10,6 @@ Dockerfile text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf
 *.json text eol=lf
+# Helm templates and Markdown docs: keep LF so diffs and renders match everywhere.
+*.tpl text eol=lf
+*.md text eol=lf
