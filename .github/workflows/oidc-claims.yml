@@ -1,0 +1,72 @@
+# Prints the claims of this repository's GitHub OIDC token and tries the CI
+# role with it (D174). Answers one question: which `sub` form does this
+# repository's token carry now (repository name, or the `@id` form that the
+# application repository's token carries)? See infra/iam/README.md.
+#
+# Manual trigger only. Run it on branch main: the trust policy admits only
+# refs/heads/main, so a run on another branch shows that branch's claims and
+# is refused by AWS.
+#
+# The token itself is never printed: it is masked as soon as it is fetched,
+# only selected claims from its payload are printed, and no step turns on
+# shell tracing.
+#
+# Actions are pinned by full commit SHA (D73); configure-aws-credentials is
+# the same SHA as in the image workflows.
+name: oidc-claims
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  claims:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # lets this job ask GitHub for an OIDC token
+    steps:
+      - name: Print the token's claims (never the token)
+        run: |
+          set -euo pipefail
+          # ACTIONS_ID_TOKEN_REQUEST_URL already has a query string.
+          token="$(curl -sS --fail \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value')"
+          echo "::add-mask::${token}"
+          # The payload is the second dot-separated part, base64url without padding.
+          payload="$(cut -d. -f2 <<< "${token}" | tr -- '-_' '+/')"
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+          base64 -d <<< "${payload}" | jq '{sub, aud, repository, repository_id, repository_owner, repository_owner_id, ref, job_workflow_ref}' \
+            | tee claims.json
+          {
+            echo "### OIDC token claims"
+            echo '```json'
+            cat claims.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Try the CI role
+        id: assume
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          aws-region: us-east-1
+          role-session-name: oidc-claims-${{ github.run_id }}
+
+      - name: Report the result
+        env:
+          OUTCOME: ${{ steps.assume.outcome }}
+        run: |
+          set -euo pipefail
+          echo "Assume role outcome: ${OUTCOME}"
+          echo "### Assume role outcome: ${OUTCOME}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${OUTCOME}" = "success" ]; then
+            arn="$(aws sts get-caller-identity --query Arn --output text)"
+            echo "Caller: ${arn}"
+            echo "Caller: \`${arn}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
