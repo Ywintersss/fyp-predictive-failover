@@ -23,13 +23,14 @@ async def main() -> int:
         print("no password on stdin", file=sys.stderr)
         return 2
     transfer_id = uuid.uuid4()
-    # Built through the contract's own T1 model, so the body matches its schema.
-    body = TransferCreate(
-        id=transfer_id,
-        from_account_id=seed_account_id(1),
-        to_account_id=seed_account_id(2),
-        amount="1.00",
-    ).model_dump(mode="json", exclude_none=True)
+    body = {
+        "id": str(transfer_id),
+        "from_account_id": str(seed_account_id(1)),
+        "to_account_id": str(seed_account_id(2)),
+        "amount": "1.00",
+    }
+    # Checked against the contract's own T1 model (as the server will), then sent as is.
+    TransferCreate.model_validate(body)
     print(f"T1 POST {T1_URL}")
     print(f"request: {json.dumps(body, sort_keys=True)}  X-Request-Id: {transfer_id}")
     transport = httpx2.AsyncHTTPTransport(retries=0)
@@ -45,7 +46,7 @@ async def main() -> int:
     try:
         # One transaction, so both statements run on the same server connection.
         async with conn.transaction():
-            server = await conn.fetchrow("SELECT inet_server_addr()::text AS addr, pg_is_in_recovery() AS in_recovery")
+            server = await conn.fetchrow("SELECT host(inet_server_addr()) AS addr, pg_is_in_recovery() AS in_recovery")
             row = await conn.fetchrow(
                 "SELECT id, kind, from_account_id, to_account_id, amount, from_balance_after, created_at"
                 " FROM transactions WHERE id = $1",

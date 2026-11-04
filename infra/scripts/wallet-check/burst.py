@@ -48,8 +48,9 @@ async def totals(password: str) -> tuple[int, Decimal]:
 
 async def send(client, i: int, start: float, from_n: int, to_n: int, results: list) -> None:
     tid = uuid.uuid4()
-    body = TransferCreate(id=tid, from_account_id=seed_account_id(from_n),
-                          to_account_id=seed_account_id(to_n), amount="1.00").model_dump(mode="json", exclude_none=True)
+    body = {"id": str(tid), "from_account_id": str(seed_account_id(from_n)),
+            "to_account_id": str(seed_account_id(to_n)), "amount": "1.00"}
+    TransferCreate.model_validate(body)  # the contract's T1 model, as the server checks it
     sent = time.monotonic() - start
     t0 = time.monotonic()
     status, code = None, ""

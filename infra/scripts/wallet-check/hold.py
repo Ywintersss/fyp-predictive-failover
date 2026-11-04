@@ -16,7 +16,7 @@ import asyncpg
 
 POOL_HOST, POOL_PORT = "pgbouncer.data.svc.cluster.local", 6432
 INTERVAL = 0.25
-QUERY = "SELECT clock_timestamp()::text AS ts, inet_server_addr()::text AS addr, pg_is_in_recovery() AS in_recovery"
+QUERY = "SELECT clock_timestamp()::text AS ts, host(inet_server_addr()) AS addr, pg_is_in_recovery() AS in_recovery"
 
 
 async def connect(password: str) -> asyncpg.Connection:
