@@ -207,7 +207,7 @@ echo "== SHOW DATABASES"
 $P -U pgbouncer_stats -d pgbouncer -c "SHOW DATABASES" 2>&1
 echo "== SHOW POOLS"
 $P -U pgbouncer_stats -d pgbouncer -c "SHOW POOLS" 2>&1
-echo "== Login as wallet_writer on wallet_rw (fails until the role exists, step 3/4)"
+echo "== Login as wallet_writer on wallet_rw through PgBouncer (prints the role name, or the login error)"
 $P -A -t -U wallet_writer -d wallet_rw -c "SELECT current_user" 2>&1 || echo "(psql exit $?)"
 '
   ;;
