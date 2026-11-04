@@ -192,3 +192,46 @@ what changed, and any choice the brief did not fix.
 - `oidc-claims.yml` copies `allowed-account-ids` and `role-session-name` from the image workflows, and has no main-only guard.
 - The image's CLI also lists `query` and `notification` (step 6). The brief named four subcommands.
 - Kind and this laptop are amd64 only; nothing in this phase exercises the arm64 image.
+
+## 2026-11-04 · P4-S4 · Phase B
+
+**Commits:** `b786845` (wallet chart), `95e3ccb` (bootstrap release state, step 10/11), `bb87454` (wallet-check.sh), `efdcff4` (routing-check.sh SHOW POOLS), `cd0dbfe` (probe fixes). Details are in `docs/checkpoints/p4-s4-b.md`.
+
+**Amendment to exit check 1, from the user (Phase A review, 4 Nov 2026). Phase C uses this rule.** `init.completed` reports seven counts.
+- **First run on the rebuilt cluster:** `roles_created` 3, `database_created` 1, `migrations_applied` 1 and `accounts_inserted` 1000 must match. `passwords_set`, `settings_changed` and `database_fixes` are recorded as found.
+- **Second run (the upgrade):** all seven counts are 0.
+
+The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 1000 match. Found: `passwords_set` 3, `settings_changed` 2, `database_fixes` 3.
+
+**Note from the user:** brief Section 3.1 lists four subcommands; the image has six. Nothing in step 4 uses `query` or `notification`.
+
+**What changed:**
+- `infra/charts/wallet`:
+  - Chart.yaml, `_helpers.tpl` (guards, image, labels, register values), two Deployments, two Services, and the `db-init` hook Job (pre-install and pre-upgrade, `before-hook-creation` only, `backoffLimit` 2, `activeDeadlineSeconds` 120).
+  - Passwords reach pods through `secretKeyRef` only: `writer-password` for the services, all four for db-init.
+  - `readOnlyRootFilesystem` with no `emptyDir`. Both services were checked locally on a read-only root.
+- `bootstrap-local.sh` (D176):
+  - `release_state` and `needs_install` for all four releases. `.info.status` was checked on Helm 4.2.2, and `release: not found` means absent.
+  - Any other state stops the script with inspect and uninstall hints; the script never uninstalls.
+  - New step 10/11 installs `wallet` with `--timeout 5m` and no `--wait`.
+- `wallet-check.sh` and `wallet-check/{transfer,hold,burst}.py` (D177):
+  - The probe pods copy image, placement, security settings and resources from the running `transaction` Deployment.
+  - `kubectl run --override-type=strategic`.
+  - Passwords go on stdin; the pod is cleaned up on exit and on Ctrl-C.
+- `routing-check.sh pgbouncer` also prints `SHOW POOLS`.
+
+**Results on the current cluster (kind timings):**
+- **First install:** bootstrap installed only `wallet` (revision 1), in 25 s. Nothing in `data` or `monitoring` changed.
+- **`transfer`:** 201, read back on `10.244.2.5` with `pg_is_in_recovery=False`.
+- **`SHOW POOLS`:** lists `wallet_rw` / `wallet_writer`. The `wallet_writer` login now succeeds.
+- **Smoke runs, no switchover:** `hold 3` gave 13 × `true` from a replica. `burst 2 6` gave 12 × 201, with the sum unchanged at RM 10,000,000.0000.
+- **Second bootstrap:** no difference in revisions, pod UIDs, restarts, Secret and namespace resourceVersions, or the Job UID.
+
+**Choices the brief did not fix:**
+- `burst` gives every request its own two seed accounts while there are 500 requests or fewer, so no row-lock waits fall inside the failure window.
+- `burst` also reconciles transport errors. They still fail criterion 1.
+- `hold` puts a 2 s timeout on each query as well as on connect.
+- The T1 body is a plain dict checked with `TransferCreate.model_validate`, because the contract model only accepts the amount as a string and then warns when it serializes it.
+- Server addresses use `host(inet_server_addr())`.
+- `gate-snapshot.sh` is unchanged: it lists no releases or namespaces.
+- Kind is amd64 only; the arm64 image is not exercised.
