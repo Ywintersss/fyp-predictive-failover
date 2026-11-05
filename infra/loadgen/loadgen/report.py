@@ -181,7 +181,8 @@ def compute(run_dir: Path) -> dict[str, Any]:
         "manifest_slots": manifest.workload.slots,
         "manifest_slots_fired": manifest.slots_fired,
         "rows_match_manifest": manifest.rows_written == len(rows) and manifest.slots_fired == len(rows),
-        "send_rate_per_s": round(len(sent) / (span / NS), 3) if span else None,
+        # N sends span N - 1 intervals (the brief's sent / span was off by one).
+        "send_rate_per_s": round((len(sent) - 1) / (span / NS), 3) if span else None,
         "target_rate_per_s": manifest.workload.rate,
         "transfer_share": round(transfers / len(rows), 4) if rows else None,
         "lag": lag_stats(lags),

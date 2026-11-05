@@ -51,6 +51,7 @@ def test_full_run_writes_every_row_and_a_final_manifest(tmp_path: Path) -> None:
     assert all(r.scheduled_mono_ns == m.clocks.schedule_start_mono_ns + r.seq * 1_000_000_000 // 50 for r in rows)
     report = compute(run.dir)
     assert report["seq_contiguous"] and report["rows_match_manifest"] and not report["validation_errors"]
+    assert abs(report["send_rate_per_s"] - 50.0) < 1.0
 
 
 def test_stopped_run_loses_no_rows(tmp_path: Path) -> None:
@@ -217,3 +218,24 @@ def test_unexpected_exceptions_are_counted_and_fail_exit_check_1(tmp_path: Path)
     assert report["exit_check_1"]["criteria"]["zero unexpected exceptions"] is False
     assert report["exit_check_1"]["pass"] is False
     assert "unexpected exceptions: 5" in render(report)
+
+
+def test_send_rate_counts_intervals_not_sends(tmp_path: Path) -> None:
+    """50 sends exactly 20 ms apart span 49 intervals: the rate is 50.0/s, not 50/0.98."""
+    m = manifest()
+    m.rows_written = m.slots_fired = 50
+    records.write_manifest(tmp_path / "manifest.json", m)
+    t0 = m.clocks.schedule_start_mono_ns
+    lines = []
+    for seq in range(50):
+        due = t0 + seq * 20_000_000
+        at = records.wall_from_ns(1_793_000_000_000_000_000 + seq * 20_000_000)
+        lines.append(AckRecord(
+            run_id=m.run_id, seq=seq, op="transfer", request_id=uuid.uuid4(), scheduled_mono_ns=due,
+            sent_mono_ns=due, done_mono_ns=due + 1_000_000, scheduled_at=at, sent_at=at, done_at=at,
+            in_flight=1, outcome="ack", http_status=201, error_code=None,
+        ).model_dump_json())
+    (tmp_path / "acks.jsonl").write_text("\n".join(lines) + "\n")
+    report = compute(tmp_path)
+    assert report["send_rate_per_s"] == 50.0
+    assert report["rows_match_manifest"] and report["seq_contiguous"]
