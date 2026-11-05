@@ -6,7 +6,9 @@
 
 loadgen:
   image:
-    digest: ""
+    # public.ecr.aws/i6w7o2q3/fyp/loadgen:0.1.0-6dc5730, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 5 Nov 2026.
+    digest: sha256:bc66f88708f7ce4bb7016e6d6286d921ba5257dc12b3c1d3a6063aa5b047e24f
 
 # D173, D184: every worker hosts a Patroni pod, so a crash test that pauses a
 # worker must not take the Load Generator down with its Patroni member. Run on
