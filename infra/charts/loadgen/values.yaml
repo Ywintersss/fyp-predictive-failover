@@ -1,0 +1,48 @@
+# Defaults shared by every environment.
+# Environment-specific values (the digest, the storage class, kind-only
+# placement) live in values-local.yaml (and later values-eks.yaml).
+#
+# Only what may differ between environments is here. The port, the run folder,
+# the grace period and the target URLs are fixed by the decision register and
+# are written in the templates or the program, so they cannot be changed per
+# environment by accident (D107 note).
+#
+# The chart refuses to render unless:
+#   - the release namespace is `experiment` (D79 pattern), and
+#   - loadgen.image.digest is `sha256:` followed by 64 hex characters (D64 pattern).
+#
+# Never `helm upgrade loadgen` while a run is in progress: it restarts
+# loadgen-0 and ends the run early (brief Section 6, mistake 9).
+
+loadgen:
+  image:
+    # In-house image (D122, D181), built by .github/workflows/loadgen-image.yml.
+    repository: public.ecr.aws/i6w7o2q3/fyp/loadgen
+    # Set per environment. Left empty here so a missing digest fails at
+    # `helm template`, not at image pull.
+    digest: ""
+  # The image runs as `loadgen`, uid 10001 / gid 10001. Set explicitly instead
+  # of relying on the image default (same approach as D83).
+  uid: 10001
+  gid: 10001
+  # D184: no CPU limit, so a CPU cap never delays the schedule.
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+# The run volume (D111, D180): runs/<run_id>/manifest.json and acks.jsonl.
+# It comes from volumeClaimTemplates and is kept on `helm uninstall` and on
+# scale-down (persistentVolumeClaimRetentionPolicy Retain, as for Prometheus, D98).
+storage:
+  size: 1Gi
+  # Empty means the cluster's default StorageClass.
+  storageClassName: ""
+
+# Pod placement. Empty by default. The control-plane placement is kind-only
+# (D173, D184), so it is set in values-local.yaml and must never leak into EKS values.
+placement:
+  nodeSelector: {}
+  tolerations: []

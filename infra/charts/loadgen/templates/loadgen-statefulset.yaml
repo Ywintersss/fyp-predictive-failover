@@ -1,0 +1,103 @@
+{{- include "loadgen.guards" . -}}
+# The Load Generator (D180): one long-lived pod, loadgen-0, with its own run
+# volume. A run is started with
+#   kubectl -n experiment exec -i loadgen-0 -- loadgen start ...
+# and belongs to the server process, not to the terminal.
+# A StatefulSet, not a Deployment, because:
+#   - its PVC (runs-loadgen-0) is kept on `helm uninstall` and on scale-down,
+#     and is reattached on reinstall, so no run folder is lost;
+#   - it never starts a second pod on the same volume before the first has stopped.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loadgen
+  labels:
+    {{- include "loadgen.labels" . | nindent 4 }}
+spec:
+  serviceName: loadgen
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "loadgen.selectorLabels" . | nindent 6 }}
+  # Explicit, although these are the defaults: deleting or scaling the
+  # StatefulSet never deletes the run volume (D180, as D98).
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  template:
+    metadata:
+      labels:
+        {{- include "loadgen.labels" . | nindent 8 }}
+    spec:
+      # The Load Generator never talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      # No TRANSACTION_SERVICE_HOST-style variables for Services in the namespace.
+      enableServiceLinks: false
+      # Placement: control-plane on kind (values-local.yaml, D173, D184), empty elsewhere.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.loadgen.uid }}
+        runAsGroup: {{ .Values.loadgen.gid }}
+        fsGroup: {{ .Values.loadgen.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      # On SIGTERM the server stops an active run and waits up to 20 s for its
+      # final manifest; 30 s covers that and the write (set explicitly).
+      terminationGracePeriodSeconds: {{ include "loadgen.gracePeriod" . }}
+      containers:
+        - name: loadgen
+          image: {{ include "loadgen.image" .Values.loadgen.image }}
+          imagePullPolicy: IfNotPresent
+          args: ["serve"]
+          env:
+            - name: LOADGEN_RUNS_DIR
+              value: {{ include "loadgen.runsDir" . | quote }}
+          ports:
+            - name: http
+              containerPort: {{ include "loadgen.port" . }}
+          # /healthz never depends on a run, so a busy run never fails a probe.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.loadgen.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # The run volume is the only writable path.
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: runs
+              mountPath: {{ include "loadgen.runsDir" . }}
+  volumeClaimTemplates:
+    - metadata:
+        name: runs
+        labels:
+          {{- include "loadgen.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size }}

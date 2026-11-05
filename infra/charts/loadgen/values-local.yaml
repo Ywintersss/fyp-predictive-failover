@@ -1,6 +1,6 @@
-# kind cluster values for the loadgen chart (D180, D184).
-# Skeleton created in P4-S5 Phase A so that infra/scripts/pin-image.sh has a
-# file to pin into; Chart.yaml, values.yaml and the templates arrive in Phase B.
+# kind cluster values for the loadgen chart (D180, D184). Install with:
+#   helm install loadgen infra/charts/loadgen \
+#     -n experiment -f infra/charts/loadgen/values-local.yaml --timeout 5m
 #
 # Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
 
@@ -9,6 +9,11 @@ loadgen:
     # public.ecr.aws/i6w7o2q3/fyp/loadgen:0.1.0-6dc5730, index lists linux/amd64 + linux/arm64.
     # Checked with `docker buildx imagetools inspect` on 5 Nov 2026.
     digest: sha256:bc66f88708f7ce4bb7016e6d6286d921ba5257dc12b3c1d3a6063aa5b047e24f
+
+storage:
+  # kind's local-path class. It does not enforce the size, and its volumes are
+  # directories on the node the pod first ran on (the control plane here).
+  storageClassName: standard
 
 # D173, D184: every worker hosts a Patroni pod, so a crash test that pauses a
 # worker must not take the Load Generator down with its Patroni member. Run on
