@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from loadgen import records
 from loadgen.records import AckRecord, Manifest
-from loadgen.report import compute
+from loadgen.report import compute, render
 from loadgen.run import Run, RunParams
 from loadgen.server import create_app
 from loadgen.settings import Settings
@@ -166,3 +166,54 @@ def test_run_routes_answer_only_localhost(tmp_path: Path) -> None:
     assert asyncio.run(go("10.244.0.9")) == (200, 403, 403, 403)
     health, current, _, _ = asyncio.run(go("127.0.0.1"))
     assert (health, current) == (200, 200)
+
+
+def test_requests_cancelled_at_run_end_are_timeouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request still open when the drain limit passes may yet be committed by the
+    service, so it is the D109 timeout case, not a connection error."""
+    monkeypatch.setattr("loadgen.run.DRAIN_LIMIT_S", 0.3)
+
+    async def go() -> Run:
+        async with Stub(delay_s=5.0) as stub:  # replies never arrive within the drain limit
+            run = Run(RunParams(seconds=1, rate=10, seed=3, scenario="steady"), cfg(tmp_path, stub))
+            assert await run.execute() == "completed"
+            return run
+
+    run = asyncio.run(go())
+    rows = read_rows(run.dir)
+    assert sorted(r.seq for r in rows) == list(range(10))
+    assert {(r.outcome, r.error_code, r.http_status) for r in rows} == {("timeout", "CancelledAtRunEnd", None)}
+    m = Manifest.model_validate_json((run.dir / "manifest.json").read_bytes())
+    assert m.rows_written == 10 and sum(m.counts[op]["timeout"] for op in m.counts) == 10  # type: ignore[index]
+    report = compute(run.dir)
+    assert report["unexpected_exceptions"] == 0
+
+
+def test_unexpected_exceptions_are_counted_and_fail_exit_check_1(tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls["n"] += 1
+        if calls["n"] % 10 == 0:
+            raise RuntimeError("a bug, not a network failure")
+        return httpx2.Response(201 if request.method == "POST" else 200, json={})
+
+    def make() -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler), trust_env=False)
+
+    async def go() -> Run:
+        settings = Settings(runs_dir=tmp_path, writer_interval_s=0.2)
+        run = Run(RunParams(seconds=1, rate=50, seed=4, scenario="steady"), settings, make)
+        assert await run.execute() == "completed"
+        return run
+
+    run = asyncio.run(go())
+    rows = read_rows(run.dir)
+    bugs = [r for r in rows if r.error_code == "RuntimeError"]
+    assert len(bugs) == 5 and all(r.outcome == "conn_error" for r in bugs)
+    report = compute(run.dir)
+    assert report["unexpected_exceptions"] == 5
+    assert report["unexpected_exception_codes"] == {"RuntimeError": 5}
+    assert report["exit_check_1"]["criteria"]["zero unexpected exceptions"] is False
+    assert report["exit_check_1"]["pass"] is False
+    assert "unexpected exceptions: 5" in render(report)

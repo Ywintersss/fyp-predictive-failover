@@ -14,10 +14,36 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from loadgen.client import is_unexpected_exception
 from loadgen.records import OPS, OUTCOMES, AckRecord, Manifest
 
 NS = 1_000_000_000
 WINDOW_NS = 10 * NS
+
+# Exit check 1 limits (brief Section 7 item 1).
+SHARE_TARGET, SHARE_TOLERANCE = 0.70, 0.02
+LAG_P99_LIMIT_MS, LAG_MAX_LIMIT_MS = 25.0, 250.0
+IN_FLIGHT_LIMIT = 500
+
+
+def exit_check_1(r: dict[str, Any]) -> dict[str, Any]:
+    """Rate and lag. The rows must cover every slot of the manifest's workload."""
+    lag = r["lag"]
+    share = r["transfer_share"]
+    acks = sum(r["outcomes"][op]["ack"] for op in OPS)
+    criteria = {
+        "rows == slots, seq contiguous": r["rows"] == r["manifest_slots"] and r["seq_contiguous"],
+        f"transfer share {SHARE_TARGET:.2f} +/- {SHARE_TOLERANCE:.2f}":
+            share is not None and abs(share - SHARE_TARGET) <= SHARE_TOLERANCE + 1e-9,
+        f"lag p99 <= {LAG_P99_LIMIT_MS:g} ms": lag["p99_ms"] is not None and lag["p99_ms"] <= LAG_P99_LIMIT_MS,
+        f"lag max <= {LAG_MAX_LIMIT_MS:g} ms": lag["max_ms"] is not None and lag["max_ms"] <= LAG_MAX_LIMIT_MS,
+        "zero null sent_mono_ns": r["null_sent"] == 0,
+        f"max in_flight < {IN_FLIGHT_LIMIT}": r["max_in_flight"] is not None and r["max_in_flight"] < IN_FLIGHT_LIMIT,
+        "zero PoolTimeout": r["pool_timeouts"] == 0,
+        "every outcome ack": acks == r["rows"],
+        "zero unexpected exceptions": r["unexpected_exceptions"] == 0,
+    }
+    return {"criteria": criteria, "pass": all(criteria.values())}
 
 
 def percentile(sorted_values: list[int], p: float) -> int | None:
@@ -140,7 +166,8 @@ def compute(run_dir: Path) -> dict[str, Any]:
                 jump = (d, prev[1], r)
         prev = (off, r)
 
-    return {
+    unexpected = [r for r in rows if is_unexpected_exception(r.outcome, r.error_code)]
+    result = {
         "run_id": manifest.run_id,
         "scenario": manifest.scenario,
         "end_reason": manifest.end_reason,
@@ -175,7 +202,11 @@ def compute(run_dir: Path) -> dict[str, Any]:
         "largest_offset_jump_ms": _ms(jump[0]) if jump else None,
         "largest_offset_jump_between_seq": [jump[1].seq, jump[2].seq] if jump else None,
         "largest_offset_jump_at_s": _s(jump[2].sent_mono_ns - t0) if jump and jump[2].sent_mono_ns else None,
+        "unexpected_exceptions": len(unexpected),
+        "unexpected_exception_codes": dict(Counter(r.error_code for r in unexpected).most_common()),
     }
+    result["exit_check_1"] = exit_check_1(result)
+    return result
 
 
 def render(r: dict[str, Any]) -> str:
@@ -206,6 +237,8 @@ def render(r: dict[str, Any]) -> str:
     w("5. outcomes")
     for op in OPS:
         w(f"   {op}: {r['outcomes'][op]}  codes {r['error_codes'][op]}")
+    w(f"   unexpected exceptions: {r['unexpected_exceptions']}"
+      + (f" {r['unexpected_exception_codes']}" if r["unexpected_exceptions"] else ""))
     w("6. transitions (ordered by send time; never-sent requests by scheduled time)")
     for op in OPS:
         t = r["transitions"][op]
@@ -219,4 +252,8 @@ def render(r: dict[str, Any]) -> str:
       f"change {r['clock_offset_change_ms']} ms")
     w(f"   largest jump between consecutive sends: {r['largest_offset_jump_ms']} ms "
       f"(seq {r['largest_offset_jump_between_seq']}, at {r['largest_offset_jump_at_s']} s)")
+    check = r["exit_check_1"]
+    w(f"exit check 1 (rate and lag): {'PASS' if check['pass'] else 'FAIL'}")
+    for name, ok in check["criteria"].items():
+        w(f"   {'ok  ' if ok else 'FAIL'} {name}")
     return "\n".join(out)

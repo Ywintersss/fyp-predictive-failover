@@ -17,6 +17,17 @@ from loadgen import settings as s
 from loadgen.records import ClientSettings, Outcome
 
 SEND_EVENT = "http11.send_request_headers.started"
+# error_code of a request still open when the end-of-run drain limit passed.
+CANCELLED_AT_RUN_END = "CancelledAtRunEnd"
+
+
+def is_unexpected_exception(outcome: str, error_code: str | None) -> bool:
+    """A conn_error whose error_code is not an httpx2 request error: a bug in
+    the generator or a library, not a network failure. Counted on its own."""
+    if outcome != "conn_error" or error_code is None:
+        return False
+    cls = getattr(httpx2, error_code, None)
+    return not (isinstance(cls, type) and issubclass(cls, httpx2.RequestError))
 
 
 def make_client() -> httpx2.AsyncClient:
@@ -59,7 +70,9 @@ def outcome_for_status(status: int) -> Outcome:
 
 
 def outcome_for_exception(exc: BaseException) -> Outcome:
-    """httpx2 TimeoutException (PoolTimeout included) is timeout; any other failure is conn_error."""
+    """httpx2 TimeoutException (PoolTimeout included) is timeout; any other failure is conn_error.
+    A failure that is not an httpx2 request error keeps its class name as error_code,
+    so the report can count it as an unexpected exception (is_unexpected_exception)."""
     if isinstance(exc, httpx2.TimeoutException):
         return "timeout"
     return "conn_error"

@@ -132,3 +132,20 @@ def test_client_settings_are_read_back_from_the_live_client() -> None:
     assert (cs.max_connections, cs.max_keepalive_connections, cs.retries, cs.trust_env) == (500, 100, 0, False)
     assert cs.keepalive_expiry_s is not None and cs.keepalive_expiry_s < cs.server_keepalive_s / 2
     assert cs.server_keepalive_s == s.SERVER_KEEPALIVE_S
+
+
+def test_unexpected_exception_keeps_its_class_name() -> None:
+    async def go() -> http.Result:
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            raise RuntimeError("bug")
+
+        async with mock_client(handler) as c:
+            return await http.send(c, "GET", "http://x/api/accounts/1", {}, None)
+
+    r = asyncio.run(go())
+    assert (r.outcome, r.error_code) == ("conn_error", "RuntimeError")
+    assert http.is_unexpected_exception(r.outcome, r.error_code)
+    for code in ("ConnectError", "RemoteProtocolError", "ReadError"):
+        assert not http.is_unexpected_exception("conn_error", code)
+    assert not http.is_unexpected_exception("timeout", "CancelledAtRunEnd")
+    assert not http.is_unexpected_exception("ack", None)

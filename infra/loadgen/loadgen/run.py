@@ -217,8 +217,10 @@ class Run:
             result = await http.send(client, method, url, headers, payload)
         except asyncio.CancelledError:
             # Only at the end of a run, after DRAIN_LIMIT_S: keep seq contiguous.
+            # The service may still commit it, so the outcome is unknown: the
+            # D109 "timeout" case (a possible late commit), not a connection error.
             now_mono, now_wall = time.monotonic_ns(), time.time_ns()
-            result = http.Result(None, None, now_mono, now_wall, "conn_error", None, "CancelledAtRunEnd")
+            result = http.Result(None, None, now_mono, now_wall, "timeout", None, http.CANCELLED_AT_RUN_END)
             self._record(writer, draw, seq, due_ns, wall_offset, request_id, in_flight, result)
             raise
         self._record(writer, draw, seq, due_ns, wall_offset, request_id, in_flight, result)
