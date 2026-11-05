@@ -1,0 +1,41 @@
+[project]
+name = "fyp-loadgen"
+# The image tag is <this version>-<sha7> (D184); bump it when the program changes.
+version = "0.1.0"
+description = "Open-loop Load Generator for the FYP wallet services (D109 to D111, D180)."
+requires-python = "==3.13.*"
+dependencies = [
+    # The contract over SSH at its tag (D152); uv records the commit in uv.lock.
+    "wallet-contract",
+    # The contract pins FastAPI but not Starlette; without this the resolver
+    # picks a newer Starlette than the one the contract was tested on (D157).
+    "starlette==1.7.0",
+    # The same versions as the wallet services image (services/pyproject.toml
+    # at p4-s3-backend).
+    "httpx2==2.13.1",
+    # Plain uvicorn, never uvicorn[standard]: the extra installs uvloop (D159).
+    "uvicorn==0.54.0",
+    "prometheus-client==0.26.0",
+]
+
+[project.scripts]
+loadgen = "loadgen.cli:main"
+
+[build-system]
+requires = ["hatchling==1.32.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["loadgen"]
+
+[tool.uv.sources]
+wallet-contract = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git", subdirectory = "contract", rev = "contract-v0.3.0" }
+
+[dependency-groups]
+# pytest at the contract's pin (contract/pyproject.toml at contract-v0.3.0).
+dev = [
+    "pytest==9.1.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
