@@ -47,6 +47,9 @@ def test_full_run_writes_every_row_and_a_final_manifest(tmp_path: Path) -> None:
     assert m.end_reason == "completed" and m.rows_written == 100 and m.slots_fired == 100
     assert m.provenance.meta == {"k": "v"} and m.provenance.loadgen_revision == "test"
     assert m.client.max_connections == 500 and m.client.retries == 0
+    on_disk = json.loads((run.dir / "manifest.json").read_bytes())["client"]["timeout"]
+    assert on_disk == {"connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0,
+                       "semantics": "per phase, not a total deadline"}
     assert all(r.outcome == "ack" and r.sent_mono_ns is not None for r in rows)
     assert all(r.scheduled_mono_ns == m.clocks.schedule_start_mono_ns + r.seq * 1_000_000_000 // 50 for r in rows)
     report = compute(run.dir)
@@ -124,7 +127,8 @@ def manifest(run_id: str = "r-20261105T120000Z-abcd") -> Manifest:
         "run_id": run_id, "scenario": "steady",
         "workload": {"rate": 50, "seconds": 1, "slots": 50, "transfer_share": 0.7, "seed": 1,
                      "targets": [], "note": "n"},
-        "client": {"timeout": {}, "max_connections": 500, "max_keepalive_connections": 100,
+        "client": {"timeout": {"connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0,
+                               "semantics": "per phase, not a total deadline"}, "max_connections": 500, "max_keepalive_connections": 100,
                    "keepalive_expiry_s": 2.0, "server_keepalive_s": 5.0, "trust_env": False, "retries": 0,
                    "http_library": "x"},
         "provenance": {"loadgen_version": "0.1.0", "loadgen_revision": "t", "python": "3.13",

@@ -128,7 +128,9 @@ def test_client_settings_are_read_back_from_the_live_client() -> None:
             return http.read_back(c)
 
     cs = asyncio.run(go())
-    assert cs.timeout == {"connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0}
+    assert cs.timeout.model_dump() == {
+        "connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0, "semantics": "per phase, not a total deadline",
+    }
     assert (cs.max_connections, cs.max_keepalive_connections, cs.retries, cs.trust_env) == (500, 100, 0, False)
     assert cs.keepalive_expiry_s is not None and cs.keepalive_expiry_s < cs.server_keepalive_s / 2
     assert cs.server_keepalive_s == s.SERVER_KEEPALIVE_S

@@ -74,10 +74,23 @@ class Workload(Strict):
     note: str
 
 
+TIMEOUT_SEMANTICS = "per phase, not a total deadline"
+
+
+class TimeoutSettings(Strict):
+    """httpx2 applies each value to its own phase; a request can take longer in total."""
+
+    connect: float | None
+    read: float | None
+    write: float | None
+    pool: float | None
+    semantics: Literal["per phase, not a total deadline"] = TIMEOUT_SEMANTICS
+
+
 class ClientSettings(Strict):
     """Read back from the live client and its transport, not from the settings module."""
 
-    timeout: dict[str, float | None]
+    timeout: TimeoutSettings
     max_connections: int | None
     max_keepalive_connections: int | None
     keepalive_expiry_s: float | None

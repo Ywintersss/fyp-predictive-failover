@@ -14,7 +14,7 @@ from typing import Any
 import httpx2
 
 from loadgen import settings as s
-from loadgen.records import ClientSettings, Outcome
+from loadgen.records import ClientSettings, Outcome, TimeoutSettings
 
 SEND_EVENT = "http11.send_request_headers.started"
 # error_code of a request still open when the end-of-run drain limit passed.
@@ -48,7 +48,7 @@ def read_back(client: httpx2.AsyncClient) -> ClientSettings:
     pool = getattr(getattr(client, "_transport", None), "_pool", None)
     t = client.timeout
     return ClientSettings(
-        timeout={"connect": t.connect, "read": t.read, "write": t.write, "pool": t.pool},
+        timeout=TimeoutSettings(connect=t.connect, read=t.read, write=t.write, pool=t.pool),
         max_connections=getattr(pool, "_max_connections", None),
         max_keepalive_connections=getattr(pool, "_max_keepalive_connections", None),
         keepalive_expiry_s=getattr(pool, "_keepalive_expiry", None),
