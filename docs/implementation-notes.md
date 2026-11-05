@@ -308,3 +308,29 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - I checked the registry: the tag resolves to the index, the index hashes to its digest, both platforms are listed, and both carry revision `6dc5730`.
 - The user ran `pin-image.sh fyp/loadgen 0.1.0-6dc5730`. I committed the pin at the user's request (`25a6722`).
 - Tag `p4-s5-a-image`.
+
+## 2026-11-05 · P4-S5 · Phase B
+
+**Commits:** `fc5ea0c` B1 (chart), `0a422f0` B2 (bootstrap step 11/12), `a93ab0f` B3 (`loadgen-run.sh`). Details are in `docs/checkpoints/p4-s5-b.md`.
+
+**Deliberate cluster commands (named per hard rule 4):**
+- `helm install loadgen infra/charts/loadgen -n experiment -f infra/charts/loadgen/values-local.yaml --timeout 5m`, the bootstrap's exact command, at revision 1.
+- One `bootstrap-local.sh` rerun, which skipped every release and changed nothing.
+- No `helm upgrade`, no switchover.
+
+**Results (kind timings, not measurements):**
+- `loadgen-0` runs on fyp-control-plane with the pinned digest. PVC `runs-loadgen-0` is Retain/Retain, grace 30.
+- `/runs` is writable as uid 10001: local-path makes it 0777, so `fsGroup` does not apply.
+- The run routes answer 403 through the API proxy.
+- 60 s steady smoke run `r-20261105T152723Z-b9ce`:
+  - 3000 rows, contiguous, 50.006/s, share 0.7103;
+  - lag p99 3.0 ms, max 8.6 ms; every outcome ack;
+  - `routing-check.sh steady 60` PASS with `wretr` 0;
+  - verdicts 1, 3, 4 and 5 pass, and the services' pods are unchanged.
+- **Clock:** forward steps of +0.11 to +0.14 s about every 30.1 s. Two fell inside the run and show in the manifest's offset change (+253.6 ms).
+
+**Choices the brief did not fix:** Section 5 of the checkpoint. The main ones:
+- `storage` is a top-level values key, as the brief writes it.
+- Exit check 2's pattern is counted by the driver from `acks.jsonl`, not by `loadgen report`, so the pinned image does not lag its source.
+
+**Tag:** `p4-s5-b-chart`.
