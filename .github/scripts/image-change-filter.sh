@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Decides whether a push needs a new Patroni image (D87 skip rule).
+# Decides whether a push needs a new image built from <dir> (D87 skip rule).
+# Used by every image workflow (patroni, pgbouncer, loadgen).
 #
 # Usage: image-change-filter.sh <before-sha> <after-sha> <dir>
 #   before-sha  where main pointed before the push (github.event.before)
