@@ -175,6 +175,10 @@ jobs:
           GIT_SSH_COMMAND: ssh -o UserKnownHostsFile=${{ github.workspace }}/infra/loadgen/github_known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes
         run: |
           uv sync --frozen
+          # Recorded in the checkpoint: the tests run on uv's Python, not the image's.
+          py=$(uv run --frozen python -I -c 'import platform; print(platform.python_version())')
+          echo "Test step Python: $py"
+          echo "Test step Python: \`$py\` (uv $(uv --version | cut -d' ' -f2))" >> "$GITHUB_STEP_SUMMARY"
           uv run --frozen pytest -q
 
       - name: Log in to ECR Public
