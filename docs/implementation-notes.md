@@ -263,3 +263,48 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Check 4 run 2 was started right after a forward clock step.
 - The switchovers ran through scratch drivers, kept in `docs/evidence/20261104-p4s4-c-driver-*`, using the step 1 `patronictl switchover --leader --candidate --force` command.
 - Check 5's driver timed its 30 s wait with the wall clock. On the monotonic clock the switchover was issued at about 27.3 s.
+
+## 2026-11-05 · P4-S5 · Phase A
+
+**Commits:** `65446a0` (brief), then `201603b` A1, `85c9c39` A2, `d8b314d` A3, `51e3e12` A4, `1cfdc17` and `8f69fb6` A5, `36748f4` A6, `83da890` A7, `35a34b2` A8, `efa46dd` A9, `23876e7` values skeleton. Details are in `docs/checkpoints/p4-s5-a.md`.
+
+**Approved by the user:**
+- `uv self update 0.12.19` in WSL (it was 0.11.26). The lock now comes from the same uv as the image.
+- A `infra/charts/loadgen/values-local.yaml` skeleton in Phase A, so the Phase A pin has a file to write into.
+
+**Results (host and kind timings, not measurements):**
+- 30 tests pass without a cluster.
+- The mutation check guards the outcome mapping and the trace stamp. One equivalent mutant (stamping at `receive_response_headers.started`) survived until the test also required `done - sent` to cover the reply delay.
+- The local builds for amd64 and arm64 pass `self-check` (Python 3.13.18). The final stage has tar and no git or ssh.
+- `routing-check.sh steady 30` passes with `wretr` 0 everywhere.
+- `switchover.sh --dry-run` gives patroni-2 to patroni-0, with patroni-1 as runner.
+- No switchover, no Helm command and no cluster write.
+
+**Facts read from the application repository at `p4-s3-backend`:**
+- The services do not set `timeout_keep_alive`, so uvicorn's 5 s default applies. The client uses `keepalive_expiry` 2.0 s.
+- `LoadgenStatus` lacks progress and last-run fields, so `/runs/current` returns a subclass that adds them.
+
+**Choices the brief did not fix:** listed in the checkpoint, Section 5 (14 items). The main ones:
+- 1xx and 3xx responses count as `rejected`.
+- There is a 100 ms lead before slot 0.
+- Requests still open 45 s after the schedule ends are recorded (as `timeout` after the review).
+- On SIGTERM the server writes a `stopped` manifest.
+- The CI tests run as a step in the build job, with the same agent.
+
+**Review changes (new commits, no amend):**
+- `dcf1339`: the context pass is committed on its own.
+- `4bb4707`: requests cancelled at the end of a run are `timeout` / `CancelledAtRunEnd` (D109: outcome unknown, possible late commit). Unexpected exceptions stay `conn_error`, but the report counts them on their own line, and its new exit check 1 verdict fails if any exist.
+- `8acffe3`: the report's send rate is (sent - 1) / span. The brief's formula was off by one.
+- `90c868f`: the manifest records the timeout per phase, with `"semantics": "per phase, not a total deadline"`, read back from the live client.
+- `6dc5730`: CI's test step prints its Python version to the job summary.
+- 34 tests pass.
+- **For Phase B:** the StatefulSet sets `terminationGracePeriodSeconds: 30` explicitly. That covers the 20 s stop wait plus the manifest write.
+
+**Accepted by the reviewer:** the values skeleton, `keepalive_expiry` 2.0 s, `RunStatus` extending `LoadgenStatus`, tests inside the build job, and the other Section 5 choices.
+
+**CI and pin:**
+- The user pushed up to `6dc5730`. `loadgen-image` built `fyp/loadgen:0.1.0-6dc5730`, index `sha256:bc66f88708f7ce4bb7016e6d6286d921ba5257dc12b3c1d3a6063aa5b047e24f`.
+- `self-check` passed on linux/amd64 and linux/arm64 (Python 3.13.18). The test step ran on Python 3.13.15 (uv 0.12.19).
+- I checked the registry: the tag resolves to the index, the index hashes to its digest, both platforms are listed, and both carry revision `6dc5730`.
+- The user ran `pin-image.sh fyp/loadgen 0.1.0-6dc5730`. I committed the pin at the user's request (`25a6722`).
+- Tag `p4-s5-a-image`.
