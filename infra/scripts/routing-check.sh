@@ -16,7 +16,8 @@
 #   steady [SECONDS]   steady-state check (default 600 s): HAProxy stats at
 #                      the start and the end of an idle window. PASS when, for
 #                      every Patroni server, lastchg >= SECONDS at the end and
-#                      chkdown and status are unchanged, with no MAINT state,
+#                      chkdown, status and wretr (hidden connect retries,
+#                      D137, D146, D184) are unchanged, with no MAINT state,
 #                      on the same HAProxy pod. Failed checks that did not
 #                      reach `fall` (chkfail) are reported, not failed.
 #                      HAProxy's log lines from the window are printed as
@@ -148,8 +149,9 @@ haproxy_pod() {
     --field-selector=status.phase=Running \
     -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.uid}}{{"\n"}}{{end}}' | awk 'NR == 1'  # not head: an early exit would SIGPIPE kubectl under pipefail
 }
-stats_table() { # pod outfile -> "pxname svname status chkfail chkdown lastchg check_status"
+stats_table() { # pod outfile -> "pxname svname status chkfail chkdown lastchg check_status"; raw CSV in outfile.csv
   kubectl get --raw "/api/v1/namespaces/${NS}/pods/$1:8404/proxy/stats;csv;norefresh" \
+    | tee "$2.csv" \
     | awk -F, -v want="${BACKENDS}" '
         NR == 1 { sub(/^# /, ""); for (i = 1; i <= NF; i++) col[$i] = i; next }
         index(" " want " ", " " $col["pxname"] " ") && $col["svname"] != "FRONTEND" && $col["svname"] != "BACKEND" {
@@ -160,6 +162,16 @@ stats_table() { # pod outfile -> "pxname svname status chkfail chkdown lastchg c
 }
 print_table() {
   { echo "BACKEND SERVER STATUS CHKFAIL CHKDOWN LASTCHG_S CHECK"; cat "$1"; } | column -t
+}
+# steady only: "pxname svname wretr" for the Patroni servers, from the CSV that
+# stats_table saved, so start and end each come from one stats read.
+wretr_table() { # csvfile outfile
+  awk -F, -v want="${BACKENDS}" '
+    NR == 1 { sub(/^# /, ""); for (i = 1; i <= NF; i++) col[$i] = i; if (!("wretr" in col)) exit 3; next }
+    index(" " want " ", " " $col["pxname"] " ") && $col["svname"] != "FRONTEND" && $col["svname"] != "BACKEND" {
+      print $col["pxname"], $col["svname"], $col["wretr"]+0
+    }' "$1" > "$2" || die "no wretr column in HAProxy stats ($1)"
+  [[ -s "$2" ]] || die "no Patroni server rows with wretr in $1"
 }
 
 # ---------------------------------------------------------------- modes
@@ -225,18 +237,28 @@ steady)
   [[ -n "${hp}" ]] || die "no HAProxy pod in namespace ${NS}"
   start="$(date -u +%FT%TZ)"
   stats_table "${hp}" "${WORK}/start"
+  wretr_table "${WORK}/start.csv" "${WORK}/start.wretr"
   echo "steady: HAProxy pod ${hp}; window ${SECONDS_ARG} s from ${start}"
   echo "-- start"; print_table "${WORK}/start"
+  echo "-- start wretr"; column -t "${WORK}/start.wretr"
   sleep "${SECONDS_ARG}"
   read -r hp1 uid1 <<< "$(haproxy_pod)"
   end="$(date -u +%FT%TZ)"
   [[ "${uid1}" == "${uid0}" ]] || die "HAProxy pod changed during the window (${hp} -> ${hp1}): FAIL"
   stats_table "${hp}" "${WORK}/end"
+  wretr_table "${WORK}/end.csv" "${WORK}/end.wretr"
   echo "-- end ${end}"; print_table "${WORK}/end"
+  echo "-- end wretr"; column -t "${WORK}/end.wretr"
 
   echo "-- verdict per server"
   set +e
-  awk -v win="${SECONDS_ARG}" '
+  # wretr is a counter since HAProxy started, so it is compared between the two
+  # ends of this window, on the same pod (brief Section 6, mistake 10).
+  awk -v win="${SECONDS_ARG}" -v ws="${WORK}/start.wretr" -v we="${WORK}/end.wretr" '
+    BEGIN {
+      while ((getline l < ws) > 0) { split(l, f, " "); w0[f[1] " " f[2]] = f[3] }
+      while ((getline l < we) > 0) { split(l, f, " "); w1[f[1] " " f[2]] = f[3] }
+    }
     NR == FNR { s[$1 " " $2] = $0; next }
     {
       key = $1 " " $2
@@ -247,8 +269,10 @@ steady)
       if ($5 != a[5])             why = why sprintf(" chkdown %s->%s", a[5], $5)
       if ($3 != a[3])             why = why sprintf(" status %s->%s", a[3], $3)
       if ($3 ~ /MAINT/ || a[3] ~ /MAINT/) why = why " MAINT"
+      if (!(key in w0) || !(key in w1)) why = why " wretr missing"
+      else if (w1[key] != w0[key]) why = why sprintf(" wretr %s->%s", w0[key], w1[key])
       note = ($4 != a[4]) ? sprintf("  (note: %d failed check(s) below fall, chkfail %s->%s)", $4 - a[4], a[4], $4) : ""
-      if (why == "") printf "%-34s ok   %s lastchg=%ss chkdown=%s%s\n", key, $3, $6, $5, note
+      if (why == "") printf "%-34s ok   %s lastchg=%ss chkdown=%s wretr=%s%s\n", key, $3, $6, $5, w1[key], note
       else         { printf "%-34s FAIL%s%s\n", key, why, note; bad++ }
     }
     END { exit (bad > 0) }' "${WORK}/start" "${WORK}/end"
