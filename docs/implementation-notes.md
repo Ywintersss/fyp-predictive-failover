@@ -334,3 +334,23 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Exit check 2's pattern is counted by the driver from `acks.jsonl`, not by `loadgen report`, so the pinned image does not lag its source.
 
 **Tag:** `p4-s5-b-chart`.
+
+## 2026-11-08 · P4-S5 · Phase C
+
+**Commits:** this report only; no code changed. Details are in `docs/checkpoints/p4-s5-c.md`.
+
+**Deliberate cluster commands (named per hard rule 4):**
+- `bootstrap-local.sh` from scratch (no kind cluster existed after a PC restart, so `kind delete cluster` had nothing to delete), then one rerun for exit check 6.
+- One `patronictl switchover` through `switchover.sh` (`patroni-2` to `patroni-0`), after the user's go-ahead.
+- No `helm upgrade`.
+
+**Results (kind timings, not measurements):**
+- First `db-init`: one pod, exit 0, the same seven counts as step 4.
+- Steady run `r-20261108T105421Z-926c`: 30,000 rows, 50.0/s, share 0.7034, lag p99 2.45 ms, max 6.42 ms, every outcome ack; `routing-check.sh steady 600` PASS with `wretr` 0.
+- Switchover run `r-20261108T110908Z-8b20`: `switchover.sh` complete at +4.5 s. Transfers 4,274 ack, 119 non-ack (HTTP 503), 6,138 ack; reads 1,774 / 34 / 2,661. Nothing interleaved. Longest ack gap 3.1 s. Service pods unchanged.
+- Bootstrap rerun changed nothing; the render guards refuse a wrong namespace, an empty digest and a bad digest.
+- All seven exit checks pass. Step 5 is done.
+
+**Findings:** the clock steps +0.05 to +0.06 s every 30 to 60 s (reported only). The Transaction Service reports the outage mostly as `UPSTREAM_UNAVAILABLE`, the Account Service as `DB_UNAVAILABLE`.
+
+**Tag:** `p4-s5-loadgen`.
