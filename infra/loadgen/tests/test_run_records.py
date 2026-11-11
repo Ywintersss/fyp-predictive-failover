@@ -243,3 +243,36 @@ def test_send_rate_counts_intervals_not_sends(tmp_path: Path) -> None:
     report = compute(tmp_path)
     assert report["send_rate_per_s"] == 50.0
     assert report["rows_match_manifest"] and report["seq_contiguous"]
+
+
+def test_l1_answers_any_client_with_the_four_contract_fields(tmp_path: Path) -> None:
+    # D201: L1 has no Local dependency and leaves RunStatus's extras out.
+    async def go() -> tuple[dict, dict, str, tuple[int, int, int]]:
+        async with Stub(delay_s=0.01) as stub:
+            app = create_app(cfg(tmp_path, stub))
+            local = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1)), base_url="http://lg")
+            remote = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("10.244.0.9", 1)), base_url="http://lg")
+            async with local, remote:
+                r = await remote.get("/api/loadgen/status")
+                assert r.status_code == 200
+                idle = r.json()
+                started = await local.post("/runs", json={"seconds": 30, "rate": 5, "seed": 1, "scenario": "steady"})
+                assert started.status_code == 201
+                run_id = started.json()["run_id"]
+                running = (await remote.get("/api/loadgen/status")).json()
+                denied = (
+                    (await remote.get("/runs/current")).status_code,
+                    (await remote.post("/runs", json={"seconds": 1, "rate": 1, "seed": 1, "scenario": "steady"})).status_code,
+                    (await remote.post("/runs/current/stop")).status_code,
+                )
+                assert (await local.post("/runs/current/stop")).status_code == 202
+                task = app.state.controller.task
+                assert task is not None
+                await asyncio.wait_for(task, timeout=30)
+                return idle, running, run_id, denied
+
+    idle, running, run_id, denied = asyncio.run(go())
+    fields = {"state", "run_id", "ends_at", "checked_at"}
+    assert set(idle) == fields and idle["state"] == "idle" and idle["run_id"] is None
+    assert set(running) == fields and running["state"] == "running" and running["run_id"] == run_id
+    assert denied == (403, 403, 403)

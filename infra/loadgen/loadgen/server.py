@@ -1,7 +1,9 @@
 """The long-lived server (D180).
 
 GET /healthz never depends on a run. GET /metrics is the Prometheus text.
-The run routes answer only clients at 127.0.0.1, which is where
+GET /api/loadgen/status is L1 (D201): the contract's LoadgenStatus, to any
+client, so the wallet UI can read it through the Ingress. The run routes
+answer only clients at 127.0.0.1, which is where
 `kubectl exec loadgen-0 -- loadgen start ...` connects from:
   POST /runs                 start a run; 409 if one is active
   GET  /runs/current         RunStatus (the contract's LoadgenStatus plus progress)
@@ -144,6 +146,13 @@ def create_app(cfg: Settings) -> FastAPI:
     @app.get("/metrics")
     async def prometheus() -> Response:
         return Response(generate_latest(metrics.REGISTRY), media_type=CONTENT_TYPE_LATEST)
+
+    # L1 (D201). No Local dependency: any client may read it. Declaring the
+    # parent model drops RunStatus's extra fields, so only the four contract
+    # fields leave the pod.
+    @app.get("/api/loadgen/status", response_model=LoadgenStatus)
+    async def loadgen_status() -> RunStatus:
+        return controller.status()
 
     @app.post("/runs", status_code=201)
     async def start(req: StartRequest, _: Local) -> StartResponse:
