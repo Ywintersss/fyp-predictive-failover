@@ -276,3 +276,12 @@ def test_l1_answers_any_client_with_the_four_contract_fields(tmp_path: Path) -> 
     assert set(idle) == fields and idle["state"] == "idle" and idle["run_id"] is None
     assert set(running) == fields and running["state"] == "running" and running["run_id"] == run_id
     assert denied == (403, 403, 403)
+
+
+def test_default_read_url_is_q2() -> None:
+    # D202: balance reads go to Q2 on the Query Service by default.
+    from loadgen import settings as s
+
+    assert s.DEFAULT_READ_URL == "http://query.wallet.svc.cluster.local:8000/api/query/accounts/{account_id}"
+    assert "{account_id}" in s.DEFAULT_READ_URL
+    assert Settings().read_url == s.DEFAULT_READ_URL

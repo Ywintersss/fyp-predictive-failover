@@ -28,8 +28,9 @@ SERVER_PORT: Final = 8080
 CONTROL_URL: Final = f"http://127.0.0.1:{SERVER_PORT}"
 
 DEFAULT_TRANSFER_URL: Final = "http://transaction.wallet.svc.cluster.local:8000/api/transfers"
-# {account_id} is replaced by the account's UUID (A2).
-DEFAULT_READ_URL: Final = "http://account.wallet.svc.cluster.local:8000/api/accounts/{account_id}"
+# {account_id} is replaced by the account's UUID (Q2 on the Query Service, D202).
+# LOADGEN_READ_URL overrides it.
+DEFAULT_READ_URL: Final = "http://query.wallet.svc.cluster.local:8000/api/query/accounts/{account_id}"
 DEFAULT_RUNS_DIR: Final = "/runs"
 
 # Writer: drain the queue about once a second (D111).
