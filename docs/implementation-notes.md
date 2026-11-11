@@ -354,3 +354,19 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 **Findings:** the clock steps +0.05 to +0.06 s every 30 to 60 s (reported only). The Transaction Service reports the outage mostly as `UPSTREAM_UNAVAILABLE`, the Account Service as `DB_UNAVAILABLE`.
 
 **Tag:** `p4-s5-loadgen`.
+
+## 2026-11-11 · P4-S6 · Phase A
+
+**Commits:** `dec3adf` (brief), `fc32c83` (context pass).
+
+**Brief corrections, 11 Nov 2026** (raised before Phase A, all accepted by the user and applied to the committed brief):
+1. Section 1 item 7: the wallet-services digest is `sha256:80f575a8ac253d14fe970ac21e8e274c9ec0a44add6357b991dd234234a6dee2`. The brief's `...6dea2` was a typo.
+2. Exit check 1: `docker port fyp-control-plane` shows 8088 bound to 127.0.0.1 only, and the only other mapping is kind's own 6443. New line: Traefik's log since start has no error-level lines.
+3. 4.2 item 5: both `-f` paths are `"${REPO_ROOT}/infra/ingress/..."`, like every other path in `bootstrap-local.sh`.
+4. 4.2 item 2: `providers.kubernetesIngress.publishedService.enabled: false`, with a comment that the Service lives outside the watched namespaces. An empty ADDRESS in `kubectl get ingress` is expected.
+5. 4.3 item 6: the CronJob carries `app.kubernetes.io/name: db-reset`, `instance: wallet`, `component: db-reset` under `jobTemplate.metadata.labels`, and sets `successfulJobsHistoryLimit: 5` and `failedJobsHistoryLimit: 5`. `db-reset.sh` keeps its keep-five pruning as a fallback. Phase C records whether the controller pruned Jobs while the CronJob was suspended.
+6. D199: only `web` is exposed. `websecure`, `traefik` and `metrics` keep listening inside the pod; no attempt to remove `websecure`.
+7. The `·` stays in notes headings only. The context report's non-ASCII characters were converted to ASCII before it was committed.
+8. Both Ingresses refer to the backend port by name `http`.
+
+**Tool check (11 Nov 2026, WSL):** Helm v4.2.2, kubectl client v1.36.2, kind v0.33.0, kubeconform v0.7.0, shellcheck 0.9.0, jq 1.7, uv 0.12.19, Docker Engine 29.1.3. `yq`, `gh`, `actionlint` and `promtool` are missing. `kind get clusters`: no clusters.
