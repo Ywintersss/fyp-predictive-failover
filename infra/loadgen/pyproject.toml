@@ -1,7 +1,7 @@
 [project]
 name = "fyp-loadgen"
 # The image tag is <this version>-<sha7> (D184); bump it when the program changes.
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-loop Load Generator for the FYP wallet services (D109 to D111, D180)."
 requires-python = "==3.13.*"
 dependencies = [
