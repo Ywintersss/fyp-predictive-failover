@@ -48,7 +48,10 @@ from loadgen.workload import Draw
 from loadgen.workload import Workload as Draws
 from loadgen.writer import Writer
 
-READ_NOTE = "Balance reads call A2 on the Account Service, which reads the primary until step 6."
+READ_NOTE = (
+    "Balance reads call Q2 on the Query Service, which reads a replica through wallet_ro"
+    " and refuses a primary with 503 (D185)."
+)
 # Per-phase timeouts (connect, write, read, pool) can add up; a request still
 # open after this long at the end of a run is cancelled and recorded.
 DRAIN_LIMIT_S = 4 * s.CLIENT_TIMEOUT_S + 5

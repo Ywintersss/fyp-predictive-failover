@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import os
 import uuid
@@ -285,3 +286,20 @@ def test_default_read_url_is_q2() -> None:
     assert s.DEFAULT_READ_URL == "http://query.wallet.svc.cluster.local:8000/api/query/accounts/{account_id}"
     assert "{account_id}" in s.DEFAULT_READ_URL
     assert Settings().read_url == s.DEFAULT_READ_URL
+
+
+def test_manifest_read_target_and_note_name_q2(tmp_path: Path) -> None:
+    # D202: the manifest records the Q2 read target and says what it reads.
+    async def go() -> tuple[Run, list[str]]:
+        async with Stub() as stub:
+            c = dataclasses.replace(cfg(tmp_path, stub), read_url=stub.url("/api/query/accounts/{account_id}"))
+            run = Run(RunParams(seconds=1, rate=20, seed=1, scenario="steady", meta=None), c)
+            assert await run.execute() == "completed"
+            return run, [p for m, p, _ in stub.requests if m == "GET"]
+
+    run, read_paths = asyncio.run(go())
+    m = Manifest.model_validate_json((run.dir / "manifest.json").read_bytes())
+    target = {t.op: t for t in m.workload.targets}["balance_read"]
+    assert target.method == "GET" and target.url.endswith("/api/query/accounts/{account_id}")
+    assert "Q2 on the Query Service" in m.workload.note and "D185" in m.workload.note
+    assert read_paths and all(p.startswith("/api/query/accounts/") for p in read_paths)
