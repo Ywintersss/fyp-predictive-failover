@@ -1,7 +1,8 @@
 {{- include "wallet.guards" . -}}
 # Transaction Service (D121). One replica (D175 item 6). It writes through
 # PgBouncer's wallet_rw as wallet_writer, gets that password only, and checks
-# accounts through the Account Service (T1, D161).
+# accounts through the Account Service (T1, D161). It tells the Notification
+# Service about each committed transaction (N1).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,6 +49,10 @@ spec:
               value: {{ include "wallet.poolPort" . | quote }}
             - name: WALLET_ACCOUNT_URL
               value: {{ include "wallet.accountUrl" . | quote }}
+            # N1 after each committed transfer or top-up (D187). Required since
+            # image 0.2.0: the service refuses to start without it.
+            - name: WALLET_NOTIFICATION_URL
+              value: {{ include "wallet.notificationUrl" . | quote }}
             - name: WALLET_WRITER_PASSWORD
               valueFrom:
                 secretKeyRef:
