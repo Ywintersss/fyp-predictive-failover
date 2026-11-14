@@ -1,0 +1,17 @@
+{{- include "wallet.guards" . -}}
+# query.wallet.svc.cluster.local:8000. The Load Generator's balance reads (Q2,
+# D202) and the Ingress (D192) use it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: query
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "query" "component" "services") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "wallet.selectorLabels" (dict "root" . "name" "query") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
