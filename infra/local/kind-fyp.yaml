@@ -4,6 +4,14 @@ name: fyp
 nodes:
   - role: control-plane
     image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+    # Traefik's `web` entry point binds host port 8088 on this node (D200).
+    # 127.0.0.1 only: 0.0.0.0 would expose the cluster, and Grafana's
+    # anonymous viewer (D97), to the local network.
+    extraPortMappings:
+      - containerPort: 8088
+        hostPort: 8088
+        listenAddress: "127.0.0.1"
+        protocol: TCP
   - role: worker
     image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
     labels: { topology.kubernetes.io/zone: ap-southeast-1a }
