@@ -6,9 +6,9 @@
 
 loadgen:
   image:
-    # public.ecr.aws/i6w7o2q3/fyp/loadgen:0.1.0-6dc5730, index lists linux/amd64 + linux/arm64.
-    # Checked with `docker buildx imagetools inspect` on 5 Nov 2026.
-    digest: sha256:bc66f88708f7ce4bb7016e6d6286d921ba5257dc12b3c1d3a6063aa5b047e24f
+    # public.ecr.aws/i6w7o2q3/fyp/loadgen:0.2.0-78bfa5a, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 14 Nov 2026.
+    digest: sha256:3f0bf206f9e13a381be8c9c25a4e9c79ad93fde793630c3ceeaf3ab6f68ed3ce
 
 storage:
   # kind's local-path class. It does not enforce the size, and its volumes are
