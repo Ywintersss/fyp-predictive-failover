@@ -7,12 +7,14 @@
 #   4. wait for one Patroni leader and two streaming replicas
 #   5. namespace `monitoring` + Grafana Secret (create-grafana-secret.sh)
 #   6. Helm release `observability`: Prometheus + Grafana (D91)
-#   7. namespace `experiment`                  (D132)
-#   8. namespace `wallet` + wallet Secrets     (create-wallet-secrets.sh, D127)
-#   9. Helm release `db-routing`: HAProxy + PgBouncer (D105, D107)
-#  10. Helm release `wallet`: Account + Transaction, db-init hook (D172, D175)
-#  11. Helm release `loadgen`: Load Generator StatefulSet (D180)
-#  12. evidence snapshot                       (gate-snapshot.sh, D85)
+#   7. namespace `ingress` + Helm release `traefik`: ingress controller (D199, D200)
+#   8. namespace `experiment`                  (D132)
+#   9. namespace `wallet` + wallet Secrets     (create-wallet-secrets.sh, D127)
+#  10. Helm release `db-routing`: HAProxy + PgBouncer (D105, D107)
+#  11. Helm release `wallet`: Account, Transaction, Query, Notification,
+#      suspended db-reset CronJob, Ingress; db-init hook (D172, D175, D205)
+#  12. Helm release `loadgen`: Load Generator StatefulSet + L1 Ingress (D180, D201)
+#  13. evidence snapshot                       (gate-snapshot.sh, D85)
 #
 # Idempotent: every step skips what already exists. Helm releases are only
 # ever INSTALLED, never upgraded, so re-running this can never roll the
@@ -41,6 +43,9 @@ WALLET_CHART="${REPO_ROOT}/infra/charts/wallet"
 LOADGEN_CHART="${REPO_ROOT}/infra/charts/loadgen"
 MANIFESTS="${REPO_ROOT}/infra/manifests"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
+# Traefik chart 42.3.2 (appVersion v3.7.17), pinned by OCI manifest digest
+# (not the .tgz sha256; the two differ) (D199).
+readonly TRAEFIK_CHART="oci://ghcr.io/traefik/helm/traefik@sha256:89dc66bab32a06520158f46019cce646dbc15fb9e8f4f53986c61fad2dcbbc9d"
 PATRONI_WAIT_SECONDS=600
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -85,7 +90,7 @@ done
 docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop first."
 
 # ---------------------------------------------------------------- 1. cluster
-step "1/12 kind cluster '${CLUSTER}'"
+step "1/13 kind cluster '${CLUSTER}'"
 if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
   echo "Cluster '${CLUSTER}' already exists; skipping create."
 else
@@ -103,11 +108,11 @@ echo "Using context: $(kubectl config current-context)"
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 
 # ---------------------------------------------------------------- 2. data secret
-step "2/12 Namespace 'data' and Patroni Secret"
+step "2/13 Namespace 'data' and Patroni Secret"
 "${SCRIPTS}/create-secrets.sh"
 
 # ---------------------------------------------------------------- 3. data-layer
-step "3/12 Helm release 'data-layer'"
+step "3/13 Helm release 'data-layer'"
 # Never upgraded here: any data-layer upgrade rolls the Patroni pods (D83).
 if needs_install data-layer data; then
   helm install data-layer "${DATA_CHART}" -n data \
@@ -115,7 +120,7 @@ if needs_install data-layer data; then
 fi
 
 # ---------------------------------------------------------------- 4. wait for Patroni
-step "4/12 Waiting for etcd and Patroni"
+step "4/13 Waiting for etcd and Patroni"
 kubectl -n data rollout status statefulset/etcd --timeout=300s
 kubectl -n data rollout status statefulset/patroni --timeout="${PATRONI_WAIT_SECONDS}s"
 
@@ -143,11 +148,11 @@ while :; do
 done
 
 # ---------------------------------------------------------------- 5. grafana secret
-step "5/12 Namespace 'monitoring' and Grafana Secret"
+step "5/13 Namespace 'monitoring' and Grafana Secret"
 "${SCRIPTS}/create-grafana-secret.sh"
 
 # ---------------------------------------------------------------- 6. observability
-step "6/12 Helm release 'observability'"
+step "6/13 Helm release 'observability'"
 if needs_install observability monitoring; then
   helm install observability "${OBS_CHART}" -n monitoring \
     -f "${OBS_CHART}/values-local.yaml"
@@ -155,17 +160,29 @@ fi
 kubectl -n monitoring rollout status statefulset/prometheus --timeout=300s
 kubectl -n monitoring rollout status deployment/grafana --timeout=300s
 
-# ---------------------------------------------------------------- 7. experiment namespace
-step "7/12 Namespace 'experiment'"
+# ---------------------------------------------------------------- 7. ingress
+step "7/13 Namespace 'ingress' and Helm release 'traefik'"
+kubectl apply -f "${MANIFESTS}/namespace-ingress.yaml"
+# --skip-crds: only the Ingress provider is on, so Traefik's CRDs are never
+# installed (D199). Never upgraded here, like every release.
+if needs_install traefik ingress; then
+  helm install traefik "${TRAEFIK_CHART}" -n ingress --skip-crds \
+    -f "${REPO_ROOT}/infra/ingress/traefik-values.yaml" \
+    -f "${REPO_ROOT}/infra/ingress/traefik-values-local.yaml" --timeout 5m
+fi
+kubectl -n ingress rollout status deployment/traefik --timeout=300s
+
+# ---------------------------------------------------------------- 8. experiment namespace
+step "8/13 Namespace 'experiment'"
 kubectl apply -f "${MANIFESTS}/namespace-experiment.yaml"
 
-# ---------------------------------------------------------------- 8. wallet secrets
-step "8/12 Namespace 'wallet' and wallet Secrets"
+# ---------------------------------------------------------------- 9. wallet secrets
+step "9/13 Namespace 'wallet' and wallet Secrets"
 # Applies namespace-wallet.yaml itself; writes nothing when nothing is missing.
 "${SCRIPTS}/create-wallet-secrets.sh"
 
-# ---------------------------------------------------------------- 9. db-routing
-step "9/12 Helm release 'db-routing'"
+# ---------------------------------------------------------------- 10. db-routing
+step "10/13 Helm release 'db-routing'"
 if needs_install db-routing data; then
   helm install db-routing "${ROUTING_CHART}" -n data \
     -f "${ROUTING_CHART}/values-local.yaml"
@@ -173,8 +190,8 @@ fi
 kubectl -n data rollout status deployment/haproxy --timeout=300s
 kubectl -n data rollout status deployment/pgbouncer --timeout=300s
 
-# ---------------------------------------------------------------- 10. wallet
-step "10/12 Helm release 'wallet'"
+# ---------------------------------------------------------------- 11. wallet
+step "11/13 Helm release 'wallet'"
 # The pre-install hook runs db-init first (D172). Helm 4 waits for that Job
 # (default wait strategy hookOnly) up to --timeout; no --wait, because the
 # rollout checks below already wait for the Deployments.
@@ -182,11 +199,12 @@ if needs_install wallet wallet; then
   helm install wallet "${WALLET_CHART}" -n wallet \
     -f "${WALLET_CHART}/values-local.yaml" --timeout 5m
 fi
-kubectl -n wallet rollout status deployment/account --timeout=300s
-kubectl -n wallet rollout status deployment/transaction --timeout=300s
+for deploy in account transaction query notification; do
+  kubectl -n wallet rollout status "deployment/${deploy}" --timeout=300s
+done
 
-# ---------------------------------------------------------------- 11. loadgen
-step "11/12 Helm release 'loadgen'"
+# ---------------------------------------------------------------- 12. loadgen
+step "12/13 Helm release 'loadgen'"
 # The run volume comes from the StatefulSet's volumeClaimTemplates and is kept
 # on uninstall (D180). Never upgraded here: an upgrade restarts loadgen-0 and
 # would end a run in progress.
@@ -196,8 +214,8 @@ if needs_install loadgen experiment; then
 fi
 kubectl -n experiment rollout status statefulset/loadgen --timeout=300s
 
-# ---------------------------------------------------------------- 12. evidence
-step "12/12 Evidence snapshot"
+# ---------------------------------------------------------------- 13. evidence
+step "13/13 Evidence snapshot"
 "${SCRIPTS}/gate-snapshot.sh" bootstrap
 
 cat <<'EOF'
