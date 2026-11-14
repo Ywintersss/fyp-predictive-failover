@@ -1,8 +1,10 @@
 {{- include "loadgen.guards" . -}}
 # Headless Service: a stable name for loadgen-0
-# (loadgen-0.loadgen.experiment.svc.cluster.local), and the address the
-# step 6 scrape job uses for GET /metrics. The run routes answer only
-# 127.0.0.1 inside the pod, so this Service exposes /healthz and /metrics only.
+# (loadgen-0.loadgen.experiment.svc.cluster.local), the address the scrape
+# job uses for GET /metrics (D203), and the backend of the loadgen-status
+# Ingress, which carries L1, GET /api/loadgen/status (D201). The run routes
+# answer only 127.0.0.1 inside the pod, so through this Service only
+# /healthz, /metrics and L1 answer.
 apiVersion: v1
 kind: Service
 metadata:
