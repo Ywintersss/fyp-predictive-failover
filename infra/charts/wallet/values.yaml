@@ -18,13 +18,15 @@
 #   1. helm upgrade wallet infra/charts/wallet -n wallet \
 #        -f infra/charts/wallet/values-local.yaml --timeout 5m
 #      so the pre-upgrade db-init sets the new role passwords, then
-#   2. kubectl -n wallet rollout restart deploy/account deploy/transaction
-#      so the services read the new writer password.
+#   2. kubectl -n wallet rollout restart deploy/account deploy/transaction \
+#        deploy/query deploy/notification
+#      so the services read the new writer and reader passwords.
 
 services:
   image:
     # In-house image (D121), built in the application repository. One image
-    # for account, transaction and db-init; the container args pick the command.
+    # for account, transaction, query, notification, db-init and db-reset; the
+    # container args pick the command.
     repository: public.ecr.aws/i6w7o2q3/fyp/wallet-services
     # Set per environment. Left empty here so a missing digest fails at
     # `helm template`, not at image pull.
@@ -33,7 +35,8 @@ services:
   # of relying on the image default (same approach as D83).
   uid: 10001
   gid: 10001
-  # Each of the account and transaction containers (D175 item 4).
+  # Each of the four service containers (D175 item 4). Every Deployment has
+  # component `services`, which loadgen-run.sh and wallet-check.sh select on.
   resources:
     requests:
       cpu: 50m
