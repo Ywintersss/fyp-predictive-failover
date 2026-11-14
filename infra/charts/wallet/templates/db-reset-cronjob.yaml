@@ -1,0 +1,91 @@
+{{- include "wallet.guards" . -}}
+# db-reset (D190, D205): empties the wallet tables back to the fresh seed and
+# waits for the streaming replicas to catch up. A plain resource, not a hook.
+#
+# Suspended in the template, never from values: a CronJob that ran on its
+# schedule would wipe the database under a run (D118). Only
+# infra/scripts/db-reset.sh starts it, with
+#   kubectl -n wallet create job --from=cronjob/db-reset db-reset-<UTC stamp>
+# and only while the Load Generator is idle.
+#
+# `create job --from=cronjob` copies jobTemplate.metadata.labels to the Job,
+# so db-reset.sh finds its Jobs by app.kubernetes.io/name=db-reset.
+#
+# Like db-init it connects to HAProxy's write port as the superuser. It gets
+# the superuser and owner passwords only (least privilege).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-reset
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "db-reset" "component" "db-reset") | nindent 4 }}
+spec:
+  suspend: true            # never runs on a schedule; db-reset.sh starts it (D125, D205)
+  schedule: "0 0 1 1 *"    # required by the API, never used while suspended
+  concurrencyPolicy: Forbid
+  # Jobs made by db-reset.sh carry an owner reference to this CronJob, so these
+  # limits may prune them; db-reset.sh also keeps the five newest itself.
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    metadata:
+      # Not wallet.labels: these Jobs are made by db-reset.sh, not by Helm, so
+      # they must not carry managed-by: Helm or the chart version.
+      labels:
+        {{- include "wallet.resetJobLabels" . | nindent 8 }}
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels:
+            {{- include "wallet.resetJobLabels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          # Placement: control-plane on kind (values-local.yaml, D173), empty elsewhere.
+          {{- with .Values.placement.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.placement.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: {{ .Values.services.uid }}
+            runAsGroup: {{ .Values.services.gid }}
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: db-reset
+              image: {{ include "wallet.image" .Values.services.image }}
+              imagePullPolicy: IfNotPresent
+              args: ["db-reset"]
+              env:
+                - name: WALLET_INIT_HOST
+                  value: {{ include "wallet.initHost" . | quote }}
+                - name: WALLET_INIT_PORT
+                  value: {{ include "wallet.initPort" . | quote }}
+                # WALLET_RESET_TIMEOUT_S is not set: the image default, 60 s.
+                - name: WALLET_RESET_REPLICAS
+                  value: {{ .Values.dbReset.replicas | toString | quote }}
+                - name: WALLET_SUPERUSER_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "wallet.credentialsSecret" . }}
+                      key: superuser-password
+                - name: WALLET_OWNER_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "wallet.credentialsSecret" . }}
+                      key: owner-password
+              resources:
+                {{- toYaml .Values.dbReset.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]

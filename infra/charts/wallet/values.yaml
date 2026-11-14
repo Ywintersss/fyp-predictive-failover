@@ -57,6 +57,12 @@ dbReset:
   # D190). Set per environment; left empty here so a missing value fails at
   # `helm template`.
   replicas:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
 
 # Pod placement for the services, the db-init Job and the probe pods.
 # Empty by default. The control-plane placement is kind-only (D173), so it is

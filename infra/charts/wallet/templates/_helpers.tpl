@@ -36,6 +36,17 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
 {{- end -}}
 
+{{/*
+Labels for the Jobs and pods db-reset.sh makes from the db-reset CronJob.
+`create job --from=cronjob` copies them; db-reset.sh selects on the name.
+*/}}
+{{- define "wallet.resetJobLabels" -}}
+app.kubernetes.io/name: db-reset
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: db-reset
+app.kubernetes.io/part-of: fyp-predictive-failover
+{{- end -}}
+
 {{- define "wallet.selectorLabels" -}}
 app.kubernetes.io/name: {{ .name }}
 app.kubernetes.io/instance: {{ .root.Release.Name }}
