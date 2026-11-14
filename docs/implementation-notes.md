@@ -391,3 +391,22 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 
 **Brief corrections, 14 Nov 2026:**
 9. Exit check 7 also records the run's send lag (p50, p99, max) and peak `in_flight` from `loadgen report`, with the wallet UI polling L1 throughout, compared with step 5's steady run (p99 2.446 ms, max 6.416 ms).
+
+**Commits:** `c56ad06` to `1dc4edf`, one per item of 4.2 to 4.7 (19), plus `cc5d667` (loadgen chart version, a choice). Details are in `docs/checkpoints/p4-s6-b.md`.
+
+**Static checks (no cluster):**
+- Traefik render (6 objects): `hostPort` 8088 on `web`, the ECR image by digest, `is-default-class: "false"`, `namespaces=wallet,experiment`, strict prefix matching, no CRD or Gateway provider, no dashboard, no published service. kubeconform 6/6.
+- wallet (11 objects): Query has the reader password only, Transaction has the notification URL, db-reset is suspended in the template. kubeconform 11/11.
+- loadgen (3 objects): kubeconform 3/3. observability: kubeconform 7/7.
+- `promtool` from the pinned Prometheus v3.13.2 image: the config is valid with 13 targets, and all six dashboard queries parse.
+- shellcheck is clean on `bootstrap-local.sh` and `db-reset.sh`. `db-reset.sh` passed refusal, success, prune and failure cases against a fake `kubectl`.
+
+**Findings:**
+- The Traefik chart's ClusterRole reads Secrets in every namespace. Namespaced RBAC would rule out the IngressClass. Left at the default and reported.
+- Helm 4 prints `Pulled:`/`Digest:` on stdout for an OCI `helm template`; strip them before kubeconform.
+
+**Conflict with the brief:** Job names must be lowercase, so `db-reset.sh` names Jobs `db-reset-<yyyymmddthhmmssz>` (for example `db-reset-20261114t080634z`), not with an uppercase T and Z.
+
+**Owner reference (4.7.6):** expected from reading the source: `controller: true` to the CronJob, and the history limits apply. Phase C records what happens on the cluster.
+
+**Tag:** `p4-s6-b-charts`.
