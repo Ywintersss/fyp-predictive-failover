@@ -332,6 +332,7 @@ Save every output under `docs/evidence/p4-s6/`.
    - Every `balance_read` is `ack`, and no `query.refused` appears in the Query Service log.
    - While it runs, `/api/loadgen/status` through the Ingress shows `running` with the run ID. The user confirms the wallet UI shows its frozen state, then reloads after the run.
    - While it runs, `db-reset.sh` refuses without creating a Job.
+   - Record the run's send lag (p50, p99, max) and peak `in_flight` from `loadgen report`, with the wallet UI polling L1 throughout, and compare them with step 5's steady run (p99 2.446 ms, max 6.416 ms).
    - After the run, `db-reset.sh` succeeds.
    - Copy the run folder out as usual.
 8. **Dashboard.** A screenshot of the new row after the run. The success and Load Generator panels show traffic, and the failure panels stay flat (no fault was injected).

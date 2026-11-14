@@ -384,3 +384,10 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 **Choice the brief did not fix:** `ends_at` stays `null` until the run's start manifest is written (unchanged), so the L1 test does not assert it.
 
 **Tag:** `p4-s6-a-loadgen`.
+
+## 2026-11-14 · P4-S6 · Phase B
+
+**Pins (checked first):** `git log -2 -- infra/charts/*/values-local.yaml` shows the user's `26e5f71` (wallet, `fyp/wallet-services:0.2.0-256e24e`, `sha256:80f575a8...6dee2`) and `c55a872` (loadgen, `fyp/loadgen:0.2.0-78bfa5a`, `sha256:3f0bf206...d3ce`). Each changes only its own `values-local.yaml`, and both digests match the dry runs. The user pushed `main` and `p4-s6-a-loadgen`.
+
+**Brief corrections, 14 Nov 2026:**
+9. Exit check 7 also records the run's send lag (p50, p99, max) and peak `in_flight` from `loadgen report`, with the wallet UI polling L1 throughout, compared with step 5's steady run (p99 2.446 ms, max 6.416 ms).
