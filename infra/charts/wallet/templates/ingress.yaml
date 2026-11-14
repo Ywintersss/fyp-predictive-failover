@@ -1,0 +1,87 @@
+{{- include "wallet.guards" . -}}
+# The wallet UI's way in, through Traefik (D129, D192, D199). Path rules only,
+# no host. Exact for the four S1 status routes, Prefix for the public routers;
+# Traefik's strict prefix matching keeps /api/accounts from matching
+# /api/accountsX. Nothing for /internal (N1), /healthz or /metrics/: those stay
+# inside the cluster. Measured traffic never comes this way (D128).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wallet
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "wallet" "component" "ingress") | nindent 4 }}
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /api/status/account
+            pathType: Exact
+            backend:
+              service:
+                name: account
+                port:
+                  name: http
+          - path: /api/status/transaction
+            pathType: Exact
+            backend:
+              service:
+                name: transaction
+                port:
+                  name: http
+          - path: /api/status/query
+            pathType: Exact
+            backend:
+              service:
+                name: query
+                port:
+                  name: http
+          - path: /api/status/notification
+            pathType: Exact
+            backend:
+              service:
+                name: notification
+                port:
+                  name: http
+          - path: /api/accounts
+            pathType: Prefix
+            backend:
+              service:
+                name: account
+                port:
+                  name: http
+          - path: /api/transfers
+            pathType: Prefix
+            backend:
+              service:
+                name: transaction
+                port:
+                  name: http
+          - path: /api/topups
+            pathType: Prefix
+            backend:
+              service:
+                name: transaction
+                port:
+                  name: http
+          - path: /api/transactions
+            pathType: Prefix
+            backend:
+              service:
+                name: transaction
+                port:
+                  name: http
+          - path: /api/query
+            pathType: Prefix
+            backend:
+              service:
+                name: query
+                port:
+                  name: http
+          - path: /api/notifications
+            pathType: Prefix
+            backend:
+              service:
+                name: notification
+                port:
+                  name: http
