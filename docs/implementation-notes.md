@@ -445,3 +445,15 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Traefik logs 5 WRN lines (`aliasHeadersStrategy` on each entry point, plus an encoded-characters notice) and no errors.
 
 **Tag:** `p4-s6-plumbing`, once the user confirms.
+
+**Review amendments (user's Phase C review, 14 Nov 2026):**
+- **Rebuild caveat, accepted by the user instead of a rebuild:** checks 1 to 7 and 9 ran on the cluster rebuilt from nothing. Check 8 passed on `observability` revision 3 after two upgrades, and `4ea261f` reached the cluster by `helm upgrade`, not by bootstrap.
+- **Check 5/7 wallet UI:** the Home screenshot is the user's reload after exit check 7's run ended. During the run, the user confirmed the UI showed its frozen state.
+- **Q2 from other clients:** the Query Service log has no per-request lines, so this was not countable and was skipped. Logging was not changed.
+- **L1 polling:** no log records L1 requests (no uvicorn or Traefik access log), so "polling throughout" rests on the user's statement.
+- **Lag spike (Q1, register item 79):** step 6's 16.285 ms is seq 0, the first transfer at t 0.000 s. Step 5 (no L1) also peaks at the start (6.416 ms at seq 4, 6.078 ms at seq 0); its later windows peak 2.521 to 6.341 ms. Verdict: warm-up, a larger first-request cost in step 6.
+- **`grey` and D97:** observed on 13.2.4 on 14 Nov. Git shows the same Grafana digest and the same panel 4 config from `a059385` (26 Oct) to before `4ea261f`. The 21 Oct observation in D97 predates the first commit, so git cannot settle it. The conflict with D97 is open; I make no "never rendered" claim.
+- **Pushes:** the pre-Phase-C push of `main` and `p4-s6-b-charts` was a one-off at the user's request. Brief section 0 item 4 still stands.
+- **Check 8 closed with a known defect (user's decision, fix deferred).** After `4ea261f` the state timelines draw bars, but every bar is the base colour `#808080`, and their legends show `-(infinity)+`. The value mappings are stored intact in Grafana (API check) but not applied by the browser, so panel 4 cannot show a leader change. The cause is open. The fix needs a dashboard change and a user-approved upgrade before meeting 2 (D198). Evidence: `09-check8-dashboard-row-fixed.png`, `-fixed-2.png`.
+
+**Tag:** `p4-s6-plumbing` (local), on the review-amendments commit.

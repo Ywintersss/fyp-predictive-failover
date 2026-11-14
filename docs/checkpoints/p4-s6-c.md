@@ -1,15 +1,20 @@
 # P4-S6 Phase C checkpoint: rebuild and exit checks
 
-Written 2026-11-14. Branch `main`. Before Phase C, at the user's request, I pushed `main` (`c55a872..03907ca`) and the tag `p4-s6-b-charts`. The Phase C commits below, this report and its notes are local only. Evidence is in `docs/evidence/p4-s6/` (git-ignored). Every timing is a kind timing, not a measurement (D59).
+Written 2026-11-14, amended after the user's Phase C review. Branch `main`. Before Phase C, at the user's request, I pushed `main` (`c55a872..03907ca`) and the tag `p4-s6-b-charts`. That was a one-off done at the user's request; brief section 0 item 4 (the user pushes) still stands. The Phase C commits below, this report and its notes are local only. Evidence is in `docs/evidence/p4-s6/` (git-ignored). Every timing is a kind timing, not a measurement (D59).
 
 ## 1. Summary
 
-The cluster was rebuilt from nothing with `bootstrap-local.sh` (exit 0, about 224 s). **All nine exit checks pass.**
+The cluster was rebuilt from nothing with `bootstrap-local.sh` (exit 0, about 224 s). **Exit checks 1 to 7 and 9 pass. Exit check 8 is closed by the user with a known defect, deferred:** the state timelines now draw bars, but every bar is the base colour, because the value mappings are not applied.
 
 Exit check 8 first **failed**: every state timeline on the dashboard drew no bars.
 - **Cause**, from the user's browser console: Grafana 13.2.4 rejects the colour name `grey`.
-- This predates step 6. Panels 3, 4 and 6 have had it since the dashboard was written; panel 12 inherited it.
+- Observed on Grafana 13.2.4 on 14 Nov. Panels 3, 4 and 6 have used `grey` since the dashboard's first commit; panel 12 inherited it. Whether they rendered on 21 Oct (D97) is open; see Section 5, finding 1.
 - **Fix:** `grey` becomes `#808080`, applied with two user-approved `helm upgrade observability` runs. The first upgrade tried a wrong theory (panel height) and was undone. Only Grafana restarted each time.
+
+**Rebuild caveat (the user chose to accept this instead of rebuilding):**
+- Checks 1 to 7 and 9 ran on the cluster rebuilt from nothing.
+- Check 8 passed on `observability` revision 3, after two upgrades.
+- Commit `4ea261f`'s dashboard reached the cluster by `helm upgrade`, not by a bootstrap from an empty cluster.
 
 ## 2. Commits
 
@@ -19,6 +24,7 @@ Exit check 8 first **failed**: every state timeline on the dashboard drew no bar
 | `2c0ff4f` | C.1 | dashboard: failed requests show one 0 line until the first failure (or on() vector(0)); bootstrap-local.sh names http://localhost:8088 as WALLET_API_TARGET (D200, D204) |
 | `6386e86` | check 8 fix, attempt 1 (wrong) | dashboard: scrape-health state timelines 9 units tall ...; row at y 25 (D204) |
 | `4ea261f` | check 8 fix | dashboard: state timelines' base colour #808080, Grafana 13.2.4 rejects 'grey' and drew no bars; layout back to 2c0ff4f, row at y 21 (D204) |
+| this commit (tagged `p4-s6-plumbing`) | review | docs: P4-S6 Phase C review amendments, check 8 closed with a deferred defect |
 
 The net change of `6386e86` plus `4ea261f` is the four colour values. The layout is back to Phase B's, with the row at y 21.
 
@@ -46,7 +52,7 @@ The net change of `6386e86` plus `4ea261f` is the four colour values. The layout
 | 5 | Ingress from Windows, wallet UI | PASS | `06-check5-ingress-windows.txt`, `06-check5-wallet-ui-status.png`, `06-check5-wallet-ui-home.png` |
 | 6 | Reset | PASS | `07-check6-reset.txt`, `07-check6-burst.txt`, `07-check6-pruning.txt` |
 | 7 | Load Generator 0.2.0 | PASS | `08-check7-loadgen-run.txt`, `08-check7-during-run.txt`, `08-check7-after-run.txt`, `docs/evidence/runs/r-20261114T102453Z-2499/` |
-| 8 | Dashboard | PASS after fix (first FAIL) | `09-check8-dashboard-row.png`, `09-check8-dashboard-queries.txt`, `10-check8-observability-upgrade.txt` |
+| 8 | Dashboard | CLOSED BY THE USER WITH A KNOWN DEFECT (first FAIL: no bars; after `4ea261f`: bars draw, all grey, value mappings not applied; fix deferred). The four time-series panels pass. Ran on `observability` revision 3 after two upgrades; `4ea261f` reached the cluster by `helm upgrade`, not by bootstrap from empty (accepted by the user) | `09-check8-dashboard-row-fixed.png` and `-fixed-2.png` (after the fix), `09-check8-dashboard-row.png` (the failure), `09-check8-dashboard-queries.txt`, `10-check8-observability-upgrade.txt` |
 | 9 | Idempotence | PASS | `11-check9-before.txt`, `11-check9-after.txt`, `11-check9-bootstrap-rerun.txt` |
 
 ### 4.1 Bootstrap
@@ -109,7 +115,7 @@ The net change of `6386e86` plus `4ea261f` is the four colour values. The layout
 - `Invoke-RestMethod http://localhost:8088/api/loadgen/status` (the user): `state idle`, `checked_at 2026-11-14T09:44:27.299158Z`.
 - Wallet UI with `WALLET_API_TARGET=http://localhost:8088`:
   - the Status page shows all four services Reachable (primary, primary, replica, primary) and the Load Generator Idle;
-  - the Home page shows Aisyah Rahman's balance (RM 9,976.35 at 6:26 pm, during the step 7 run).
+  - the Home page shows Aisyah Rahman's balance (RM 9,976.35, "as of 6:26 pm"). This screenshot is the user's reload after exit check 7's run ended, not a view during the run.
 
 ### 4.6 Reset
 
@@ -145,14 +151,16 @@ All reads were made on the primary through HAProxy `:5000` from a Patroni pod (`
 - **Query Service:** 0 `query.refused` events in its log; `wallet_query_refused_total` 0 on every route.
 - **During the run:**
   - L1 through the Ingress showed `running` with run ID `r-20261114T102453Z-2499`;
-  - the user confirmed the UI showed the run;
+  - the user confirmed, during the run, that the wallet UI showed its frozen state (the run as running);
   - `db-reset.sh` refused with rc 2 ("the Load Generator is not idle"), and the Job list didn't change.
 - **After the run:**
   - L1 went back to `idle`, and the user's reload showed it idle;
   - `db-reset.sh` passed: 4240 transactions and 4240 notifications removed, 1000 accounts restored, `replicas_caught_up` 2.
 - The run folder is copied to `docs/evidence/runs/r-20261114T102453Z-2499/`. The driver's own evidence files still use their `p4s5` name prefix (`docs/evidence/20261114-102451-p4s5-loadgen-steady.*`).
 
-**Send lag and peak in_flight**, with the wallet UI polling L1 throughout (correction 9):
+**Q2 requests from clients other than loadgen-0:** not countable. The Query Service log has 5 lines (uvicorn start-up and `service.started`) and no per-request lines with a client address, so this check was skipped. Logging was not changed.
+
+**Send lag and peak in_flight**, with the wallet UI polling L1 throughout (correction 9). No log records L1 requests: loadgen-0's log has 5 lines (start-up and the run's end), uvicorn's access log is off, and Traefik runs without an access log. "Polling throughout" rests on the user's statement.
 
 | Run | rows | p50 | p99 | max | peak in_flight |
 |---|---|---|---|---|---|
@@ -160,6 +168,19 @@ All reads were made on the primary through HAProxy `:5000` from a Patroni pod (`
 | step 6 steady `r-20261114T102453Z-2499` (120 s) | 6000 | 1.022 ms | 2.439 ms | **16.285 ms** | 2 |
 
 The p50 and p99 match. The max is higher. It falls in the first 10 s window; every later 10 s window peaks between 2.524 and 3.558 ms. That's within the limits (p99 <= 25 ms, max <= 250 ms), but it is not unchanged.
+
+**Open question Q1 (register item 79), the first-window spike:**
+
+| Run | First 10 s window max | Later 10 s windows, peaks | Largest lags |
+|---|---|---|---|
+| step 5 `r-20261108T105421Z-926c` (no L1 traffic) | 6.416 ms (seq 4, transfer, t 0.080 s) | 59 windows, 2.521 to 6.341 ms | seq 4 6.416 ms at 0.080 s; seq 402 6.371 ms at 8.040 s; seq 5069 6.341 ms at 101.380 s; seq 0 6.078 ms at 0.000 s |
+| step 6 `r-20261114T102453Z-2499` | 16.285 ms (**seq 0, transfer, t 0.000 s**, the run's first request) | 11 windows, 2.524 to 3.558 ms | seq 0 16.285 ms; seq 2 4.874 ms at 0.040 s; seq 224 4.010 ms at 4.480 s; seq 1 3.596 ms at 0.020 s |
+
+**Verdict: warm-up.**
+- In both runs the largest lags are at the very start: seq 0 to 4, within the first 0.1 s.
+- In step 6 the spike is only seq 0, the first request of the run. Every later request is at or below 4.874 ms.
+- Step 5, with no L1 traffic, shows the same start-of-run pattern at a smaller size (6.078 ms at seq 0, 6.416 ms at seq 4). Unlike step 6, it also has similar peaks later in the run (6.371 ms at 8.0 s, 6.341 ms at 101.4 s).
+- So the step 6 spike is a larger first-request cost, not something spread across the run. Kind timings, one run each: this explains the shape, it doesn't measure it.
 
 ### 4.8 Dashboard
 
@@ -173,14 +194,21 @@ The p50 and p99 match. The max is higher. It falls in the first 10 s window; eve
 Uncaught Error: Unsupported 'grey' color. The following formats are supported: #nnn, #nnnnnn, rgb(), rgba(), hsl(), hsla(), color()
     c colorManipulator.ts:149  ...  kt timeline.ts:564
 ```
-Every state timeline used `grey` as its base threshold colour. Grafana 13.2.4's timeline renderer throws on it. The defect is in the dashboard as written before step 6; Phase B's static checks (`jq`, `promtool`) cannot see it.
+Every state timeline used `grey` as its base threshold colour. Grafana 13.2.4's timeline renderer throws on it. The colour has been in the dashboard since its first commit; Phase B's static checks (`jq`, `promtool`) cannot see it.
 
 **Fix:**
 - `4ea261f`: `grey` becomes `#808080` in panels 3, 4, 6 and 12.
 - The first attempt, `6386e86`, made the panels taller on a wrong theory. It was deployed and then undone; the layout is back to Phase B's, with the row at y 21.
 - Both upgrades took `observability` from revision 1 to 3. Only the Grafana pod was replaced each time; every other pod's UID and restart count stayed the same.
 
-**After the fix:** the user confirmed "Bars all draw".
+**After the fix:**
+- The user confirmed "Bars all draw".
+- The post-fix screenshots (`09-check8-dashboard-row-fixed.png`, `09-check8-dashboard-row-fixed-2.png`) cover 18:16:46 to 18:30:08 MYT, not the requested 18:24:30 to 18:27:30. They show:
+  - **Panels 3, 4, 6 and 12 draw bars, but every bar is the base colour `#808080`,** and every legend shows `-(infinity)+`. Panel 4 shows patroni-0, -1 and -2 all grey, although panel 1 shows patroni-1 as leader.
+  - The value mappings are not applied, so these panels can show neither a leader change nor a target going down.
+  - The four time-series panels are as expected: traffic during the run, the single 0 line, and the database errors at 0.
+- **Read-only check:** Grafana's `/api/dashboards/uid/fyp-failover-overview` returns panel 4 with its mappings intact (1 Leader green, 0 Replica blue), base colour `#808080`, colour mode `thresholds`, `pluginVersion` null. Provisioning keeps the mappings; the browser does not apply them. The cause is open.
+- **The user closed the check with this defect and deferred the fix.** A fix needs a dashboard change and a user-approved `helm upgrade observability`.
 
 **Panel values over the run window**, from Prometheus (`09-check8-dashboard-queries.txt`):
 
@@ -203,12 +231,27 @@ The before and after snapshots are **identical**:
 
 ## 5. Choices and findings
 
-1. **Exit check 8 failed and was fixed by upgrading `observability`,** with the user's approval. The register should record that the state timelines' `grey` threshold colour never rendered on Grafana 13.2.4, from the dashboard's first version until `4ea261f`.
+1. **Exit check 8 failed and was fixed by upgrading `observability`,** with the user's approval.
+   - **Observed on 14 Nov:**
+     - On Grafana 13.2.4 (`docker.io/grafana/grafana@sha256:dbbc38ea...51d3f`), viewed in the user's Firefox, panels 3, 4, 6 and 12 threw `Unsupported 'grey' color` and drew no bars.
+     - With `#808080` they draw.
+   - **From git:**
+     - The observability values file has one commit, `a059385` (26 Oct 2026). There, as at HEAD, it pins Grafana 13.2.4 by the same digest; the comment says that digest was checked on 21 Oct. The image did not change after 21 Oct.
+     - Panel 4, the role panel, is the same `state-timeline` at `a059385` and at HEAD. Its mappings are 1 = Leader (green) and 0 = Replica (blue), which cover both values `patroni_primary` takes, each with its own colour. Its base threshold colour was `grey` until `4ea261f`.
+   - **Inferred, not observed:**
+     - On 13.2.4 the committed panel should have thrown the same way from 26 Oct.
+     - That conflicts with D97 (Built, 21 Oct): "the role panel showed the leader moving".
+     - The 21 Oct observation predates the first commit, so git cannot show which dashboard or image it ran on.
+     - Other possible explanations (a different panel, a different Grafana build or browser that day) can't be checked from the repository.
+   - **Not supported:** a claim that the panels "never rendered". The conflict with D97 stays open for the register.
 2. **The Traefik ClusterRole limitation** (Phase B report, Section 3) stands, per the user's ruling. It goes in the register.
 3. **Traefik warns about `aliasHeadersStrategy`.** It isn't configured, so header names that alias Traefik's own headers (for example `X_Auth_User`) are forwarded as they are. No backend here derives variables from header names. Reported only.
 4. **The `loadgen-run.sh` evidence prefix** is still `p4s5`. Left as it is.
 5. **`accounts_restored` 900 after a 450-transfer burst.** That's the image's own count of rows it rewrote to the seed. The hash shows the table is back to the fresh seed.
 6. **The cluster is left running,** with the database at the fresh seed (the last reset ran after the run). Seven db-reset-related objects remain: the CronJob, `db-init`, and five `db-reset-*` Jobs.
+
+7. **Deferred: state-timeline value mappings.** On Grafana 13.2.4 the state timelines draw only the base colour. This must be fixed before any run where the dashboard has to show a failover (meeting 2, D198). Suggested first step: in the browser editor, unsaved, re-add one mapping to see whether the stored format or the colour mode is the cause.
+8. **Pushes.** The push of `main` and `p4-s6-b-charts` before Phase C was done at the user's request, once. Brief section 0 item 4 still stands: the user pushes.
 
 ## 6. Next
 
