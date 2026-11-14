@@ -1,0 +1,60 @@
+# Traefik, the ingress controller (D199). Shared values; kind-only values are
+# in traefik-values-local.yaml.
+#
+# Chart: oci://ghcr.io/traefik/helm/traefik version 42.3.2 (appVersion v3.7.17),
+# pinned by OCI manifest digest
+#   sha256:89dc66bab32a06520158f46019cce646dbc15fb9e8f4f53986c61fad2dcbbc9d
+# That is the OCI manifest digest, not the sha256 of the .tgz; the two differ.
+# Installed with --skip-crds by infra/scripts/bootstrap-local.sh, release
+# `traefik` in namespace `ingress`.
+deployment:
+  replicas: 1
+# The pod binds a host port on kind (D200). With the default maxSurge 1 a new
+# pod could not schedule beside the old one, so a later upgrade would hang.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 0
+# IngressClass `traefik`, not the cluster default: only Ingresses that name it
+# are served.
+ingressClass:
+  enabled: true
+  isDefaultClass: false
+# Only the Kubernetes Ingress provider. The CRDs are skipped at install, so the
+# CRD provider must be off with them.
+providers:
+  kubernetesCRD:
+    enabled: false
+  kubernetesIngress:
+    enabled: true
+    namespaces: [wallet, experiment]
+    # /api/accounts must not match /api/accountsX (Ingress specification).
+    strictPrefixMatching: true
+    # The Service lives in `ingress`, outside the watched namespaces, so
+    # Traefik could not read it to fill the Ingress status. An empty ADDRESS
+    # in `kubectl get ingress` is expected.
+    publishedService:
+      enabled: false
+  kubernetesGateway:
+    enabled: false
+api:
+  dashboard: false
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+# Only `web` is exposed. websecure, traefik (/ping for the probes) and metrics
+# keep listening inside the pod.
+ports:
+  websecure:
+    expose:
+      default: false
+service:
+  spec:
+    type: ClusterIP
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
