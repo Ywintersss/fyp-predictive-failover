@@ -1,0 +1,17 @@
+{{- include "wallet.guards" . -}}
+# notification.wallet.svc.cluster.local:8000. The Transaction Service calls it
+# (WALLET_NOTIFICATION_URL, N1); the Ingress routes N2 to it (D192).
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification
+  labels:
+    {{- include "wallet.labels" (dict "root" . "name" "notification" "component" "services") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "wallet.selectorLabels" (dict "root" . "name" "notification") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
