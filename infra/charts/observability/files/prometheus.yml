@@ -2,10 +2,11 @@
 # A change to this file changes the pod's checksum annotation, so
 # `helm upgrade` restarts Prometheus. Its data stays on the volume.
 #
-# Targets are static (Q3 Option 1): the six StatefulSet pod DNS names are
+# Targets are static (Q3 Option 1, D95): the six StatefulSet pod DNS names are
 # stable (D77, D83) and the cluster always has exactly 3 Patroni + 3 etcd pods.
 # Each target gets a `pod` label so panels can show "patroni-0" instead of
-# the full DNS name.
+# the full DNS name. The wallet, loadgen and haproxy jobs (D130, D203) scrape
+# one Service name each, with a `service` or `pod` label for the panels.
 
 global:
   # 5 s so a leader change shows on the dashboard within about 5 to 10 s.
@@ -52,3 +53,32 @@ scrape_configs:
       - targets: ["etcd-2.etcd.data.svc.cluster.local:2379"]
         labels:
           pod: etcd-2
+
+  # Wallet services (D130, D203). One target per Service; the `service` label
+  # names the service in panels. Path with the trailing slash: /metrics is a
+  # Starlette mount and answers 307.
+  - job_name: wallet
+    metrics_path: /metrics/
+    static_configs:
+      - targets: ["account.wallet.svc.cluster.local:8000"]
+        labels: {service: account}
+      - targets: ["transaction.wallet.svc.cluster.local:8000"]
+        labels: {service: transaction}
+      - targets: ["query.wallet.svc.cluster.local:8000"]
+        labels: {service: query}
+      - targets: ["notification.wallet.svc.cluster.local:8000"]
+        labels: {service: notification}
+
+  # Load Generator, headless Service, one pod (D180).
+  - job_name: loadgen
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["loadgen.experiment.svc.cluster.local:8080"]
+        labels: {pod: loadgen-0}
+
+  # HAProxy's built-in exporter on the stats frontend, one replica (D105).
+  - job_name: haproxy
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["haproxy.data.svc.cluster.local:8404"]
+        labels: {service: haproxy}
