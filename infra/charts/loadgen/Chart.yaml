@@ -1,8 +1,8 @@
 apiVersion: v2
 name: loadgen
-description: The Load Generator (D180) as a one-replica StatefulSet with its own run volume, and a headless Service for the step 6 scrape job. Written in-house; one image pinned by index digest.
+description: The Load Generator (D180) as a one-replica StatefulSet with its own run volume, a headless Service for the scrape job, and the L1 Ingress (D201). Written in-house; one image pinned by index digest.
 type: application
-version: 0.1.0
+version: 0.2.0
 # Load Generator image version and the commit it was built from.
 # Informational only: the digest in the values files decides what actually runs.
-appVersion: "loadgen-0.1.0-6dc5730"
+appVersion: "loadgen-0.2.0-78bfa5a"
