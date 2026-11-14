@@ -370,3 +370,17 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 8. Both Ingresses refer to the backend port by name `http`.
 
 **Tool check (11 Nov 2026, WSL):** Helm v4.2.2, kubectl client v1.36.2, kind v0.33.0, kubeconform v0.7.0, shellcheck 0.9.0, jq 1.7, uv 0.12.19, Docker Engine 29.1.3. `yq`, `gh`, `actionlint` and `promtool` are missing. `kind get clusters`: no clusters.
+
+**Code commits:** `1dca608` 4.1.1 (L1), `2d85e5d` 4.1.2 (Q2 default), `1086c87` 4.1.3 (note), `78bfa5a` 4.1.4 (0.2.0, lock). Details are in `docs/checkpoints/p4-s6-a.md`.
+
+**Results (host, no cluster):**
+- 37 tests pass (34 before). L1 gives a non-local client exactly `state`, `run_id`, `ends_at`, `checked_at`; the run routes give it 403.
+- `uv lock` changed only `fyp-loadgen`'s version line.
+
+**Push:** the user asked me to push this once (brief rule 0.4 says the user pushes). I pushed `main` only, `d5a707b..78bfa5a`, no tags.
+
+**CI and image:** `loadgen-image` passed on the first run (1 CI loop). `fyp/loadgen:0.2.0-78bfa5a`, index `sha256:3f0bf206f9e13a381be8c9c25a4e9c79ad93fde793630c3ceeaf3ab6f68ed3ce`. `self-check` ok on linux/amd64 and linux/arm64 (Python 3.13.18). I checked the registry: tag to index, index hash, both platforms, both with revision `78bfa5a`. `pin-image.sh --dry-run` resolves the same digest.
+
+**Choice the brief did not fix:** `ends_at` stays `null` until the run's start manifest is written (unchanged), so the L1 test does not assert it.
+
+**Tag:** `p4-s6-a-loadgen`.
