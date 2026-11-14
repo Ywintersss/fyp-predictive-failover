@@ -24,7 +24,8 @@ Exit check 8 first **failed**: every state timeline on the dashboard drew no bar
 | `2c0ff4f` | C.1 | dashboard: failed requests show one 0 line until the first failure (or on() vector(0)); bootstrap-local.sh names http://localhost:8088 as WALLET_API_TARGET (D200, D204) |
 | `6386e86` | check 8 fix, attempt 1 (wrong) | dashboard: scrape-health state timelines 9 units tall ...; row at y 25 (D204) |
 | `4ea261f` | check 8 fix | dashboard: state timelines' base colour #808080, Grafana 13.2.4 rejects 'grey' and drew no bars; layout back to 2c0ff4f, row at y 21 (D204) |
-| this commit (tagged `p4-s6-plumbing`) | review | docs: P4-S6 Phase C review amendments, check 8 closed with a deferred defect |
+| `8dcab76` (tagged `p4-s6-plumbing`) | review | docs: P4-S6 Phase C review amendments, check 8 closed with a deferred defect |
+| this commit (after the tag, not tagged) | review 2 | docs: P4-S6 Phase C report, tag status and stored mappings of panels 4 and 12 |
 
 The net change of `6386e86` plus `4ea261f` is the four colour values. The layout is back to Phase B's, with the row at y 21.
 
@@ -251,8 +252,19 @@ The before and after snapshots are **identical**:
 6. **The cluster is left running,** with the database at the fresh seed (the last reset ran after the run). Seven db-reset-related objects remain: the CronJob, `db-init`, and five `db-reset-*` Jobs.
 
 7. **Deferred: state-timeline value mappings.** On Grafana 13.2.4 the state timelines draw only the base colour. This must be fixed before any run where the dashboard has to show a failover (meeting 2, D198). Suggested first step: in the browser editor, unsaved, re-add one mapping to see whether the stored format or the colour mode is the cause.
+   - **Stored JSON** (`docs/evidence/p4-s6/12-mappings-panels-4-12.json`, from `/api/dashboards/uid/fyp-failover-overview`, read-only, 14 Nov). In panels 4 and 12 the mappings sit at `fieldConfig.defaults.mappings`. `fieldConfig.overrides` is `[]`, and there is no other `mappings` key. Each panel has one mapping object, as stored:
+     - panel 4: `{"options": {"0": {"color": "blue", "index": 1, "text": "Replica"}, "1": {"color": "green", "index": 0, "text": "Leader"}}, "type": "value"}`
+     - panel 12: `{"options": {"0": {"color": "red", "index": 1, "text": "Down"}, "1": {"color": "green", "index": 0, "text": "Up"}}, "type": "value"}`
+     - Both panels have `color.mode` `thresholds`, one threshold step `#808080`, no `fieldConfig.defaults.custom` and no `pluginVersion`.
+   - The step 7 diagnosis starts by diffing this stored JSON against the panel JSON that Grafana's editor produces after re-adding one mapping (unsaved).
 8. **Pushes.** The push of `main` and `p4-s6-b-charts` before Phase C was done at the user's request, once. Brief section 0 item 4 still stands: the user pushes.
 
 ## 6. Next
 
-The user confirms, then I tag `p4-s6-plumbing` (local, annotated). The user pushes `main` and the tag.
+The tag `p4-s6-plumbing` exists (local, annotated) and points at `8dcab765cdc3e7d3c78ae2c4553910166b189d3e`, the review-amendments commit `8dcab76`. Its message, from `git tag -n20 p4-s6-plumbing`:
+
+```
+P4-S6 plumbing: Traefik, wallet services, Load Generator 0.2.0, scrape jobs, dashboard row, db-reset. Check 8 closed with a deferred state-timeline colour defect.
+```
+
+The message names the deferred defect, so I did not retag. The later commit with this section and the stored-mappings evidence is not tagged. The user pushes `main` and the tag.
