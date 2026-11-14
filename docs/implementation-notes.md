@@ -421,3 +421,27 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 10. 4.7 item 3: the Job name is `db-reset-<UTC yyyymmddthhmmssz>`, lower case (RFC 1123).
 11. 4.6 panel 9: the query ends with `or on() vector(0)`, so it shows one 0 line until the first failure, then the real series. Exit check 8 now expects that 0 line, and Database errors at its pre-created zeros.
 12. Phase C item 1, before the rebuild, in one commit: the panel 9 query change, re-checked with `jq` and `promtool check rules`, and the bootstrap's closing message naming `http://localhost:8088` as the wallet UI's `WALLET_API_TARGET`.
+
+**Commits:** `6dda61d` (brief corrections 10 to 12), `2c0ff4f` (C.1: panel 9 zero line, closing message), `6386e86` and `4ea261f` (exit check 8 fix). Details are in `docs/checkpoints/p4-s6-c.md`.
+
+**Deliberate cluster commands:**
+- `bootstrap-local.sh` from no cluster, then a second run for exit check 9.
+- `wallet-check.sh burst`.
+- `db-reset.sh` 8 times (one of them refused during the run).
+- `loadgen-run.sh steady 120`.
+- `helm upgrade observability` twice, user-approved, to revision 3. Only Grafana restarted.
+
+**Results (kind timings, not measurements):**
+- Bootstrap exit 0 in about 224 s. All nine exit checks pass.
+- 13/13 targets up. Every Ingress status code is as expected.
+- The reset returns the `accounts` hash to the fresh `6512...0f5a`, with `replicas_caught_up` 2.
+- Run `r-20261114T102453Z-2499`: every outcome ack, Q2 target and note in the manifest, no `query.refused`. Lag p50 1.022 ms, p99 2.439 ms, max 16.285 ms (first 10 s), peak in_flight 2. Step 5: p50 1.067, p99 2.446, max 6.416, peak 7.
+- The bootstrap rerun changed nothing.
+
+**Findings:**
+- Exit check 8 first failed. Every state timeline (panels 3, 4, 6 and 12) drew no bars. The user's browser console showed Grafana 13.2.4 rejecting the colour name `grey` (`Unsupported 'grey' color`, timeline.ts:564). This was in the dashboard since it was first written.
+- Fixed with `#808080`. A first attempt on a wrong theory (panel height, `6386e86`) was undone, and the row stays at y 21.
+- `kubectl create job --from=cronjob` sets a controller owner reference to the CronJob. The controller logs `UnexpectedJob` and still prunes those Jobs to `successfulJobsHistoryLimit` while suspended (observed with the sixth Job).
+- Traefik logs 5 WRN lines (`aliasHeadersStrategy` on each entry point, plus an encoded-characters notice) and no errors.
+
+**Tag:** `p4-s6-plumbing`, once the user confirms.
