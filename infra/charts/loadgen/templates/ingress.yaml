@@ -1,0 +1,26 @@
+{{- include "loadgen.guards" . -}}
+# L1 for the wallet UI, through Traefik (D199, D201). One Exact path, no host.
+# An Ingress can only name a Service in its own namespace, so L1 has its own
+# Ingress here rather than a rule in the wallet chart's. The run routes are
+# not routed, and answer only 127.0.0.1 in the pod anyway (D180).
+#
+# `loadgen` is headless, so Traefik routes to the pod's endpoint directly
+# (the default; native load balancing would need a cluster IP).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: loadgen-status
+  labels:
+    {{- include "loadgen.labels" . | nindent 4 }}
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /api/loadgen/status
+            pathType: Exact
+            backend:
+              service:
+                name: loadgen
+                port:
+                  name: http
