@@ -410,3 +410,14 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 **Owner reference (4.7.6):** expected from reading the source: `controller: true` to the CronJob, and the history limits apply. Phase C records what happens on the cluster.
 
 **Tag:** `p4-s6-b-charts`.
+
+## 2026-11-14 · P4-S6 · Phase C
+
+**Before Phase C:** at the user's request I pushed `main` (`c55a872..03907ca`) and the tag `p4-s6-b-charts`. The user has backed up `docs/evidence/` to Windows and approved the rebuild.
+
+**Rulings on the Phase B report, Section 9:** 1 and 2 accepted. 3 to 7 accepted as built. `gate-snapshot.sh` stays as it is (step 7). The closing message gets port 8088. The Traefik ClusterRole finding goes in the register as a limitation.
+
+**Brief corrections, 14 Nov 2026 (Phase C):**
+10. 4.7 item 3: the Job name is `db-reset-<UTC yyyymmddthhmmssz>`, lower case (RFC 1123).
+11. 4.6 panel 9: the query ends with `or on() vector(0)`, so it shows one 0 line until the first failure, then the real series. Exit check 8 now expects that 0 line, and Database errors at its pre-created zeros.
+12. Phase C item 1, before the rebuild, in one commit: the panel 9 query change, re-checked with `jq` and `promtool check rules`, and the bootstrap's closing message naming `http://localhost:8088` as the wallet UI's `WALLET_API_TARGET`.

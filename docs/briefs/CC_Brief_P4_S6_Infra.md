@@ -271,7 +271,7 @@ Edit `files/dashboards/failover-overview.json`:
 | Title | Type | Query | Notes |
 |---|---|---|---|
 | Successful requests per second | timeseries | `sum by (service) (rate(wallet_requests_total{job="wallet", status=~"2..", route!~"unmatched\|/healthz"}[20s]))` | One line per service |
-| Failed requests since start | timeseries, stepped | `sum by (service, status) (wallet_requests_total{job="wallet", status=~"5..", route!~"unmatched\|/healthz"})` | Cumulative on purpose, see below |
+| Failed requests since start | timeseries, stepped | `sum by (service, status) (wallet_requests_total{job="wallet", status=~"5..", route!~"unmatched\|/healthz"}) or on() vector(0)` | Cumulative on purpose, see below. `or on()`, not a bare `or`: one 0 line until the first failure, then the real series |
 | Database errors | bars | `sum by (service, code) (increase(wallet_db_errors_total{job="wallet"}[20s]))` | Series exist at zero (D195) |
 | Load Generator outcomes per second | timeseries | `sum by (op, outcome) (rate(loadgen_requests_total{job="loadgen"}[20s]))` | The instrument's own view |
 | Scrape health, services | state-timeline | `up{job=~"wallet\|loadgen\|haproxy"}` | |
@@ -286,7 +286,7 @@ Validate the file with `jq`, check that ids are unique, and report the final `gr
 
 1. It follows D144 item 7's kubeconfig rule and prints the context.
 2. It refuses, writing nothing, if `kubectl -n experiment exec loadgen-0 -- loadgen status` does not show `idle`, or if a Job with label `app.kubernetes.io/name=db-reset` is still active.
-3. It creates `db-reset-<UTC YYYYMMDDTHHMMSSZ>` with `kubectl -n wallet create job --from=cronjob/db-reset`.
+3. It creates `db-reset-<UTC yyyymmddthhmmssz>` (lower case, RFC 1123) with `kubectl -n wallet create job --from=cronjob/db-reset`.
 4. It waits for `Complete` or `Failed`, up to 150 s.
 5. It prints the `reset.completed` or `reset.failed` line from the Job's log, and exits 0 or 1.
 6. It keeps the five newest `db-reset-*` Jobs and deletes older ones, as a fallback to the CronJob's own history limits. Report whether `kubectl create job --from=cronjob` sets an owner reference to the CronJob, and whether the CronJob's history limits then apply.
@@ -335,7 +335,7 @@ Save every output under `docs/evidence/p4-s6/`.
    - Record the run's send lag (p50, p99, max) and peak `in_flight` from `loadgen report`, with the wallet UI polling L1 throughout, and compare them with step 5's steady run (p99 2.446 ms, max 6.416 ms).
    - After the run, `db-reset.sh` succeeds.
    - Copy the run folder out as usual.
-8. **Dashboard.** A screenshot of the new row after the run. The success and Load Generator panels show traffic, and the failure panels stay flat (no fault was injected).
+8. **Dashboard.** A screenshot of the new row after the run. The success and Load Generator panels show traffic. The failure panels stay flat (no fault was injected): Failed requests since start shows its single 0 line, and Database errors shows its pre-created zeros.
 9. **Idempotence.** A second `bootstrap-local.sh` run changes nothing: same pod UIDs, restarts and Helm revisions.
 
 ## 6. Phases and stops
@@ -372,8 +372,9 @@ Tag `p4-s6-b-charts`. The user then confirms `docs/evidence/` is backed up to Wi
 
 ### Phase C: rebuild and exit checks
 
-1. `bootstrap-local.sh` from no cluster.
-2. Section 5, in order. Stop at the first failure, report it with its evidence, and wait.
+1. Before the rebuild, in one commit: the panel 9 query change (4.6), re-checked with `jq` and `promtool check rules`, and the bootstrap's closing message naming `http://localhost:8088` as the wallet UI's `WALLET_API_TARGET`.
+2. `bootstrap-local.sh` from no cluster.
+3. Section 5, in order. Stop at the first failure, report it with its evidence, and wait.
 
 **Stop 3:** report `docs/checkpoints/p4-s6-c.md` with every check, its evidence path and its verdict. Tag `p4-s6-plumbing` once the user confirms.
 
