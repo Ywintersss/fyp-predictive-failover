@@ -220,7 +220,10 @@ step "13/13 Evidence snapshot"
 
 cat <<'EOF'
 
-Done. To open the dashboards (each in its own terminal):
+Done. The Ingress (Traefik) answers on http://localhost:8088. Start the wallet UI with
+  WALLET_API_TARGET=http://localhost:8088
+
+To open the dashboards (each in its own terminal):
   kubectl -n monitoring --context kind-fyp port-forward svc/grafana 3000:3000      # http://localhost:3000
   kubectl -n monitoring --context kind-fyp port-forward svc/prometheus 9090:9090   # http://localhost:9090/targets
 Grafana admin password:

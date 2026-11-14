@@ -469,7 +469,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Failed requests since start",
-      "description": "5xx responses by service and status, cumulative since each pod started. Cumulative on purpose: a 503 series is born at the first 503, and rate() would take that first sample as its baseline and show little or nothing for the first failover. A step up is a burst of failures.",
+      "description": "5xx responses by service and status, cumulative since each pod started. Cumulative on purpose: a 503 series is born at the first 503, and rate() would take that first sample as its baseline and show little or nothing for the first failover. A step up is a burst of failures. Until the first failure there is no 5xx series, so `or on() vector(0)` shows one 0 line; it goes away once a real series exists.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -486,7 +486,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service, status) (wallet_requests_total{job=\"wallet\", status=~\"5..\", route!~\"unmatched|/healthz\"})",
+          "expr": "sum by (service, status) (wallet_requests_total{job=\"wallet\", status=~\"5..\", route!~\"unmatched|/healthz\"}) or on() vector(0)",
           "legendFormat": "{{service}} {{status}}",
           "refId": "A"
         }
