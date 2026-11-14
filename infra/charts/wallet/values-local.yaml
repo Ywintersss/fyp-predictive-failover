@@ -10,6 +10,10 @@ services:
     # Checked with `docker buildx imagetools inspect` on 14 Nov 2026.
     digest: sha256:80f575a8ac253d14fe970ac21e8e274c9ec0a44add6357b991dd234234a6dee2
 
+# Patroni on kind has two streaming replicas (patroni-0..2, D64).
+dbReset:
+  replicas: 2
+
 # D173: every worker hosts a Patroni pod, so a crash test that pauses a worker
 # must not take a single-replica service down with its Patroni member. Run on
 # fyp-control-plane, which hosts no Patroni or etcd pod (same as D139).

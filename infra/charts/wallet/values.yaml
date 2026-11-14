@@ -9,7 +9,8 @@
 #
 # The chart refuses to render unless:
 #   - the release namespace is `wallet` (D79 pattern), and
-#   - services.image.digest is `sha256:` followed by 64 hex characters (D64 pattern).
+#   - services.image.digest is `sha256:` followed by 64 hex characters (D64 pattern), and
+#   - dbReset.replicas is a whole number, 0 or more (D190).
 #
 # Passwords come from the Secret wallet/wallet-db-credentials
 # (infra/scripts/create-wallet-secrets.sh, D127). Nothing in this chart
@@ -47,6 +48,12 @@ dbInit:
       memory: 128Mi
     limits:
       memory: 256Mi
+
+dbReset:
+  # Streaming replicas db-reset waits for after the reset (WALLET_RESET_REPLICAS,
+  # D190). Set per environment; left empty here so a missing value fails at
+  # `helm template`.
+  replicas:
 
 # Pod placement for the services, the db-init Job and the probe pods.
 # Empty by default. The control-plane placement is kind-only (D173), so it is

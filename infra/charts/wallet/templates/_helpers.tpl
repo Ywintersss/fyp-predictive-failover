@@ -2,6 +2,8 @@
 Guards, checked on every render (D64 and D79 patterns):
   1. The release namespace must be `wallet`.
   2. services.image.digest must be `sha256:` plus 64 hex characters.
+  3. dbReset.replicas must be a whole number, 0 or more. No default: the
+     replica count db-reset waits for is a fact about the cluster (D190).
 */}}
 {{- define "wallet.guards" -}}
 {{- if ne .Release.Namespace "wallet" -}}
@@ -9,6 +11,10 @@ Guards, checked on every render (D64 and D79 patterns):
 {{- end -}}
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (toString .Values.services.image.digest)) -}}
 {{- fail (printf "services.image.digest must be sha256: followed by 64 hex characters (got '%s'). Pin it with infra/scripts/pin-image.sh." (toString .Values.services.image.digest)) -}}
+{{- end -}}
+{{- $replicas := (.Values.dbReset | default dict).replicas -}}
+{{- if or (kindIs "string" $replicas) (not (regexMatch "^[0-9]+$" (toString $replicas))) -}}
+{{- fail (printf "dbReset.replicas must be a whole number, 0 or more (got '%v'). Set it per environment: the number of streaming replicas db-reset waits for (D190)." $replicas) -}}
 {{- end -}}
 {{- end -}}
 
@@ -45,3 +51,4 @@ so they cannot change per environment by accident (D107 note).
 {{- define "wallet.initHost" -}}haproxy.data.svc.cluster.local{{- end -}}
 {{- define "wallet.initPort" -}}5000{{- end -}}
 {{- define "wallet.accountUrl" -}}http://account.wallet.svc.cluster.local:8000{{- end -}}
+{{- define "wallet.notificationUrl" -}}http://notification.wallet.svc.cluster.local:8000{{- end -}}
