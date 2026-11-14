@@ -1,0 +1,23 @@
+# Traefik on kind (D199, D200). Layered over traefik-values.yaml.
+image:
+  # public.ecr.aws/docker/library/traefik:v3.7.17, index lists linux/amd64 + linux/arm64.
+  # Checked with `docker buildx imagetools inspect` on 14 Nov 2026.
+  # Pinned by hand (the D99 pattern); pin-image.sh does not know this image.
+  registry: public.ecr.aws/docker/library
+  repository: traefik
+  digest: sha256:f4bb143d1135a579b630ed491e17ec50f6f7c9c6a30585ff3d385471d2a86f5a
+# The chart cannot read the version from a digest, so its version-gated
+# templates take it from here. It must match the version the digest was read for.
+versionOverride: v3.7.17
+# `web` listens on 8000 in the pod. It binds host port 8088 on
+# fyp-control-plane, and kind maps 127.0.0.1:8088 on the machine to it (D200).
+ports:
+  web:
+    hostPort: 8088
+# The host port exists on the control-plane node only (infra/local/kind-fyp.yaml).
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
