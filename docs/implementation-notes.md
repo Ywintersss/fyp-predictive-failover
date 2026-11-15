@@ -514,3 +514,30 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - The user stopped one test command as unsafe (it deleted scenario files with a glob). The rerun used fresh directories and no deletions.
 
 **Tag:** `p4-s7-b-scripts`.
+
+### 2026-11-15 · P4-S7 · Phase B, after review
+
+**Context:** the user's review of `p4-s7-b.md` arrived after the report was committed, tagged `p4-s7-b-scripts` and pushed (at the user's request, `58e0e68..9272f9e`, with `p4-s7-a-colours` and `p4-s7-b-scripts`). The answers are in the report's Section 8, as a new commit. The pushed tag was not moved; the user chooses how to tag.
+
+**Commits:** `5b9af10` (services verdict fails above one ready replica), `578d5b0` (gate tests committed), and the report and notes commit.
+
+**Deliberate cluster commands:**
+- `switchover.sh` once (`patroni-0` -> `patroni-1`, timeline 4), with a read-only Postgres poller on the old leader and the gate.
+- `loadgen-run.sh switchover 300` as a **rehearsal**, not acceptance, which ran `db-reset.sh` once and `switchover.sh` once (`patroni-1` -> `patroni-0`, timeline 5).
+- Everything else was read-only.
+
+**Results (kind timings, not measurements; finding 1's clock caveat applies):**
+- `loop_wait` 10, `ttl` 30 (Patroni 4.1.5 defaults; the chart leaves them unset).
+- Item 67: Postgres catch-up at most 0.2 s after `switchover.sh` returns. Patroni-visible catch-up 10.0 s, both times, which is one `loop_wait` of member-data refresh.
+- The wallet Deployments have 1 replica each.
+- On `r-20261108T110908Z-8b20`, no non-ack falls outside the window.
+- Rehearsal `r-20261115T082812Z-1c6f`: every verdict PASS. 121 transfer 503s, 0 read failures, window 110.961..134.041 s, never sent 0. Issued at t_s 120.204 s.
+
+**Why the gate tests are committed now, unlike P4-S6's `db-reset.sh` tests:** the user asked for it in the review. The gate's tests depend only on files in the repository (a fake `kubectl` and generated scenario data), so they can be rerun by anyone. The `loadgen-run.sh` verdict tests stay in evidence, because they read git-ignored run data under `docs/evidence/runs/`.
+
+**Proposals, not done:**
+- refuse a run unless the db-reset CronJob has `suspend: true`;
+- the rows verdict checks `transactions == transfer_rows`;
+- `switchover.sh` prints the monotonic time of the issue.
+
+**Tag:** waiting for the user. Either a new tag (for example `p4-s7-b-review`) or moving `p4-s7-b-scripts`.

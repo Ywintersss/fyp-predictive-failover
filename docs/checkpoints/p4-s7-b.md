@@ -216,3 +216,144 @@ Three readings, each host `monotonic_ns` before, `loadgen-0`'s (`kubectl exec ..
 ## 7. Next
 
 Tag `p4-s7-b-scripts` (annotated, local) on the commit that holds this report. Then the user pushes, backs up `docs/evidence/` to Windows, decides on finding 1, and approves the cluster delete for Phase C.
+
+## 8. After review
+
+The user reviewed this report on 15 Nov 2026 and asked for seven items on the current cluster, in order. This section answers them.
+
+This report and the tag `p4-s7-b-scripts` had already been committed (`9272f9e`) and pushed at the user's request before the review arrived. So this section is a new commit, and the tag is handled as in 8.7. Evidence uses the prefix `r` in `docs/evidence/p4-s7/`. Timings carry finding 1's clock caveat.
+
+### 8.1 Item 67: what the gate actually timed
+
+**a. Patroni timing settings** (`r1a-show-config.txt`):
+- `patronictl show-config` holds only `postgresql` settings, and `GET /config` returns the same. `/etc/patroni/patroni.yml` line 27 leaves `ttl`, `loop_wait` and `retry_timeout` "deliberately ... at Patroni's" defaults.
+- Patroni 4.1.5's defaults, read from `patroni.config.Config` in the pod: **`loop_wait` 10, `ttl` 30**, `retry_timeout` 10.
+
+**b. Second timed switchover, with a Postgres poller on the old leader** (`r1b-switchover-gate.txt`, `r1b-poller-patroni-0.txt`, `r1b-poller.py`, `r1b-summary.txt`):
+- **Preconditions:** `loadgen status` idle, no unfinished db-reset Job.
+- **Switchover:** `switchover.sh` moved the leader from `patroni-0` to `patroni-1` (timeline 3 -> 4) and completed after 4.556 s. Its `/cluster after` showed `patroni-0 ... lag=264`.
+- **The gate** started 0.114 s after `switchover.sh` returned. Its first poll: `patroni-0 replica/streaming tl=4 lag=264/264/264`. At +9.0 s (poll 10) all three were 0, and it passed at **10.0 s** (poll 11).
+- **The poller:**
+  - It ran inside `patroni-0` (`kubectl exec -i`, psycopg 3.3.6, `localhost:5432` as `postgres`, password on stdin) every 0.5 s on the monotonic clock. That is the host's clock (exit check 6).
+  - It ran `SELECT pg_is_in_recovery(), pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn(), pg_wal_lsn_diff(...)`, read-only, and stopped when its stdin closed after the gate passed.
+  - It took 21 samples with no errors.
+  - Receive = replay (`0/4900D90`, diff 0) at **the first sample, 0.204 s after `switchover.sh` returned**. It stayed equal in every sample (to `0/4900DC8`).
+
+**c. Both switchovers:**
+
+| Switchover | Gate poll where every lag first read 0 | Gate pass | Postgres receive = replay first seen |
+|---|---|---|---|
+| Exit check 6 (`patroni-1` -> `patroni-0`, tl 3) | poll 10, +9.0 s (`replay_lag` 2048 until then) | 10.0 s | not measured (no poller then) |
+| Review 1b (`patroni-0` -> `patroni-1`, tl 4) | poll 10, +9.0 s (all three 264 until then) | 10.0 s | +0.204 s after `switchover.sh` returned, the first sample |
+
+**Item 67's answer, as two numbers:**
+- **Postgres catch-up: at most 0.2 s** after `switchover.sh` returns. The old leader had already received and replayed everything at the first sample. When exactly it caught up, inside the 2 s from its demotion to the script's return, is not resolved.
+- **Patroni-visible catch-up: 10.0 s** to `GATE: PASS` (all lags 0 at +9.0 s), both times. That matches one `loop_wait` (10 s). The `/cluster` lag fields come from member data the old leader refreshes about once per loop. So the gate's 10 s measures that refresh, not replay.
+
+`pre-run-gate.sh` was not changed. The gate still waits for Patroni's view, which is what HAProxy's checks and `switchover.sh` read. The cost is about one `loop_wait` before a run after a switchover.
+
+### 8.2 Request counts and replicas
+
+- **`spec.replicas`** (`r2-replicas.txt`): `account` 1, `notification` 1, `query` 1, `transaction` 1. Each also has 1 ready. None is above 1, so the check was added.
+- **Commit `5b9af10`:**
+  - `service_counts` now also records each Deployment's `readyReplicas`, in the third column of `.services-before.txt` and `.services-after.txt`.
+  - "services served requests" fails when any of the four has more than one ready replica, before or after. The detail names it ("more than one ready replica: query (before 1, after 2), counts cover one pod only"); otherwise it says "one ready replica each".
+  - `shellcheck` is clean.
+  - Tested offline on the smoke run's data with 1 and with 2 ready replicas, and live (read-only), in `r2-services-verdict-tests.txt`.
+
+### 8.3 Failures outside the window, step 5 switchover run
+
+On `r-20261108T110908Z-8b20` (`r3-outside-window.txt`), the window is 110.962 to 133.961 s, from the first transfer 503 at 120.962 s to the last at 123.961 s.
+- Non-acks: 153 in total, **all inside**: transfer `server_error` 503 x 119, `balance_read` `server_error` 503 x 34.
+- **Outside the window: none.** The `balance_read` non-acks span 120.981 to 124.001 s.
+- So, as built, a transfer 500 or a read 503 outside the window would pass "failures explained", but none occurred in that run. Nothing was changed.
+
+### 8.4 Rehearsal: `loadgen-run.sh switchover 300` (not acceptance)
+
+This is a rehearsal on the Phase A/B cluster, at HEAD `5b9af10` (clean). It is not an acceptance run; Phase C's runs on the rebuilt cluster are. Run `r-20261115T082812Z-1c6f`, exit 0. Evidence: `docs/evidence/20261115-082757-p4s7-loadgen-switchover.*`, `docs/evidence/runs/r-20261115T082812Z-1c6f/`, `r4-issue-time.txt`.
+
+**Before the run:**
+- **1a:** `db-reset: PASS`, Job `db-reset-20261115t082759z`.
+- **1b:** gate PASS after 1.0 s.
+- **1c:** pre snapshot `docs/evidence/20261115-082804-p4s7-loadgen-switchover-pre.txt`.
+- **1d:** via `patroni-0`, server `10.244.2.5` (`patroni-1`, the leader since 8.1b), accounts 1000, sum 10000000.0000, transactions 0, notifications 0.
+- **1e:** account 4262, transaction 2131, query 869, notification 2131, each with 1 ready. These are counters since pod start, so they still hold the smoke run's requests. The verdict compares before with after.
+
+**The switchover:**
+- `switchover.sh` was called 120.015 s after `loadgen start` returned, on the host's monotonic clock.
+- `patronictl` was issued at 08:30:21.786Z and moved the leader from `patroni-1` to `patroni-0`. `switchover.sh` exited 0.
+
+**After the run:**
+- **6a:** server `10.244.3.5` (`patroni-0`), accounts 1000, sum 10000000.0000, transactions 10410, transfer rows 10410, notifications 10410.
+- **6b:** account 25324, transaction 12662, query 5338, notification 12541, each with 1 ready.
+- **6c:** post snapshot `docs/evidence/20261115-083546-p4s7-loadgen-switchover-post.txt`.
+
+**Every verdict:**
+
+| Verdict | Result | Detail |
+|---|---|---|
+| exit check 2 | PASS | `switchover.sh` exit 0; transfers acked before 4274, non-ack 121 (codes `UPSTREAM_UNAVAILABLE` 120, `DB_UNAVAILABLE` 1), acked after 6136; first non-ack 120.961 s, last 124.041 s, first ack after 124.081 s, longest ack gap 3.16 s; reads non-ack 0; service pods unchanged |
+| exit check 3 | PASS | `completed`, rows 15000 = manifest 15000, 0 validation errors |
+| exit check 5 | PASS | clockwatch 22 steps; largest jump 2055.096 ms; offset change 23286.383 ms over the run (finding 1) |
+| services' pods unchanged | true | |
+| services served requests | PASS | account +21062, transaction +10531, query +4469, notification +10410; one ready replica each |
+| money conserved | PASS | accounts 1000 -> 1000, sum 10000000.0000 -> 10000000.0000 |
+| rows match acknowledgements | PASS | before 0; after 10410; acked transfers 10410; may have committed 0; bound [10410, 10410]; never sent 0; rejected 0; notifications 0 -> 10410 |
+| failures explained | PASS | window 110.961..134.041 s (121 transfer 503s, first 120.961 s, last 124.041 s); non-acks only `transfer server_error 503` x 121; timeout/conn_error 0; outside 0; never sent 0; rejected 0 |
+| recovered | PASS | 3000 rows scheduled at or after 240 s of 300 s, all ack |
+
+- The report's own "exit check 1 (rate and lag)" verdict was preceded by the note line, as 4.4.6 requires.
+- **Window and never-sent:** the window is 110.961 to 134.041 s, and the never-sent count is 0.
+- **Reads did not fail at all:** `balance_read` non-acks were 0. In step 5's switchover run, 34 reads failed with 503 between 120.981 and 124.001 s.
+- **Transaction counts:** the transaction service's count rose by 10531 and the database's transactions by 10410. The 121 difference is the 503s, which reached the service but wrote nothing.
+
+**The switchover's issue time on the report's `t_s` scale, as exit check 12 would give it:**
+- Method: exit check 6 showed the host and `loadgen-0` read the same monotonic clock. But `switchover.sh` prints the issue time in wall time only, and the wall clock is being stepped (finding 1).
+- So the issue wall time 08:30:21.786Z was converted with the wall-minus-monotonic offset of the six records sent nearest to it (seq 6008 to 6013, 08:30:21.744Z to 21.844Z). Their offsets agree to 0.001 ms. Clockwatch shows no wall step between 08:30:01.640Z and 08:30:34.238Z, so the offset holds at the issue time.
+- **`switchover.sh` called at t_s 119.931 s. `patronictl switchover` issued at t_s 120.204 s.** The first transfer 503 came 0.757 s later, at 120.961 s.
+- **Proposal for Phase C:** `switchover.sh` could print the monotonic ns of the issue as well, so exit check 12 needs no wall-time conversion. That would be a script change; nothing was changed.
+
+### 8.5 Answers, proposals only (nothing changed)
+
+**a. Is the CronJob's `suspend` checked before a run? No.**
+- `loadgen-run.sh` does not read it.
+- `db-reset.sh` only checks that the CronJob exists (`db-reset.sh:76`).
+- `pre-run-gate.sh` does not look at `wallet`.
+- `gate-snapshot.sh` records `suspend` (line 111) but does not judge it.
+- `suspend: true` comes only from the chart template (`db-reset-cronjob.yaml:23`, "never from values"), with schedule `0 0 1 1 *`. If something set `suspend` to false, the CronJob would fire at 00:00 on 1 January and could overlap a run (D118).
+- **Proposal:** in `loadgen-run.sh` step 1, before 1a, die unless `kubectl -n wallet get cronjob db-reset -o jsonpath={.spec.suspend}` is `true`, and record it in `meta.json`. `db-reset.sh` could refuse on the same condition, exit 2.
+
+**b. Can `transactions` hold anything but transfers after a reset?**
+- Migration 001 allows `kind IN ('transfer', 'topup')`. A reset empties the table: the smoke run had 0 before.
+- The Load Generator sends only transfers (`POST /api/transfers`) and reads. But the Ingress serves `/api/topups` to any client (D192), for example the wallet UI. So a topup during a run is possible.
+- It would raise `transactions` without an acked transfer and could pass the bound wrongly, or fail it.
+- The script already records `transfer_rows` (`count(*) WHERE kind = 'transfer'`). In the smoke run, 2131 = 2131.
+- **Proposal:** the rows verdict checks `transactions == transfer_rows` after the run (fail, naming the difference, otherwise), and puts `transfer_rows` in the bound.
+
+**c. Kubeconfig in the other scripts:** they all behave the same. `switchover.sh` (line 59), `routing-check.sh` (73), `db-reset.sh` (50), `pre-run-gate.sh` (60), `gate-snapshot.sh` (43) and `loadgen-run.sh` (103) all use `KUBECONFIG` if it is set. Only otherwise do they write a private kubeconfig for kind `fyp`. So under `loadgen-run.sh` every child uses its private kubeconfig. When run by hand with `KUBECONFIG` set to another cluster, each would use that cluster. Each prints the context it uses, except `routing-check.sh`, which prints it on stderr. No change proposed.
+
+### 8.6 Tests committed
+
+- **Commit `578d5b0`**, under `infra/scripts/tests/pre-run-gate/`:
+  - `fake-kubectl/kubectl`;
+  - `make-scenario.py` (the generator; the scenarios were regenerated with it, so the committed data is reproducible);
+  - `scenarios/<case>/` with poll data and an `expect` file (exit code, gate arguments, expected text) for the ten cases;
+  - `run.sh`.
+- **The runner** copies each scenario to a temporary directory, so the fake's poll counter and the output never land in the repository. It sets `KUBECONFIG=/dev/null` and puts the fake first on `PATH`, so no cluster is touched.
+- **Checks:** `shellcheck` is clean on `run.sh` and the fake, and `bash -n` passes. `infra/scripts/tests/pre-run-gate/run.sh` gives "all 10 scenarios passed" (`r6-gate-tests-committed.txt`), and `git status` was clean afterwards.
+- **Why this differs from P4-S6:** the user asked for it. These tests need nothing outside the repository.
+- **The `loadgen-run.sh` verdict tests stay in evidence** (`b3-loadgen-run-tests/`), because they read git-ignored run data in `docs/evidence/runs/`.
+
+### 8.7 Commits, tag, next
+
+- **Commits after `9272f9e`:**
+  - `5b9af10`: 8.2, the ready-replica check.
+  - `578d5b0`: 8.6, the gate tests.
+  - The commit that holds this section and the review notes.
+- **Tag:** `p4-s7-b-scripts` already exists on origin, on `9272f9e`. It was pushed at the user's request before the review. Moving it would rewrite a published tag, so I have not moved it, and I have made no new tag. Waiting for the user to choose:
+  - (a) a new annotated tag, for example `p4-s7-b-review`, on this commit; or
+  - (b) move `p4-s7-b-scripts` here, with a force push of the tag by the user.
+- **Next:**
+  - The cluster delete (approved by the user on 15 Nov) follows this commit.
+  - The evidence written since the user's backup (`docs/evidence/p4-s7/r*`, `docs/evidence/20261115-08*`, `docs/evidence/runs/r-20261115T082812Z-1c6f/`) needs another backup to Windows.
+  - Then the user restarts WSL. I wait for the clock-check instruction before `bootstrap-local.sh`.
