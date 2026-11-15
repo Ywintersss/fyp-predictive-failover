@@ -184,3 +184,102 @@ Both are the user's screenshots, on a UTC+8 axis.
 - **Tag:** `p4-s7-acceptance`, annotated and local, on the commit that holds this report, once the user confirms.
 - **Credentials:** the cluster was rebuilt, so rerun the dev-loop credentials snippet. The Grafana admin password and the wallet Secrets are new.
 - The Grafana port-forward on `localhost:3000` is still running for the user.
+
+## 14. After review
+
+The reviewer accepted exit checks 8 to 16 on 15 Nov 2026 and asked for six read-only items on the current cluster before the tag. The user confirms separately. Evidence: `docs/evidence/p4-s7/c17-*`, `c18-dashboard-series/`, `c19-suspend.txt`. Every port-forward was stopped after its export.
+
+### 14.1 Panel 5's negative lag
+
+**a. The query.** Panel 5 ("Replica replay lag", unit bytes) has one target, refId A:
+
+```
+(scalar(max(patroni_xlog_location)) - patroni_xlog_replayed_location) and on(pod) (patroni_replica == 1)
+```
+
+- **Where the data comes from:** Patroni's own REST API metrics, `/metrics` on port 8008 of each member (Prometheus job `patroni`, three static targets with a `pod` label, scraped every 5 s with a 3 s timeout). No separate exporter is involved.
+- **The metrics:**
+  - `patroni_xlog_location`: the member's current WAL position. In this export it is 0 on members that are not the leader.
+  - `patroni_xlog_replayed_location`: the member's replayed position.
+  - `patroni_replica`: 1 on a replica.
+- **What the query does:** it takes the largest `patroni_xlog_location`, which is the leader's, as a scalar. It subtracts each member's replayed position, and keeps only members with `patroni_replica == 1`.
+
+**b. Raw export** (`c17-panel5-raw.json`): `/api/v1/query_range`, step 5s, from 2026-11-15T12:15:00Z to 12:30:00Z.
+- **Exported:** `patroni_xlog_location`, `patroni_xlog_replayed_location`, `patroni_xlog_received_location`, `patroni_replica` and `patroni_primary` on their own, before any subtraction; `timestamp()` of `patroni_xlog_location`, `patroni_xlog_replayed_location` and `patroni_replica`; and the panel's own expression for comparison.
+- **Result:** every query `success`, three series each (181 steps). The panel expression has 360 points.
+- **Steady window:** the same raw metrics, for 11:48Z to 12:04Z, are in `c17-panel5-raw-steady.json`.
+- **Analysis:** `c17-panel5-analysis.txt`.
+
+**c. The finding: the negative values are a scrape-time artefact.**
+- **Where they are:**
+  - In the switchover window, panel 5 has 45 negative points out of 360, from -56 B to -427.1 KiB.
+  - `patroni-1` has 21 negative points from 12:20:20 to 12:22:00Z. `patroni-2` has 24 from 12:20:20 to 12:28:40Z. 42 of the 45 fall before the leader change at 12:22:05Z.
+  - The other three are on `patroni-2` after the run, at -152, -176 and -56 bytes (12:27:05, 12:28:35, 12:28:40Z).
+- **Every one of the 45 lines up with the scrape times.** At each negative step, the leader's `patroni_xlog_location` sample is **older** than the replica's `patroni_xlog_replayed_location` sample.
+  - Until 12:22:05Z the leader is `patroni-0`. Its sample was taken 4.7 s before `patroni-1`'s and 3.4 s before `patroni-2`'s. For example, the step at 12:21:00Z used `patroni-0` at :55.052, `patroni-1` at :59.748 (panel -250.5 KiB) and `patroni-2` at :58.418 (-178.1 KiB).
+  - Under about 35 writes per second, a replica replays past where the leader was 3 to 5 s earlier. Leader-then minus replica-now is then negative.
+  - The query compares samples taken at different moments, and nothing in it aligns them.
+- **After the switchover:**
+  - The new leader `patroni-1` is scraped after both replicas: :29.857 against `patroni-0` :25.161 and `patroni-2` :28.527 at 12:23:30Z. So the difference is positive (247.6 and 60.0 KiB at that step).
+  - After the run, `patroni-2` is scraped about 3.7 s after the leader. With almost no writes, that gives the three small negative points of tens to hundreds of bytes.
+- **The steady window shows none for the same reason, the other way round.** There, the leader `patroni-0` was scraped at about 3.5 s into each 5 s cycle, after `patroni-1` (about 3.2 s) and `patroni-2` (about 1.9 s). Its sample was always the newer one, so the difference stayed at 0 or above (0 to 2329.0 KiB, 0 negatives out of 386).
+- **The cause is the targets' order within the scrape cycle.**
+  - In the steady window the leader was scraped last of the three. In the switchover window the old leader was scraped first and the replicas 3.4 and 4.7 s later.
+  - The targets' positions in the 5 s cycle (taken as the timestamp mod 5 s) also differ between the two windows: `patroni-0` was at about 3.5 s in the steady window and about 0.0 s in the switchover window. I did not establish why they moved between 12:04Z and 12:15Z.
+  - The panel is still accurate to about one scrape interval of WAL.
+- **Not changed:** the dashboard. A possible fix, for later, would compare samples aligned in time, or show each replica's replayed position against its own received position.
+
+### 14.2 Every panel query over both run windows
+
+`c18-dashboard-series/` holds 22 JSON files, one per panel, target and window, plus `index.tsv`:
+- **Panels:** the 11 panels with targets (1 to 6 and 8 to 12; panel 7 is the row), refId A each.
+- **Windows:** steady 11:48Z to 12:04Z (193 steps) and switchover 12:18Z to 12:30Z (145 steps), on 15 Nov 2026.
+- **Query:** `/api/v1/query_range`, step 5s. The expressions are copied verbatim from `failover-overview.json` at HEAD and use no Grafana variables.
+- **Status:** every response `success`.
+- **Index:** `index.tsv` gives the file, panel, refId, title, window, status, series count, point count and expression.
+- **Why:** this is the only copy of these series outside the cluster's Prometheus.
+
+### 14.3 The db-reset CronJob's `suspend` in both runs
+
+From the pre snapshots' section "wallet: db-reset CronJob and Jobs" (`c19-suspend.txt`):
+- `docs/evidence/20261115-114956-p4s7-loadgen-steady-pre.txt`, line 109: `CronJob db-reset: suspend=true` (Jobs: 1).
+- `docs/evidence/20261115-121955-p4s7-loadgen-switchover-pre.txt`, line 109: `CronJob db-reset: suspend=true` (Jobs: 2).
+
+Both are `true`, so D118 held for both runs. It is recorded here, not checked by the script (proposal 8.5a, still open).
+
+### 14.4 N1 and the missing notification (recorded, not judged)
+
+| Run | Notification Service requests (`services-*`) | Notification rows | Acked transfers |
+|---|---|---|---|
+| Steady | +21103 (2 -> 21105) | 21101 | 21101 |
+| Switchover | +10418 (21106 -> 31524) | 10416 | 10417 |
+
+**What the totals can tell:**
+- The request count is `sum(wallet_requests_total)` over every route and status except `unmatched` and `/healthz`. It counts N1's calls from the Transaction Service, the wallet UI's own calls (for example N2), and failed requests alike.
+- Requests exceeding rows by 2 in each run means at most two calls in each run wrote no row. That holds whatever the source of the extra calls.
+
+**What the totals cannot tell:**
+- They do not split by route or status, and the wallet UI was running throughout. So from the totals alone, these two readings of the switchover run cannot be told apart:
+  - (i) the Transaction Service called N1 for all 10417 acked transfers, one call wrote no row, and the 10418th request was the UI's;
+  - (ii) the Transaction Service skipped N1 for one acked transfer, and two requests were the UI's.
+
+**The dashboard export settles it.** Panel 9 in `c18-dashboard-series/panel09-A-failed-requests-since-start-switchover.json` shows exactly one `{service="notification", status="503"}`, first present in the 12:22:05Z sample, the moment of the switchover. Panel 10 shows `notification DB_UNAVAILABLE` at the same samples.
+- So one request reached the Notification Service during the outage and was refused for lack of a database (503). No row was written.
+- That fits reading (i): N1 was called, and the drop happened at the Notification Service's write during the switchover.
+- That the 503 request was the N1 call of the 10417th acked transfer, rather than a UI call, is an inference. The service log or a per-route count would confirm it, and neither was read.
+- In the steady run no Notification 5xx appears (panel 9 holds only the zero line), and the +2 are consistent with UI calls.
+
+### 14.5 Proposals left unchanged
+
+The three proposals in `p4-s7-b.md` 8.5 stay as proposals and wait for phase 5:
+- a `suspend` check before a run;
+- `transactions == transfer_rows` in the rows verdict;
+- `switchover.sh` printing the monotonic time of the issue.
+
+The scripts tagged at `p4-s7-acceptance` are therefore exactly the ones that ran the acceptance runs (`loadgen-run.sh` at `5b9af10`, `pre-run-gate.sh` at `66fe1fa`, `gate-snapshot.sh` at `8c49eb3`, unchanged since). Nothing in `infra/` was changed in this section.
+
+### 14.6 State and next
+
+- **Cluster:** left up for meeting 2. Grafana's port-forward on `localhost:3000` is still running.
+- **Commits:** this section is one commit, with named paths.
+- **Tag:** `p4-s7-acceptance` waits for the user's confirmation.
