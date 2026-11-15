@@ -145,15 +145,20 @@ SELECT inet_server_addr(), pg_is_in_recovery(),
 
 # Each wallet service's request count: sum(wallet_requests_total) from its
 # /metrics/ through the API server's service proxy, excluding route
-# "unmatched" (scrapes) and "/healthz" (probes). Writes "service count" lines.
+# "unmatched" (scrapes) and "/healthz" (probes). The proxy goes through the
+# Service, which sends each request to one pod, so the count covers the whole
+# service only while it has one ready replica: the Deployment's readyReplicas
+# is recorded too, and the verdict fails above 1. Writes "service count ready"
+# lines.
 service_counts() { # outfile
-  local s
+  local s ready
   : > "$1"
   for s in ${WALLET_SERVICES}; do
+    ready="$(kubectl -n wallet get deployment "${s}" -o jsonpath='{.status.readyReplicas}')" || return 1
     kubectl get --raw "/api/v1/namespaces/wallet/services/${s}:http/proxy/metrics/" > "${WORK}/metrics.txt" || return 1
-    awk -v s="${s}" '
+    awk -v s="${s}" -v ready="${ready:-0}" '
       /^wallet_requests_total[{ ]/ && $0 !~ /route="unmatched"/ && $0 !~ /route="\/healthz"/ { n += $NF }
-      END { printf "%s %d\n", s, n }' "${WORK}/metrics.txt" >> "$1"
+      END { printf "%s %d %d\n", s, n, ready }' "${WORK}/metrics.txt" >> "$1"
   done
 }
 
@@ -386,12 +391,12 @@ def kv(path):
             out[k] = v
     return out
 
-def counts(path):
+def counts(path):  # "service count ready" -> {service: (count, ready)}
     out = {}
     for line in open(path, encoding="utf-8"):
         parts = line.split()
-        if len(parts) == 2:
-            out[parts[0]] = int(parts[1])
+        if len(parts) == 3:
+            out[parts[0]] = (int(parts[1]), int(parts[2]))
     return out
 
 def emit(name, ok, detail):
@@ -408,11 +413,15 @@ transfers = [r for r in rows if r["op"] == "transfer"]
 rejected = [r for r in rows if r["outcome"] == "rejected"]
 rej_txt = ", ".join(f"seq {r['seq']} {r['op']} http {r['http_status']} {r['error_code']}" for r in rejected[:10])
 
-# Every service served requests.
+# Every service served requests. The counts come through the Service, so they
+# cover a service only while it has exactly one ready replica.
 b, a = counts(svb), counts(sva)
-per = [f"{s} {b.get(s, '?')}->{a.get(s, '?')}" for s in services.split()]
-ok = bool(a) and all(s in b and s in a and a[s] > b[s] for s in services.split())
-emit("services served requests", ok, "; ".join(per) + ("" if a else " (after: not read)"))
+names = services.split()
+per = [f"{s} {b[s][0] if s in b else '?'}->{a[s][0] if s in a else '?'}" for s in names]
+multi = sorted({s for d in (b, a) for s in names if s in d and d[s][1] > 1})
+ok = bool(a) and not multi and all(s in b and s in a and a[s][0] > b[s][0] for s in names)
+emit("services served requests", ok, "; ".join(per) + ("" if a else " (after: not read)")
+     + (f"; more than one ready replica: {', '.join(f'{s} (before {b[s][1] if s in b else chr(63)}, after {a[s][1] if s in a else chr(63)})' for s in multi)}, counts cover one pod only" if multi else "; one ready replica each"))
 
 # Money is conserved.
 db0, db1 = kv(dbb), kv(dba)
