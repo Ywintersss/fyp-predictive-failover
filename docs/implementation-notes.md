@@ -471,3 +471,22 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - 8: Phase A's manual switchover is not timed. Exit check 6 adds a second manual switchover, timed by the real `pre-run-gate.sh`; that is item 67's answer.
 
 **Open for Phase B:** a `timeout` with no `sent_mono_ns` (a request never sent, for example a `PoolTimeout`) cannot be placed in the window by `sent_mono_ns`. Proposed: place it by `scheduled_mono_ns`, as the report's `transitions()` does. Awaiting the user's answer.
+
+**Cluster rebuilt before exit check 1 (deviation):** namespace `monitoring` was missing. The `fyp` cluster then running was the 5 Nov one (no releases), and the 14 Nov cluster was gone. The user had deleted it, then deleted the 5 Nov one too, and chose to bootstrap at `c62e3b1` so the grey dashboard came back for exit check 1. `bootstrap-local.sh` ran from a detached worktree at `c62e3b1` and exited 0 in 228 s, every release at revision 1. The worktree was removed afterwards. Exit check 2 therefore upgrades to revision 2, not 4.
+
+**Commits:** `c62e3b1` (A.1), `158b61d` (4.1, D206).
+
+**Deliberate cluster commands:**
+- `bootstrap-local.sh` from no cluster, at `c62e3b1`.
+- `helm upgrade observability`, user-approved ("upgrade it"), to revision 2, after `helm get values` matched `values-local.yaml`. Only Grafana was replaced.
+- `switchover.sh` once (`patroni-0` -> `patroni-1`), with the Load Generator idle and no `db-reset` Job.
+
+**Results (kind timings, not measurements):**
+- Exit check 1: panel 4 all grey, legend `-(infinity)+`.
+- Exit check 2: 12.1 s from the upgrade command to the end of the rollout; the dashboard in the new pod matches HEAD.
+- Exit check 3: panels 3, 4 and 6 draw their mapping colours and legends. Panel 12's bars draw `Down` and `Up`; its legend was not in a screenshot.
+- Exit check 4: switchover complete in 4.536 s, with the old leader at lag 1784. Untimed, it was at lag 0 by 07:13:05Z with no writes. Panel 4's green bar moves to `patroni-1`.
+
+**Finding:** `switchover.sh` declares completion while the old leader still has non-zero lag (1784 here), as in the step 5 C3 switchover. That is item 67's case, which the Phase B gate covers.
+
+**Tag:** `p4-s7-a-colours`, once the user has decided on panel 12's legend.
