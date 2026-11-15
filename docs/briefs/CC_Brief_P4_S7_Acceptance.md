@@ -236,3 +236,8 @@ Tag `p4-s7-b-scripts`. The user then pushes, backs up `docs/evidence/` to Window
 7. 4.4 item 5 and exit check 11, recovered: a committed verdict in `loadgen-run.sh` for switchover runs, computed on the host from the copied `acks.jsonl` and `manifest.json`. A row is in the last 60 s when `scheduled_mono_ns - schedule_start_mono_ns >= (seconds - 60) * 1e9`, with `seconds` from the manifest's workload. It passes when every such row, of both ops, is `ack`.
 8. Exit check 6 also compares the host's and `loadgen-0`'s monotonic clocks, and exit check 12 uses the answer to put the switchover's issue time on the report's `t_s` scale.
 9. Confirmed by your check, no change: all four panels have `mergeValues: true` and one value mapping (panel 6 maps 1 to `etcd leader` purple, 0 to `Follower` blue); `meta.json` takes the reset, gate and snapshot results; the money check uses `sum(balance)` from `accounts`, to be confirmed from the image in Phase B.
+
+### 15 Nov 2026, after Stop 1
+
+10. 4.4 item 5, requests never sent (outcome `timeout` with `sent_mono_ns` null, for example a pool timeout): place them in the outage window by `scheduled_mono_ns`, as `report.py`'s `transitions()` orders them. Leave them out of the rows upper bound, because a request that never left the Load Generator cannot have committed. Report their count separately in the verdict output; any at all is worth a line in the stop report (item 65).
+11. Exit check 3 needs panel 12's legend as well as its bars. Phase A was run on a cluster rebuilt at `c62e3b1` because the 14 Nov cluster was gone; Phase B runs on that cluster at `observability` revision 2, and Phase C's rebuild is unchanged.
