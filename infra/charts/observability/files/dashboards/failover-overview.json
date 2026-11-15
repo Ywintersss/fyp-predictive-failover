@@ -177,16 +177,8 @@
             }
           ],
           "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#808080",
-                "value": null
-              }
-            ]
+            "mode": "fixed",
+            "fixedColor": "#808080"
           }
         },
         "overrides": []
@@ -252,16 +244,8 @@
             }
           ],
           "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#808080",
-                "value": null
-              }
-            ]
+            "mode": "fixed",
+            "fixedColor": "#808080"
           }
         },
         "overrides": []
@@ -375,16 +359,8 @@
             }
           ],
           "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#808080",
-                "value": null
-              }
-            ]
+            "mode": "fixed",
+            "fixedColor": "#808080"
           }
         },
         "overrides": []
@@ -657,16 +633,8 @@
             }
           ],
           "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#808080",
-                "value": null
-              }
-            ]
+            "mode": "fixed",
+            "fixedColor": "#808080"
           }
         },
         "overrides": []
