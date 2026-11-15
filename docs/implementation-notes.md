@@ -557,3 +557,30 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - **Decision:** Phase C goes ahead on this clock. Every monotonic duration in Phase C (switchover and gate times, the run's schedule, lag, the 120 s switchover delay, the 10 s window margins, the last-60-s window) reads about 8% short of wall time. That assumes the Windows clock that TimeSync follows is right, which was not checked against an outside reference.
 - The verdicts' pass/fail rules do not depend on absolute time, except the window margins and the last-60-s window, which are about 8% shorter in real time.
 - Earlier runs (5 to 14 Nov) drifted 0.1 to 0.9 s per run.
+
+**Commits:** `b701d01` (notes start, clock recorded) and the Phase C report commit. Details are in `docs/checkpoints/p4-s7-c.md`.
+
+**Deliberate cluster commands:**
+- `bootstrap-local.sh` from no cluster at `b701d01` (exit check 8), and again for exit check 16.
+- `loadgen-run.sh steady 600` and `loadgen-run.sh switchover 300`, each running `db-reset.sh` first and the second running `switchover.sh` (`patroni-0` -> `patroni-1`).
+- `pre-run-gate.sh` after the switchover run.
+- Port-forwards to Grafana and Prometheus.
+- Everything else was read-only.
+
+**Results (kind timings, not measurements). Exit checks 8 to 16 pass:**
+- **8, rebuild:** exit 0 in 212 s, every release at revision 1, 13/13 targets up, 0 restarts.
+- **9, colours:** panels 3, 4, 6 and 12 draw their mappings on a fresh install (user's screenshot).
+- **10, steady run `r-20261115T115001Z-4e53`:** 30000 rows at 50.0/s, share 0.7034, lag p50/p99/max 1.051/2.379/7.592 ms, every request acked. `routing-check.sh steady 600` PASS. 21101 transactions = 21101 acked transfers. Money conserved, pods unchanged.
+- **11, switchover run `r-20261115T122000Z-6eb1`:** 114 transfer 503s from 121.401 to 124.441 s, 0 read failures, every verdict PASS. 10417 transactions = acked transfers, 10416 notifications.
+- **12:** issued at t_s 120.237 s; reads 0 non-acks against transfers 114.
+- **13:** gate PASS in 1.0 s after the run; about 306.9 s since `switchover.sh` returned, an upper bound only.
+- **14:** Grafana shows the leader change and the dip and recovery.
+- **15:** wallet UI freeze and banner, as stated by the user, with after-run screenshots.
+- **16:** a second bootstrap changed nothing (34 pods, 6 releases identical).
+
+**Findings:**
+- No clock steps in either acceptance run (offset change 0.37 s and 0.27 s), after 7.96% drift at 09:00Z.
+- Panel 5 shows negative replay lag inside the switchover run window (flagged, as the user asked).
+- N1 dropped one notification (D187).
+
+**Tag:** `p4-s7-acceptance`, once the user confirms.
