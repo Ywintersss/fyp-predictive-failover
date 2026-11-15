@@ -490,3 +490,27 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 **Finding:** `switchover.sh` declares completion while the old leader still has non-zero lag (1784 here), as in the step 5 C3 switchover. That is item 67's case, which the Phase B gate covers.
 
 **Tag:** `p4-s7-a-colours`, once the user has decided on panel 12's legend.
+
+## 2026-11-15 · P4-S7 · Phase B
+
+**Before Phase B:** the user sent panel 12's legend (`Down`, `Up`), and `p4-s7-a-colours` was tagged on `186b0cd`. Brief corrections 10 (never-sent requests: placed by `scheduled_mono_ns`, out of the rows bound, counted separately) and 11 (panel 12's legend; Phase B on the Phase A cluster) were appended to the brief (`5418d41`).
+
+**Commits:** `8c49eb3` (4.2 gate-snapshot.sh), `66fe1fa` (4.3 pre-run-gate.sh), `8409cd2` (4.4 loadgen-run.sh). Details in `docs/checkpoints/p4-s7-b.md`.
+
+**Deliberate cluster commands:**
+- `switchover.sh` once (`patroni-1` -> `patroni-0`, timeline 3) for exit check 6, with the Load Generator idle and no db-reset Job.
+- `loadgen-run.sh steady 60` (smoke run), which ran `db-reset.sh` once.
+- Everything else was read-only: the gate, snapshots, psql SELECTs on the primary, `/metrics/` reads.
+
+**Results (kind timings, not measurements):**
+- 4.3 tests: 10 of 10 against a fake `kubectl`, after one test-data fix (test 3 also had `lag` 1992).
+- Item 67: 10.0 s from `switchover.sh` returning to `GATE: PASS`, no load. The old leader had `replay_lag` 2048 for about 9 s while `lag` was already 0.
+- The host's and `loadgen-0`'s monotonic clocks are the same clock.
+- Smoke run `r-20261115T074340Z-4d95`: exit 0, every verdict PASS, 2131 transfers = 2131 transactions, sum unchanged.
+
+**Findings:**
+- On this WSL instance today, the kernel clock (`tsc`) runs about 7% slow against the wall clock. Hyper-V TimeSync steps the wall clock forward every 30 s (+0.3 s then +2.0 s). Monotonic durations read about 7% short. The user decides before Phase C.
+- `switchover.sh` prints only `lag`; the old leader's `replay_lag` is invisible there.
+- The user stopped one test command as unsafe (it deleted scenario files with a glob). The rerun used fresh directories and no deletions.
+
+**Tag:** `p4-s7-b-scripts`.
