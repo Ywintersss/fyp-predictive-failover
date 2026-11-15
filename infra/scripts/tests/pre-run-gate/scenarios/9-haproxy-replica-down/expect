@@ -1,0 +1,3 @@
+exit=1
+args=--timeout 3
+text=failing condition: HAProxy patroni_replicas UP is ['patroni-0'], expected ['patroni-0', 'patroni-2']

@@ -1,0 +1,1 @@
+{"members": [{"name": "patroni-0", "role": "replica", "state": "streaming", "timeline": 2, "lag": 0, "receive_lag": 0, "replay_lag": 1992}, {"name": "patroni-1", "role": "leader", "state": "running", "timeline": 2}, {"name": "patroni-2", "role": "replica", "state": "streaming", "timeline": 2, "lag": 0, "receive_lag": 0, "replay_lag": 0}], "scope": "fyp-pg"}

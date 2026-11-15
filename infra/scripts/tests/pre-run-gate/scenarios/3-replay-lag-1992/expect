@@ -1,0 +1,3 @@
+exit=1
+args=--timeout 4
+text=failing condition: patroni-0 replay_lag is 1992, not 0

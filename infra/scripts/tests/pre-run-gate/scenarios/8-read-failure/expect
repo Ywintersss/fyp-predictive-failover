@@ -1,0 +1,3 @@
+exit=1
+args=--timeout 3
+text=failing condition: read failure: no Patroni member answered /cluster

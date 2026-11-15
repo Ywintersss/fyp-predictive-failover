@@ -1,0 +1,3 @@
+exit=1
+args=--timeout 3
+text=failing condition: patroni-0 state is 'stopped', not 'streaming'

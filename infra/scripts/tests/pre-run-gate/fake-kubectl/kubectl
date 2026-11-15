@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Fake kubectl for the pre-run-gate.sh tests. Reads the scenario in $FAKE_DIR:
+#   cluster.N.json, stats.N.csv  data for poll N onwards (the highest N at or
+#                                below the current poll is used)
+#   cluster.fail, stats.fail     make that read fail
+#   count                        the poll counter, written here
+# The gate reads /cluster, then looks up the HAProxy pod (which advances the
+# counter), then reads the stats CSV.
+set -u
+cnt_file="${FAKE_DIR:?FAKE_DIR not set}/count"
+[[ -f "${cnt_file}" ]] || echo 0 > "${cnt_file}"
+pick() { # prefix ext poll
+  local i=$3
+  while (( i > 0 )); do
+    if [[ -f "${FAKE_DIR}/$1.${i}.$2" ]]; then cat "${FAKE_DIR}/$1.${i}.$2"; return 0; fi
+    i=$(( i - 1 ))
+  done
+  return 1
+}
+args="$*"
+case "${args}" in
+  "config current-context")
+    echo kind-fake ;;
+  *"get --raw /api/v1/namespaces/data/pods/patroni-"*":8008/proxy/cluster")
+    [[ -f "${FAKE_DIR}/cluster.fail" ]] && { echo "fake: cluster refused" >&2; exit 1; }
+    pick cluster json $(( $(cat "${cnt_file}") + 1 )) ;;
+  *"get pods -l app.kubernetes.io/name=haproxy"*)
+    echo $(( $(cat "${cnt_file}") + 1 )) > "${cnt_file}"
+    echo haproxy-fake ;;
+  *"get --raw /api/v1/namespaces/data/pods/haproxy-fake:8404/proxy/stats;csv;norefresh")
+    [[ -f "${FAKE_DIR}/stats.fail" ]] && { echo "fake: stats refused" >&2; exit 1; }
+    pick stats csv "$(cat "${cnt_file}")" ;;
+  *)
+    echo "fake kubectl: unexpected: ${args}" >&2; exit 99 ;;
+esac

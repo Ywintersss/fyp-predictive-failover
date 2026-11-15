@@ -1,0 +1,3 @@
+exit=1
+args=--timeout 4
+text=failing condition: patroni-2 has no lag field (never read as 0)
