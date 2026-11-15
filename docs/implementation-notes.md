@@ -457,3 +457,17 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - **Check 8 closed with a known defect (user's decision, fix deferred).** After `4ea261f` the state timelines draw bars, but every bar is the base colour `#808080`, and their legends show `-(infinity)+`. The value mappings are stored intact in Grafana (API check) but not applied by the browser, so panel 4 cannot show a leader change. The cause is open. The fix needs a dashboard change and a user-approved upgrade before meeting 2 (D198). Evidence: `09-check8-dashboard-row-fixed.png`, `-fixed-2.png`.
 
 **Tag:** `p4-s6-plumbing` (local), on the review-amendments commit.
+
+## 2026-11-15 · P4-S7 · Phase A
+
+**Context pass:** `docs/checkpoints/p4-s7-context.md` (15 Nov 2026), read-only. Raw outputs in `docs/evidence/p4-s7/context/`.
+
+**Pushes, not shown in `p4-s6-c.md` Section 6:** `git ls-remote --heads --tags origin` on 15 Nov shows `main` at `58e0e68`, and `p4-s6-a-loadgen`, `p4-s6-b-charts` and `p4-s6-plumbing` on origin with the same tag objects as local. `p4-s6-c.md` Section 6 still says the user pushes `main` and the tag. That report is left as it is.
+
+**Brief:** `docs/briefs/CC_Brief_P4_S7_Acceptance.md`, the corrected version with Section 8 (corrections 1 to 8, 15 Nov 2026, after my conflict list). The user's rulings on that list:
+- 1 to 5: accepted as proposed. The upgrade is timed from the command to the end of the rollout; HAProxy `svname` is matched to the `/cluster` member name; the upgrade command is given in full, after a `helm get values` check; snapshot labels carry no stamp; exit check 13's time is an upper bound.
+- 6: the rows upper bound is acked transfers plus `http_status` 500, `timeout` and `conn_error`. Every `timeout` and `conn_error` must fall inside one outage window for both ops, from 10 s before the first transfer 503 to 10 s after the last, by `sent_mono_ns`. A switchover run with no transfer 503 fails. Any `rejected` outcome fails in both modes.
+- 7: "every request scheduled in the last 60 s is ack" is a committed verdict in `loadgen-run.sh` for switchover runs.
+- 8: Phase A's manual switchover is not timed. Exit check 6 adds a second manual switchover, timed by the real `pre-run-gate.sh`; that is item 67's answer.
+
+**Open for Phase B:** a `timeout` with no `sent_mono_ns` (a request never sent, for example a `PoolTimeout`) cannot be placed in the window by `sent_mono_ns`. Proposed: place it by `scheduled_mono_ns`, as the report's `transitions()` does. Awaiting the user's answer.
