@@ -6,7 +6,7 @@ Written 2026-11-15. Branch `main`. Nothing pushed. The cluster is the one rebuil
 
 - D206 is in `158b61d`. The four state timelines (panels 3, 4, 6, 12) now use colour mode `fixed` with `#808080`, and the `thresholds` block is gone. Their mappings and `mergeValues: true` are unchanged.
 - **Before** (exit check 1): every bar on panel 4 is grey, and the legend's one item is `-(infinity)+` (Grafana draws the infinity sign), the threshold step. Panel 3 shows the same.
-- **After** the upgrade (exit checks 2 and 3): panels 3, 4 and 6 draw their mapping colours and legends. Panel 12's bars draw `Down` red and `Up` green, but its legend was not in any screenshot. That is the one open item (Section 6).
+- **After** the upgrade (exit checks 2 and 3): panels 3, 4, 6 and 12 draw their mapping colours and legends. Panel 12's legend came in a later screenshot (Section 6).
 - **Switchover** (exit check 4): panel 4's green bar moves from `patroni-0` to `patroni-1`. Step 7's entry gate (C23-2) is met.
 - `observability` went to revision 2 (not 4) because the cluster was rebuilt. Only the Grafana pod was replaced. The time from the upgrade command to the end of the rollout was 12.1 s (monotonic; a kind timing, not a measurement, D59).
 
@@ -73,7 +73,7 @@ Static checks (`a2-dashboard-static.txt`, full diff in `a2-dashboard.diff`):
 |---|---|---|---|
 | 1 | Before: panel 4 all grey, legend a threshold step | **PASS.** All three members grey `#808080`; legend `-(infinity)+` (Grafana draws the infinity sign). Panel 3 the same | `a1-before-panel4.png` |
 | 2 | Upgrade to the fix | **PASS** (to revision 2, see Section 2) | `a2-values-check.txt`, `a2-upgrade.txt` |
-| 3 | Colours | **PASS for panels 3, 4, 6; panel 12 legend not seen** | `a3-colours-top.png`, `a3-colours-row.png` |
+| 3 | Colours | **PASS** (panel 12's legend from a later screenshot) | `a3-colours-top.png`, `a3-colours-row.png`, `a3-colours-panel12-legend.png` |
 | 4 | Manual switchover, the green bar moves | **PASS** | `a4-preconditions.txt`, `a4-switchover.txt`, `a4-switchover-panel4.png` |
 
 ### Exit check 2 in detail
@@ -91,7 +91,7 @@ Static checks (`a2-dashboard-static.txt`, full diff in `a2-dashboard.diff`):
 - **Panel 3:** every bar green; legend `Up`.
 - **Panel 4:** `patroni-0` green, `patroni-1` and `patroni-2` blue; legend `Leader`, `Replica`.
 - **Panel 6:** `etcd-1` purple, `etcd-0` and `etcd-2` blue; legend `Follower`, `etcd leader`. This matches the bootstrap snapshot, where `etcd-1` is the etcd leader.
-- **Panel 12:** red (`Down`) during the bootstrap, about 15:06 to 15:08 +08, while the services and the Load Generator were starting, then green (`Up`). Its legend is below the bottom edge of `a3-colours-row.png` and is not in `a4-switchover-panel4.png`, so I have not seen `Up` listed.
+- **Panel 12:** red (`Down`) during the bootstrap, about 15:06 to 15:08 +08, while the services and the Load Generator were starting, then green (`Up`). Its legend was below the bottom edge of `a3-colours-row.png`. The user's later screenshot `a3-colours-panel12-legend.png` (to about 15:19 +08) shows the legend `Down` (red) and `Up` (green), and every service bar green from about 15:07:30 +08.
 - The bars from before the upgrade are drawn in the new colours too. Grafana colours when it draws; the stored samples are only numbers.
 
 ### Exit check 4 in detail
@@ -123,8 +123,10 @@ Static checks (`a2-dashboard-static.txt`, full diff in `a2-dashboard.diff`):
 3. **Still open from the conflict list:** a `timeout` with `sent_mono_ns` null (never sent, for example a `PoolTimeout`) cannot be placed in the outage window by `sent_mono_ns`. My proposal is to place it by `scheduled_mono_ns`, as `report.py`'s `transitions()` does. I need the user's answer before 4.4.
 4. **Not in scope, recorded only:** panel 5 (Replica replay lag) shows a single negative dip to about -256 KiB on one replica at about 15:06:30 +08, during the bootstrap. I have not looked into it.
 
-## 6. Open item and next
+## 6. Closed item, brief corrections and next
 
-- **Open:** panel 12's legend. Exit check 3 asks for `Up` in panels 3's and 12's legends. Panel 12's bars show both mappings (`Down` red, `Up` green), but its legend has not appeared in a screenshot. Either the user sends one (the port-forward on `localhost:3000` is still running), or the user accepts check 3 on the bars.
-- **Tag:** `p4-s7-a-colours` waits for that answer. It will be an annotated, local tag, on the commit that holds this report.
-- **Next:** Phase B (4.2, 4.3, 4.4, then exit checks 5 to 7), once the user replies.
+- **Panel 12's legend (closed):** the user sent `a3-colours-panel12-legend.png`. The legend lists `Down` and `Up`, so exit check 3 passes in full (brief correction 11).
+- **Never-sent requests (brief correction 10):** a `timeout` with `sent_mono_ns` null is placed in the outage window by `scheduled_mono_ns`. It is left out of the rows upper bound, and counted separately in the verdict output. Any at all gets a line in the stop report (item 65).
+- **Panel 5's dip:** recorded only. If it shows inside a run window in the Phase C screenshots, I flag it.
+- **Tag:** `p4-s7-a-colours`, annotated and local, on the commit that closes this item.
+- **Next:** Phase B (4.2, 4.3, 4.4, then exit checks 5 to 7), on this cluster at `observability` revision 2.
