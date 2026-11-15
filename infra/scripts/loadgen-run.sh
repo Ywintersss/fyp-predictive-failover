@@ -6,19 +6,32 @@
 #   switchover [SECONDS]   default 300 s; switchover.sh starts 120 s after the start
 #                          command returns (exit checks 2, 3, 5)
 #
-#   1. loadgen-0 must be Ready and idle.
+#   1. loadgen-0 must be Ready and idle. Then, before every run (D208, D205):
+#      a. db-reset.sh: the database back to its fresh seed;
+#      b. pre-run-gate.sh: Patroni and HAProxy settled (item 67);
+#      c. gate-snapshot.sh p4s7-loadgen-<mode>-pre;
+#      d. the database baseline on the primary (accounts, balance sum,
+#         transactions, notifications);
+#      e. each wallet service's request count from its /metrics/.
+#      Any failure here is a die, and no run starts.
 #   2. Collects the run's meta (infrastructure commit and dirty flag, the image of
-#      every pod in data, wallet and experiment, Helm app versions) and the
-#      services' pod names, UIDs and restart counts.
+#      every pod in data, wallet and experiment, Helm app versions, and the reset
+#      Job, gate pass time and snapshot path from step 1) and the services' pod
+#      names, UIDs and restart counts.
 #   3. Starts clockwatch.py on the host, beside this run's evidence.
 #   4. Starts the run with `kubectl exec -i loadgen-0 -- loadgen start ... --meta-stdin`.
 #      The run belongs to the server in loadgen-0: Ctrl-C here stops only this
 #      script, never the run.
 #   5. steady: routing-check.sh steady alongside. switchover: sleep 120 s, then switchover.sh.
 #   6. Polls `loadgen status` until the run has ended, then copies runs/<run_id>
-#      with kubectl cp to docs/evidence/runs/<run_id>/.
+#      with kubectl cp to docs/evidence/runs/<run_id>/. A die before this point
+#      skips the copy-out (unchanged in step 7). After the copy (no reset): the
+#      database counts, the request counts and gate-snapshot.sh ...-post again.
 #   7. Compares the services' pods with step 2, runs `loadgen report` on the copy,
-#      and prints one verdict line per exit check.
+#      and prints one verdict line per exit check, then the step 7 verdicts:
+#      every service served requests; money is conserved; rows match
+#      acknowledgements; and, for a switchover run, failures are explained and
+#      the run recovered (last 60 s all ack).
 #
 # Rate 50/s (D109). Seed 20261105 unless LOADGEN_SEED is set. Intervals use
 # `sleep` and the monotonic clock (D178); the wall clock only labels evidence.
@@ -40,6 +53,8 @@ RATE=50
 SEED="${LOADGEN_SEED:-20261105}"
 SWITCHOVER_AFTER_S=120
 POLL_S=2
+readonly EV_TAG="p4s7"   # evidence prefix of this step's runs
+WALLET_SERVICES="account transaction query notification"
 # Past the run's end: request drain (bounded at 45 s by the program) plus margin.
 END_MARGIN_S=120
 
@@ -66,7 +81,7 @@ done
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
 EVIDENCE="${REPO_ROOT}/docs/evidence"
-EV="${EVIDENCE}/$(date -u +%Y%m%d-%H%M%S)-p4s5-loadgen-${MODE}"
+EV="${EVIDENCE}/$(date -u +%Y%m%d-%H%M%S)-${EV_TAG}-loadgen-${MODE}"
 mkdir -p "${EVIDENCE}/runs"
 
 WORK="$(umask 077 && mktemp -d)"
@@ -98,6 +113,58 @@ mono_ns() { python3 -I -c 'import time; print(time.monotonic_ns())'; }
 wall()    { date -u +%FT%T.%3NZ; }   # labels only
 lg()      { kubectl -n "${NS}" exec "$@"; }
 
+# The database counts, read on the primary: psql in a Running Patroni pod
+# (container patroni) through HAProxy :5000 as the superuser, database wallet,
+# as in step 6 exit check 6. Tables and columns from the image's migrations:
+# accounts.balance (001_core.sql), transactions (001), notifications (002).
+# The password reaches the pod on stdin only (routing-check.sh's method).
+# Writes key=value lines to $1; returns non-zero if the read fails or the
+# answer did not come from a primary.
+db_counts() { # outfile
+  local pod
+  pod="$(kubectl -n data get pods -l app.kubernetes.io/name=patroni --field-selector=status.phase=Running \
+    -o go-template='{{range .items}}{{.metadata.name}}{{"\n"}}{{end}}' | awk 'NR == 1')"
+  [[ -n "${pod}" ]] || { echo "no Running Patroni pod" >&2; return 1; }
+  # shellcheck disable=SC2016  # expanded inside the pod
+  kubectl -n data get secret patroni-credentials -o go-template='{{index .data "superuser-password"}}' | base64 -d \
+    | awk '{print "*:*:*:postgres:" $0}' \
+    | kubectl -n data exec -i "${pod}" -c patroni -- sh -c 'umask 077
+PGPASSFILE="$(mktemp)"; export PGPASSFILE
+trap '\''rm -f "$PGPASSFILE"'\'' EXIT
+cat > "$PGPASSFILE"
+PGCONNECT_TIMEOUT=2 psql -X -A -t -q -F " " -v ON_ERROR_STOP=1 -U postgres -d wallet -h haproxy.data.svc.cluster.local -p 5000 -c "
+SELECT inet_server_addr(), pg_is_in_recovery(),
+  (SELECT count(*) FROM accounts), (SELECT sum(balance) FROM accounts),
+  (SELECT count(*) FROM transactions), (SELECT count(*) FROM transactions WHERE kind = '\''transfer'\''),
+  (SELECT count(*) FROM notifications)"' > "${WORK}/db.raw" || return 1
+  read -r server recovery accounts balance_sum transactions transfers notifications < "${WORK}/db.raw"
+  printf 'via_pod=%s\nserver=%s\nin_recovery=%s\naccounts=%s\nbalance_sum=%s\ntransactions=%s\ntransfer_rows=%s\nnotifications=%s\n' \
+    "${pod}" "${server}" "${recovery}" "${accounts}" "${balance_sum}" "${transactions}" "${transfers}" "${notifications}" > "$1"
+  [[ "${recovery}" == "f" ]] || { echo "the answer came from a server in recovery (${server})" >&2; return 1; }
+}
+
+# Each wallet service's request count: sum(wallet_requests_total) from its
+# /metrics/ through the API server's service proxy, excluding route
+# "unmatched" (scrapes) and "/healthz" (probes). Writes "service count" lines.
+service_counts() { # outfile
+  local s
+  : > "$1"
+  for s in ${WALLET_SERVICES}; do
+    kubectl get --raw "/api/v1/namespaces/wallet/services/${s}:http/proxy/metrics/" > "${WORK}/metrics.txt" || return 1
+    awk -v s="${s}" '
+      /^wallet_requests_total[{ ]/ && $0 !~ /route="unmatched"/ && $0 !~ /route="\/healthz"/ { n += $NF }
+      END { printf "%s %d\n", s, n }' "${WORK}/metrics.txt" >> "$1"
+  done
+}
+
+# gate-snapshot.sh from the repo root (it writes docs/evidence/ relative to the
+# working directory); prints only the path it saved to.
+snapshot() { # label
+  local out
+  out="$(cd "${REPO_ROOT}" && "${SCRIPTS}/gate-snapshot.sh" "$1" 2>&1)" || return 1
+  sed -n 's/^Saved to //p' <<< "${out}" | tail -n 1
+}
+
 echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, $(wall) (kind timings, not measurements)"
 echo "Kubernetes context: $(kubectl config current-context)"
 echo "evidence: ${EV#"${REPO_ROOT}"/}.*"
@@ -108,6 +175,20 @@ ready="$(kubectl -n "${NS}" get pod "${POD}" -o jsonpath='{.status.conditions[?(
 status0="$(lg "${POD}" -- loadgen status)" || die "loadgen status failed"
 [[ "$(jq -r .state <<< "${status0}")" == "idle" ]] || die "a run is active in ${POD}: ${status0}"
 echo "1. ${POD} Ready and idle (last run $(jq -r '.last_run_id // "none"' <<< "${status0}"))"
+
+# ---------------------------------------------------------------- 1a-e. before every run (D208)
+"${SCRIPTS}/db-reset.sh" > "${EV}.reset.txt" 2>&1 || die "db-reset.sh failed (exit $?); no run started. See ${EV#"${REPO_ROOT}"/}.reset.txt"
+RESET_JOB="$(grep -oE 'db-reset-[0-9]{8}t[0-9]{6}z' "${EV}.reset.txt" | head -n 1 || true)"
+echo "1a. db-reset.sh: $(grep -E '^db-reset: ' "${EV}.reset.txt" || echo 'no verdict line'), Job ${RESET_JOB:-unknown}"
+"${SCRIPTS}/pre-run-gate.sh" > "${EV}.gate.txt" 2>&1 || die "pre-run-gate.sh failed (exit $?); no run started. See ${EV#"${REPO_ROOT}"/}.gate.txt"
+GATE_PASS_S="$(sed -n 's/^GATE: PASS after \([0-9.]*\) s.*/\1/p' "${EV}.gate.txt")"
+echo "1b. pre-run-gate.sh: PASS after ${GATE_PASS_S} s"
+SNAP_PRE="$(snapshot "${EV_TAG}-loadgen-${MODE}-pre")" || die "gate-snapshot.sh (pre) failed; no run started"
+echo "1c. snapshot (pre): ${SNAP_PRE}"
+db_counts "${EV}.db-before.txt" || die "database baseline failed; no run started"
+echo "1d. database before: $(tr '\n' ' ' < "${EV}.db-before.txt")"
+service_counts "${EV}.services-before.txt" || die "service request counts failed; no run started"
+echo "1e. requests before: $(tr '\n' ' ' < "${EV}.services-before.txt")"
 
 # ---------------------------------------------------------------- 2. meta and pods
 service_pods() {
@@ -128,9 +209,11 @@ jq -n \
   --arg context "$(kubectl config current-context)" --arg mode "${MODE}" \
   --slurpfile images "${WORK}/images.json" --slurpfile helm "${WORK}/helm.json" \
   --rawfile pods "${EV}.pods-before.txt" \
+  --arg reset_job "${RESET_JOB}" --arg gate_pass_s "${GATE_PASS_S}" --arg snap_pre "${SNAP_PRE}" \
   '{driver: "infra/scripts/loadgen-run.sh", mode: $mode, infra_commit: $commit, infra_dirty: $dirty,
     kube_context: $context, images: $images[0], helm_releases: $helm[0],
-    services_pods_before: ($pods | split("\n") | map(select(length > 0)))}' > "${EV}.meta.json"
+    services_pods_before: ($pods | split("\n") | map(select(length > 0))),
+    reset_job: $reset_job, gate_pass_s: ($gate_pass_s | tonumber? // null), snapshot_pre: $snap_pre}' > "${EV}.meta.json"
 echo "2. meta: commit $(jq -r .infra_commit "${EV}.meta.json" | cut -c1-12), dirty ${dirty}, $(jq '.images | length' "${EV}.meta.json") containers, $(jq '.helm_releases | length' "${EV}.meta.json") releases"
 echo "-- services' pods before (name uid restarts)"; cat "${EV}.pods-before.txt"
 
@@ -193,6 +276,24 @@ fi
 wait "${CLOCK_PID}" 2>/dev/null || true
 cp "${EV}.clock.txt" "${DEST}/clockwatch.txt" 2>/dev/null || true
 
+# ---------------------------------------------------------------- 6a. after the run (no reset)
+# A failure here is recorded and fails the verdicts that need it; the run's
+# evidence is already copied.
+DB_AFTER_OK=true
+if db_counts "${EV}.db-after.txt"; then
+  echo "6a. database after: $(tr '\n' ' ' < "${EV}.db-after.txt")"
+else
+  DB_AFTER_OK=false; echo "6a. database after: FAILED to read"
+fi
+SVC_AFTER_OK=true
+if service_counts "${EV}.services-after.txt"; then
+  echo "6b. requests after: $(tr '\n' ' ' < "${EV}.services-after.txt")"
+else
+  SVC_AFTER_OK=false; echo "6b. requests after: FAILED to read"
+fi
+SNAP_POST="$(snapshot "${EV_TAG}-loadgen-${MODE}-post")" || SNAP_POST="FAILED"
+echo "6c. snapshot (post): ${SNAP_POST}"
+
 # ---------------------------------------------------------------- 7. compare and report
 service_pods > "${EV}.pods-after.txt"
 echo "-- services' pods after (name uid restarts)"; cat "${EV}.pods-after.txt"
@@ -205,6 +306,9 @@ REPORT_RC=$?
 uv run --quiet --frozen --project "${REPO_ROOT}/infra/loadgen" loadgen report --json "${DEST}" > "${EV}.report.json" 2>/dev/null
 set -e
 echo "7. loadgen report exit ${REPORT_RC}"
+if [[ "${MODE}" == switchover ]]; then
+  echo 'note: the report'"'"'s "exit check 1 (rate and lag)" verdict applies to steady runs; ignore it for this run'
+fi
 cat "${EV}.report.txt"
 
 R="${EV}.report.json"
@@ -256,5 +360,129 @@ ok=false; [[ -s "${EV}.clock.txt" ]] && grep -q '^summary:' "${EV}.clock.txt" &&
 verdict 5 "${ok}" "clockwatch steps ${CLOCK_STEPS}; step inside the run: ${STEP_IN_RUN} (largest jump $(jq -r .largest_offset_jump_ms "${R}") ms, offset change $(jq -r .clock_offset_change_ms "${R}") ms)"
 echo "services' pods unchanged: ${PODS_OK}"
 [[ "${PODS_OK}" == true ]] || verdicts=1
+
+# ---------------------------------------------------------------- 7a. step 7 verdicts (D208)
+# Computed on the host from the copied acks.jsonl and manifest.json and the
+# before/after files, so a reader can rerun them. Each line: name, true|false,
+# detail (tab-separated).
+[[ "${DB_AFTER_OK}" == true ]] || : > "${EV}.db-after.txt"
+[[ "${SVC_AFTER_OK}" == true ]] || : > "${EV}.services-after.txt"
+python3 -I - "${MODE}" "${DEST}/acks.jsonl" "${DEST}/manifest.json" \
+  "${EV}.db-before.txt" "${EV}.db-after.txt" "${EV}.services-before.txt" "${EV}.services-after.txt" \
+  "${WALLET_SERVICES}" > "${WORK}/step7.tsv" <<'PY' || die "step 7 verdicts could not be computed"
+import json, sys
+from decimal import Decimal
+
+mode, acks, manifest_path, dbb, dba, svb, sva, services = sys.argv[1:9]
+NS = 1_000_000_000
+WINDOW_MARGIN_NS = 10 * NS          # the client's per-phase timeout (D182)
+LAST_S = 60
+
+def kv(path):
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        if "=" in line:
+            k, v = line.rstrip("\n").split("=", 1)
+            out[k] = v
+    return out
+
+def counts(path):
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        parts = line.split()
+        if len(parts) == 2:
+            out[parts[0]] = int(parts[1])
+    return out
+
+def emit(name, ok, detail):
+    print(f"{name}\t{'true' if ok else 'false'}\t{detail}")
+
+rows = [json.loads(l) for l in open(acks, encoding="utf-8") if l.strip()]
+man = json.load(open(manifest_path, encoding="utf-8"))
+t0 = man["clocks"]["schedule_start_mono_ns"]
+seconds = man["workload"]["seconds"]
+ts = lambda ns: f"{(ns - t0) / NS:.3f}"
+key = lambda r: r["sent_mono_ns"] if r["sent_mono_ns"] is not None else r["scheduled_mono_ns"]
+never_sent = lambda r: r["outcome"] == "timeout" and r["sent_mono_ns"] is None
+transfers = [r for r in rows if r["op"] == "transfer"]
+rejected = [r for r in rows if r["outcome"] == "rejected"]
+rej_txt = ", ".join(f"seq {r['seq']} {r['op']} http {r['http_status']} {r['error_code']}" for r in rejected[:10])
+
+# Every service served requests.
+b, a = counts(svb), counts(sva)
+per = [f"{s} {b.get(s, '?')}->{a.get(s, '?')}" for s in services.split()]
+ok = bool(a) and all(s in b and s in a and a[s] > b[s] for s in services.split())
+emit("services served requests", ok, "; ".join(per) + ("" if a else " (after: not read)"))
+
+# Money is conserved.
+db0, db1 = kv(dbb), kv(dba)
+ok = bool(db1) and db0.get("accounts") == db1.get("accounts") \
+    and Decimal(db0.get("balance_sum", "NaN")) == Decimal(db1.get("balance_sum", "NaN"))
+emit("money conserved", ok, f"accounts {db0.get('accounts')}->{db1.get('accounts', '?')}, "
+     f"balance sum {db0.get('balance_sum')}->{db1.get('balance_sum', '?')}")
+
+# Rows match acknowledgements (D166). Never-sent requests cannot have committed.
+acked = sum(1 for r in transfers if r["outcome"] == "ack")
+maybe = [r for r in transfers if (r["outcome"] == "server_error" and r["http_status"] == 500)
+         or (r["outcome"] == "timeout" and r["sent_mono_ns"] is not None) or r["outcome"] == "conn_error"]
+ns_t = sum(1 for r in transfers if never_sent(r))
+ns_all = sum(1 for r in rows if never_sent(r))
+t_before = int(db0.get("transactions", "-1"))
+t_after = int(db1["transactions"]) if db1 else None
+ok = t_before == 0 and t_after is not None and acked <= t_after <= acked + len(maybe) and not rejected
+emit("rows match acknowledgements", ok,
+     f"transactions before {t_before} (must be 0), after {t_after}; acked transfers {acked}, "
+     f"may have committed {len(maybe)} (500 {sum(1 for r in maybe if r['outcome'] == 'server_error')}, "
+     f"sent timeout {sum(1 for r in maybe if r['outcome'] == 'timeout')}, "
+     f"conn_error {sum(1 for r in maybe if r['outcome'] == 'conn_error')}), bound [{acked}, {acked + len(maybe)}]; "
+     f"never sent: {ns_t} transfers, {ns_all} all ops (outside the bound); "
+     f"rejected {len(rejected)}" + (f" [{rej_txt}]" if rejected else "")
+     + f"; notifications {db0.get('notifications')}->{db1.get('notifications', '?')} (recorded, not judged, D187)")
+
+if mode == "switchover":
+    # Failures are explained.
+    bad = []
+    for r in rows:
+        if r["outcome"] == "ack":
+            continue
+        o, h = r["outcome"], r["http_status"]
+        allowed = o in ("timeout", "conn_error") or (o == "server_error" and (h in (500, 503) if r["op"] == "transfer" else h == 503))
+        if not allowed:
+            bad.append(r)
+    t503 = sorted((r for r in transfers if r["http_status"] == 503), key=lambda r: r["sent_mono_ns"])
+    tc = [r for r in rows if r["outcome"] in ("timeout", "conn_error")]
+    if t503:
+        w0, w1 = t503[0]["sent_mono_ns"] - WINDOW_MARGIN_NS, t503[-1]["sent_mono_ns"] + WINDOW_MARGIN_NS
+        outside = [r for r in tc if not (w0 <= key(r) <= w1)]
+        win = f"window {ts(w0)}..{ts(w1)} s (transfer 503s {len(t503)}, first {ts(t503[0]['sent_mono_ns'])} s, last {ts(t503[-1]['sent_mono_ns'])} s)"
+    else:
+        outside, win = tc, "no transfer 503: the outage was not seen"
+    ok = bool(t503) and not bad and not outside and not rejected
+    codes = {}
+    for r in rows:
+        if r["outcome"] != "ack":
+            k = f"{r['op']} {r['outcome']} {r['http_status']}"
+            codes[k] = codes.get(k, 0) + 1
+    emit("failures explained", ok,
+         f"{win}; non-acks {dict(sorted(codes.items()))}; not an allowed status {len(bad)}"
+         + (" [" + ", ".join(f"seq {r['seq']} {r['op']} {r['outcome']} {r['http_status']}" for r in bad[:10]) + "]" if bad else "")
+         + f"; timeout/conn_error {len(tc)}, outside the window {len(outside)}"
+         + (" [" + ", ".join(f"seq {r['seq']} {r['op']} {r['outcome']} at {ts(key(r))} s" for r in outside[:10]) + "]" if outside else "")
+         + f"; never sent {ns_all} (placed by scheduled_mono_ns); rejected {len(rejected)}")
+
+    # Recovered: every request scheduled in the last 60 s is ack.
+    cut = (seconds - LAST_S) * NS
+    last = [r for r in rows if r["scheduled_mono_ns"] - t0 >= cut]
+    nonack = [r for r in last if r["outcome"] != "ack"]
+    emit("recovered", bool(last) and not nonack,
+         f"rows scheduled at or after {seconds - LAST_S} s of {seconds} s: {len(last)}, non-ack {len(nonack)}"
+         + (" [" + ", ".join(f"seq {r['seq']} {r['op']} {r['outcome']} at {ts(r['scheduled_mono_ns'])} s" for r in nonack[:10]) + "]" if nonack else ""))
+PY
+while IFS=$'\t' read -r name ok detail; do
+  mark=PASS
+  [[ "${ok}" == true ]] || { mark=FAIL; verdicts=1; }
+  printf 'step 7 check, %s: %s  %s\n' "${name}" "${mark}" "${detail}"
+done < "${WORK}/step7.tsv"
+echo "reset Job ${RESET_JOB:-unknown}; gate PASS after ${GATE_PASS_S} s; snapshots ${SNAP_PRE} and ${SNAP_POST}"
 echo "evidence: ${EV#"${REPO_ROOT}"/}.* and ${DEST#"${REPO_ROOT}"/}/"
 exit "${verdicts}"
