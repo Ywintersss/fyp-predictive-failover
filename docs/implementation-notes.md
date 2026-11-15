@@ -541,3 +541,19 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - `switchover.sh` prints the monotonic time of the issue.
 
 **Tag:** waiting for the user. Either a new tag (for example `p4-s7-b-review`) or moving `p4-s7-b-scripts`.
+
+## 2026-11-15 · P4-S7 · Phase C
+
+**Before Phase C:**
+- At the user's request I pushed `main` (`58e0e68..9272f9e`, then `9272f9e..8cb2962`) and the tags `p4-s7-a-colours`, `p4-s7-b-scripts` and `p4-s7-b-review`.
+- The user chose a new tag, `p4-s7-b-review` on `8cb2962`, for the review work. `p4-s7-b-scripts` stays on `9272f9e`. `p4-s7-b.md` Section 8.7 still shows the choice as open.
+- The user backed up `docs/evidence/` to Windows (twice), approved the cluster delete (done after the review items: `kind delete cluster --name fyp`) and restarted WSL.
+
+**Clock after the WSL restart (finding 1 of `p4-s7-b.md`), accepted and recorded (user's decision, 15 Nov 2026):**
+- `kind get clusters`: none. No kind node containers.
+- Clock source `tsc` (`tsc: Detected 3792.808 MHz processor`). Available: `hyperv_clocksource_tsc_page`, `hyperv_clocksource_msr`, `acpi_pm`. Evidence: `c0-clock-after-restart.txt`.
+- 300 s drift check (`c0-drift-300s.txt`): wall minus monotonic grew 23.759 s over 300 s monotonic, a slope of 7.96%. Ten forward steps of 2.2 to 2.6 s, one every 30 s. Between steps the wall clock keeps exact pace with the monotonic clock.
+- The restart did not change it (before: about 7.1 to 7.8%).
+- **Decision:** Phase C goes ahead on this clock. Every monotonic duration in Phase C (switchover and gate times, the run's schedule, lag, the 120 s switchover delay, the 10 s window margins, the last-60-s window) reads about 8% short of wall time. That assumes the Windows clock that TimeSync follows is right, which was not checked against an outside reference.
+- The verdicts' pass/fail rules do not depend on absolute time, except the window margins and the last-60-s window, which are about 8% shorter in real time.
+- Earlier runs (5 to 14 Nov) drifted 0.1 to 0.9 s per run.
