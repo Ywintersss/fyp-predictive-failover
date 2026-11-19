@@ -1,0 +1,25 @@
+# Asks for a tainted node by role, without a toleration: must stay Pending
+# with an untolerated-taint event (check 4).
+# Placeholders: ${NAME}, ${ROLE}, ${IMAGE}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${NAME}
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+    p5-smoke/check: taint
+spec:
+  nodeSelector:
+    fyp.io/role: ${ROLE}
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: sleep
+      image: ${IMAGE}
+      command: ["sleep", "3600"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 32Mi

@@ -1,0 +1,29 @@
+# The same pod with the toleration: must run on the node of that role (check 4).
+# Placeholders: ${NAME}, ${ROLE}, ${IMAGE}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${NAME}
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+    p5-smoke/check: taint
+spec:
+  nodeSelector:
+    fyp.io/role: ${ROLE}
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: ${ROLE}
+      effect: NoSchedule
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: sleep
+      image: ${IMAGE}
+      command: ["sleep", "3600"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 32Mi

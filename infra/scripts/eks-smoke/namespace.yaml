@@ -1,0 +1,8 @@
+# eks-smoke.sh (brief P5-S1 4.11). Deleted at the end of every smoke run, and
+# by eks-down.sh if a run stopped half-way.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke

@@ -1,0 +1,50 @@
+# One per zone, on the db node of that zone. Writes zone=<zone> and the UTC
+# time to index.html on its EBS volume, then serves the volume on port 8080
+# (busybox httpd), which the API server's pod proxy reads (check 3).
+# The date is in backticks: Kubernetes reads $(...) in args as a variable reference.
+# Placeholders: ${ZONE}, ${IMAGE}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: smoke-${ZONE}
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+    p5-smoke/check: zone
+spec:
+  nodeSelector:
+    topology.kubernetes.io/zone: ${ZONE}
+    fyp.io/role: db
+  terminationGracePeriodSeconds: 5
+  containers:
+    - name: web
+      image: ${IMAGE}
+      env:
+        - name: SMOKE_ZONE
+          value: ${ZONE}
+      command: ["sh", "-c"]
+      args:
+        - |
+          printf 'zone=%s\nutc=%s\n' "$SMOKE_ZONE" "`date -u +%FT%TZ`" > /data/index.html
+          exec httpd -f -p 8080 -h /data
+      ports:
+        - name: http
+          containerPort: 8080
+      readinessProbe:
+        httpGet:
+          path: /index.html
+          port: http
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 64Mi
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: smoke-${ZONE}

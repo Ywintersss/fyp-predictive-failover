@@ -1,0 +1,14 @@
+# One per zone. No storageClassName, so the default class (gp3) is exercised.
+# Placeholders: ${ZONE}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: smoke-${ZONE}
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

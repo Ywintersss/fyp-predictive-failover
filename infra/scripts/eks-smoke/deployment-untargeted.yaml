@@ -1,0 +1,32 @@
+# No nodeSelector and no toleration, like etcd and Patroni (D83, D216): every
+# replica must land on a db node (check 5).
+# Placeholders: ${IMAGE}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: untargeted
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      p5-smoke/check: untargeted
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: p5-smoke
+        p5-smoke/check: untargeted
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: sleep
+          image: ${IMAGE}
+          command: ["sleep", "3600"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
