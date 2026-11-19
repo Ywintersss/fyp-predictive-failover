@@ -44,7 +44,11 @@ the better estimate of real cold start.
 **Destroy:** cluster root apply 558.4 s; cluster not found from 11:54:20Z
 (+559.8 s), WSL monotonic.
 
-**Lab budget:** not yet given. The user reads it from the lab page.
+**Lab budget:** USD 0 used of 50, read by the user from the lab page on
+19 Nov 2026 after the down run. The page has not yet counted this cycle (a
+NAT gateway, five m6g.large nodes and the EKS control plane for about 2.5
+hours); its billing figure lags. Re-read it at the start of Phase C and record
+it there.
 
 ## 3. Cluster facts (exit check 12)
 
@@ -78,5 +82,5 @@ the better estimate of real cold start.
 
 - Network root up (VPC, subnets, IGW, route tables; no hourly cost). Cluster root destroyed; no NAT, no EIP, no instances, no volumes.
 - State bucket `fyp-tfstate-548075865520` kept.
-- Tag `p5-s1-b-first-cycle` once the budget figure is in this report.
+- Tag `p5-s1-b-first-cycle` on the commit that adds the budget figure.
 - Phase C (exit checks 14 to 16) waits for the user.

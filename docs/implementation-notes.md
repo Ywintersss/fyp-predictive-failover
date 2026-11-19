@@ -661,3 +661,4 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 **Exit check 13, down (19 Nov 2026):**
 - The user ran `eks-down.sh` (`b-c13-down.txt`). No Helm releases, no PVs (`down-pvs-20261119T114226Z.txt` empty). Cluster root: 13 destroyed; apply 558.4 s, cluster not found from 11:54:20Z (+559.8 s, WSL monotonic; `destroy.txt`). Network root kept. `eks-leftovers.sh` at 11:54:37Z: every count 0, `LEFTOVERS: NONE`.
 - A later read-only `eks-leftovers.sh` by Claude was refused (explicit deny in `voc-cancel-cred`): the lab session had ended. The user's run above is the record.
+- Lab budget after the down run: USD 0 of 50 on the lab page (19 Nov 2026). The page lags; re-read at the start of Phase C.
