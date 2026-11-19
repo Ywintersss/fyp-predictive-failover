@@ -1,0 +1,10 @@
+# S3 backend settings for the Learner Lab account (D218), shared by both roots.
+# No `bucket` and no `key` here (brief Section 8 correction 1): the scripts pass
+#   -backend-config="bucket=fyp-tfstate-<lab_account_id>"
+#   -backend-config="key=<root>/terraform.tfstate"
+# reading the account ID from lab.tfvars.json, so the account ID has one source.
+# use_lockfile: native S3 locking (Terraform 1.10 or later), no DynamoDB table.
+region       = "us-east-1"
+profile      = "fyp-lab"
+use_lockfile = true
+encrypt      = true
