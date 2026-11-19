@@ -610,3 +610,19 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Exit checks 1 to 5 pass. Report: `docs/checkpoints/p5-s1-a.md`.
 
 **Tag:** `p5-s1-a-code` on the Phase A report commit.
+
+## 2026-11-19 · P5-S1 · Phase B
+
+**Exit check 6, settings (`302095a`):**
+- Step 0 values from the user: lab account `548075865520`; cluster role `c232792a5860119l17240511t1w548075-LabEksClusterRole-wcWZeBSne6NJ`; node role `c232792a5860119l17240511t1w548075865-LabEksNodeRole-4cMN9YOtBAXm` (the two prefixes differ; copied exactly).
+- Read-only checks with `fyp-lab` (`b-c6-account-zones.txt`, `b-c6-roles-addons.txt`): caller account `548075865520`. Zones us-east-1a/b/c = use1-az4, use1-az6, use1-az1; us-east-1e = use1-az3, left out. `m6g.large` offered in use1-az6, az4, az5, az2, az1, so all three are covered. `m6g.large` kept (the user's dry run allowed it; `m6g.xlarge` was refused by an explicit deny in `Pvoclabs2`).
+- `iam get-role` resolves both roles. Cluster role: trust `eks.amazonaws.com` (`sts:AssumeRole`, `sts:TagSession`); attached `AmazonEKSClusterPolicy`, `AmazonEKSNetworkingPolicy`, `AmazonEKSComputePolicy`, `AmazonEKSBlockStoragePolicy`, `AmazonEKSLoadBalancingPolicy`; no inline policies. Node role: trust `ec2.amazonaws.com` (`sts:AssumeRole`); attached `AmazonEKS_CNI_Policy`, `AmazonEC2ContainerRegistryReadOnly`, `AmazonEKSWorkerNodePolicy`; no inline policies.
+- VPC CNI: covered by `AmazonEKS_CNI_Policy` on the node role. EBS volume creation and attachment: **not covered** by the node role. The EBS CSI controller uses the node role (no IRSA, 4.6 item 6), so as committed, PVCs would stay Pending. Hold point: storage is open until the user sends "storage: EBS as briefed" or correction 13.
+- EKS 1.36: `STANDARD_SUPPORT`, end of standard support 2 Aug 2027. Add-on default versions for 1.36 (`defaultVersion: true`, exactly one each): vpc-cni `v1.22.4-eksbuild.14` (newest is `v1.23.3-eksbuild.1`, not the default), kube-proxy `v1.36.0-eksbuild.65`, coredns `v1.14.7-eksbuild.35`, aws-ebs-csi-driver `v1.68.0-eksbuild.1` (the default is also the newest).
+- Library test scenario 9 tested the committed placeholders; it now runs `lab_guard` on the filled settings and expects a pass. 9/9.
+
+**Exit check 7, guards:**
+- Provider guard (`b-c7-provider-guard.txt`): the state bucket does not exist yet (`head-bucket` 404), so `init` against the real backend could not run. The check ran in a temporary copy of `infra/terraform/network` (identical `.tf` files) with a `backend_override.tf` selecting the local backend: `terraform plan -var-file=lab.tfvars.json -var aws_profile=default` failed with `Error: AWS account ID not allowed: <personal-account-id>` at `provider "aws"`, exit 1, no state written. The copy was deleted.
+- Expired token: not testable live: no earlier credentials in `fyp-lab` (correction 5). Covered by library scenario 6.
+- `eks-leftovers.sh` run from a shell with `AWS_PROFILE=default` and `AWS_REGION=ap-southeast-1` (`b-c7-leftovers.txt`): `AWS: account 548075865520, profile fyp-lab, region us-east-1`; every count 0; `LEFTOVERS: NONE`.
+- Correction 12 does not exist: the brief's Section 8 holds corrections 1 to 10 (one brief commit, `6a99aca`).
