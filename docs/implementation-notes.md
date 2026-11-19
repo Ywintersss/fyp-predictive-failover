@@ -584,3 +584,19 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - N1 dropped one notification (D187).
 
 **Tag:** `p4-s7-acceptance`, once the user confirms.
+
+## 2026-11-19 · P5-S1 · Phase A
+
+**Context pass (`docs/checkpoints/p5-s1-context.md`, commit `5a395d0`):**
+- HEAD was `61878b6`, clean; `main` and `p4-s7-acceptance` (tag object `5b4d615`) are on origin.
+- `infra/terraform/` was empty and untracked. `.gitignore` had no Terraform patterns.
+- Tools: Terraform 1.15.7, aws-cli 2.35.15, kubectl 1.36.2, Helm 4.2.2, jq 1.7, shellcheck 0.9.0, kubeconform 0.7.0, docker 29.1.3. `docker buildx` is missing, so `pin-image.sh` cannot run (step 2's concern).
+- Only the AWS profile `default` (the personal account) exists; no `fyp-lab`.
+- No script or chart names a zone value; every chart leaves `storageClassName` empty; no StorageClass object exists in the repository.
+- Scripts read Patroni (8008) and HAProxy (8404) through the API server's pod proxy.
+- All nine pinned image indexes list `linux/arm64`.
+- New finding: `patroni-statefulset.yaml:30` hashes `files/patroni.yml`, which does not exist, so the config checksum never changes. Not fixed (D83, charts are out of scope).
+
+**Note on P4-S7:** the last P4-S7 entry above ends with "**Tag:** `p4-s7-acceptance`, once the user confirms." The tag exists and is on origin (tag object `5b4d615` on `61878b6`). The old entry is left as it was.
+
+**Brief:** `docs/briefs/CC_Brief_P5_S1_Terraform.md` (`6a99aca`), with Section 8 corrections 1 to 10 after the conflict list of 19 Nov 2026.

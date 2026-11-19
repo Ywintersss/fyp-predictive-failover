@@ -3,3 +3,15 @@ docs/evidence
 # Windows "downloaded from the internet" markers (NTFS alternate data streams
 # copied into WSL). Never part of the project.
 *:Zone.Identifier
+
+# Terraform (P5-S1). .terraform.lock.hcl stays tracked.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
