@@ -178,9 +178,18 @@ for role in workload instruments; do
   phase="$(kubectl -n "${NS}" get pod "${pod}" -o jsonpath='{.status.phase}')"
   event="$(kubectl -n "${NS}" get events --field-selector "involvedObject.name=${pod},reason=FailedScheduling" -o json \
     | jq -r '[.items[].message] | last // ""')"
+  # Kubernetes 1.36's event counts nodes with "untolerated taint(s)" but does
+  # not name the taint, so the taint is read from the node(s) the pod's
+  # selector matches: each must carry fyp.io/role=<role>:NoSchedule.
+  taints="$(kubectl get nodes -l "fyp.io/role=${role}" -o json | jq -r '[.items[]
+    | "\(.metadata.name):\([.spec.taints[]? | select(.key == "fyp.io/role") | "\(.key)=\(.value):\(.effect)"] | join(","))"] | join(" ")')"
+  tainted_ok=false
+  if [[ -n "${taints}" ]] && ! tr ' ' '\n' <<< "${taints}" | grep -qv ":fyp.io/role=${role}:NoSchedule$"; then
+    tainted_ok=true
+  fi
   ok=false
-  [[ "${phase}" == Pending && "${event}" == *"untolerated taint"*"fyp.io/role"* ]] && ok=true
-  check "4 ${pod}" "${ok}" "phase ${phase} after ${PENDING_S} s; event: ${event:-none}"
+  [[ "${phase}" == Pending && "${event}" == *"untolerated taint"* && "${tainted_ok}" == true ]] && ok=true
+  check "4 ${pod}" "${ok}" "phase ${phase} after ${PENDING_S} s; selector-matching node taint: ${taints:-none}; event: ${event:-none}"
 
   pod="taint-${role}-tolerated"
   render pod-role-tolerated.yaml "NAME=${pod}" "ROLE=${role}" "IMAGE=${IMAGE}" | kubectl apply -f -
