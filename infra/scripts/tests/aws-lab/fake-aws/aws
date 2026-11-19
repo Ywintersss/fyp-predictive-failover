@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Fake aws CLI for the aws-lab.sh tests. Answers only
+# `sts get-caller-identity`, from the scenario in $FAKE_DIR:
+#   aws.out           printed on stdout, exit 0
+#   aws.err, aws.rc   printed on stderr, exit with that code
+# Every call is logged to $FAKE_DIR/calls with the profile and region it saw,
+# and whether AWS_ACCESS_KEY_ID was still set.
+set -u
+dir="${FAKE_DIR:?FAKE_DIR not set}"
+printf 'args=%s profile=%s region=%s env_key=%s\n' "$*" "${AWS_PROFILE:-}" "${AWS_REGION:-}" \
+  "$([[ -n "${AWS_ACCESS_KEY_ID:-}" ]] && echo set || echo unset)" >> "${dir}/calls"
+case "$*" in
+  "sts get-caller-identity"*)
+    if [[ -f "${dir}/aws.err" ]]; then
+      cat "${dir}/aws.err" >&2
+      exit "$(cat "${dir}/aws.rc" 2>/dev/null || echo 254)"
+    fi
+    cat "${dir}/aws.out" ;;
+  *)
+    echo "fake aws: unexpected call: $*" >&2
+    exit 99 ;;
+esac

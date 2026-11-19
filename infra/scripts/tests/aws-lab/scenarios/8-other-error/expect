@@ -1,0 +1,3 @@
+exit=1
+calls=1
+text=aws sts get-caller-identity failed (exit 255)

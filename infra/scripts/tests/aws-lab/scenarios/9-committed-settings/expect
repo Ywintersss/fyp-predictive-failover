@@ -1,0 +1,3 @@
+exit=3
+calls=0
+text=still holds placeholders: lab_account_id, cluster_role_name, node_role_name, addon_versions.vpc-cni, addon_versions.kube-proxy, addon_versions.coredns, addon_versions.aws-ebs-csi-driver

@@ -1,0 +1,5 @@
+{
+  "UserId": "AROAFAKE:user",
+  "Account": "444455556666",
+  "Arn": "arn:aws:sts::444455556666:assumed-role/voclabs/user"
+}
