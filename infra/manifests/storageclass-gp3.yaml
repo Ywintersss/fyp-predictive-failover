@@ -1,0 +1,19 @@
+# StorageClass gp3 for EKS (brief P5-S1 4.7), the cluster's only default class,
+# so the charts' empty storageClassName resolves to it. Applied by
+# infra/scripts/eks-up.sh; never applied to kind.
+#
+# WaitForFirstConsumer: the EBS volume is created in the zone of the pod that
+# first uses it. No encryption parameter: it would depend on a KMS key the lab
+# may refuse (recorded as a limitation).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+parameters:
+  type: gp3
