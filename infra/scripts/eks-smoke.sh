@@ -19,7 +19,10 @@
 #      PVC; index.html reads back unchanged (a Patroni process kill relies on
 #      exactly this).
 #   8. exactly one StorageClass is marked default; any other class is recorded.
-#   9. clean-up: the namespace is deleted and the three PVs go (5 min).
+#   9. instruments storage: a pod with the instruments toleration and
+#      nodeSelector, on a PVC with no storageClassName, Ready within 5 min, its
+#      PV on the instruments node (correction 14; step 2's Prometheus).
+#  10. clean-up: the namespace is deleted and the four PVs go (5 min).
 #
 # Volumes are local-path directories on the db nodes' root volumes (correction
 # 13): no EBS volume is created, so the clean-up has none to look for.
@@ -245,8 +248,29 @@ ok=false
 [[ "${defaults}" == "${CLASS} " ]] && ok=true
 check "8 default class" "${ok}" "default: ${defaults:-none}; other classes: ${others:-none}"
 
-# ---------------------------------------------------------------- 9. clean-up
-step "Check 9: clean-up: namespace and PVs"
+# ---------------------------------------------------------------- 9. instruments storage
+step "Check 9: storage on the tainted instruments node"
+render instruments-pvc-pod.yaml "IMAGE=${IMAGE}" | kubectl apply -f -
+t0="$(mono_ns)"
+wait_ready "pod/smoke-instruments" "${READY_S}" || true
+waited="$(secs "${t0}" "$(mono_ns)")"
+ready="$(pod_ready smoke-instruments)"
+read -r node _ nrole nhost <<< "$(pod_node smoke-instruments)"
+pv="$(kubectl -n "${NS}" get pvc smoke-instruments -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)"
+pv_hosts="-"; pv_class="-"
+if [[ -n "${pv}" ]]; then
+  PV_OF[instruments]="${pv}"
+  pv_json="$(kubectl get pv "${pv}" -o json)"
+  pv_class="$(jq -r '.spec.storageClassName // "-"' <<< "${pv_json}")"
+  pv_hosts="$(jq -r '[.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]?
+      | select(.key == "kubernetes.io/hostname") | .values[]] | join(",")' <<< "${pv_json}")"
+fi
+ok=false
+[[ "${ready}" == True && "${nrole}" == instruments && -n "${pv}" && "${pv_class}" == "${CLASS}" && "${pv_hosts}" == "${nhost}" ]] && ok=true
+check "9 smoke-instruments" "${ok}" "Ready=${ready:-none} after +${waited} s, node ${node} role ${nrole}; PV ${pv:-none} class ${pv_class}, node affinity hostname ${pv_hosts:-none}"
+
+# ---------------------------------------------------------------- 10. clean-up
+step "Check 10: clean-up: namespace and PVs"
 kubectl delete namespace "${NS}" --wait=true --timeout="${CLEANUP_S}s" || true
 t0="$(mono_ns)"
 pvs="${PV_OF[*]:-}"
@@ -265,7 +289,7 @@ done
 ns_left="$(kubectl get namespace "${NS}" -o name 2>/dev/null || true)"
 ok=false
 [[ -z "${ns_left}" && -z "${left_pv}" && -n "${pvs// /}" ]] && ok=true
-check "9 clean-up" "${ok}" "namespace ${ns_left:-gone}; PVs${left_pv:- gone} (${pvs:-none recorded}); +$(secs "${t0}" "$(mono_ns)") s"
+check "10 clean-up" "${ok}" "namespace ${ns_left:-gone}; PVs${left_pv:- gone} (${pvs:-none recorded}); +$(secs "${t0}" "$(mono_ns)") s"
 
 echo
 echo "evidence: docs/evidence/p5-s1/$(basename "${LOG}")"

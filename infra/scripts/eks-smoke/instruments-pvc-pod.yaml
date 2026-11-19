@@ -1,0 +1,57 @@
+# Storage on the tainted instruments node (correction 14 item 4): a 1Gi PVC
+# with no storageClassName and a pod with the instruments toleration and
+# nodeSelector. Its PV must be provisioned on the instruments node, as step 2's
+# Prometheus needs. The local-path helper pod must run on a tainted node for
+# this; upstream v0.0.37 helper pods tolerate every taint.
+# Placeholders: ${IMAGE}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: smoke-instruments
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: smoke-instruments
+  namespace: p5-smoke
+  labels:
+    app.kubernetes.io/part-of: p5-smoke
+    p5-smoke/check: instruments-storage
+spec:
+  nodeSelector:
+    fyp.io/role: instruments
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: instruments
+      effect: NoSchedule
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: sleep
+      image: ${IMAGE}
+      command: ["sh", "-c", "echo ok > /data/ok && exec sleep 3600"]
+      readinessProbe:
+        exec:
+          command: ["cat", "/data/ok"]
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 32Mi
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: smoke-instruments

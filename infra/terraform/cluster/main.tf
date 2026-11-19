@@ -180,6 +180,12 @@ resource "aws_eks_node_group" "this" {
     max_unavailable = 1
   }
 
+  # Explicitly off: an automatic node repair is a node replacement, and that
+  # deletes the node's local-path data (D220, correction 14 item 3).
+  node_repair_config {
+    enabled = false
+  }
+
   launch_template {
     id      = aws_launch_template.node.id
     version = aws_launch_template.node.latest_version

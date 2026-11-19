@@ -284,7 +284,21 @@ Proves storage, placement and the API proxy on a fresh cluster. `lab_guard`, `us
 9. Exit check 4: the anonymous pull from `public.ecr.aws` is a registry read, allowed in Phase A. Record "amd64 variant checked with `busybox --list`; arm64 present in the index". The arm64 variant is proven live by exit check 11.
 10. Tool checks: `eks-down.sh` checks `terraform`, `aws`, `kubectl`, `helm`, `jq`; `eks-smoke.sh` checks `aws`, `kubectl`, `jq`; `eks-leftovers.sh` checks `aws`, `jq`.
 
-### Correction 13 (19 Nov 2026): storage moves from the EBS CSI driver to local-path
+### 19 Nov 2026, after Stop 1
+
+11. Section 7 of p5-s1-a.md, additions 1 to 10: accepted.
+12. eks-down.sh, PVs left after the 5-minute wait: do not stop. Print each remaining
+    PV with its node and host path, write them to
+    docs/evidence/p5-s1/orphan-volumes-<utc>.txt, and ask
+    confirm "Destroy the cluster anyway? Data on these volumes is deleted with the nodes."
+    Answering no destroys nothing. A cluster left up costs about USD 0.55 an hour
+    and its stopped nodes may be replaced when the lab session ends. With local-path
+    nothing needs deleting by hand; eks-leftovers.sh still proves the root volumes
+    are gone.
+
+### 19 Nov 2026, Phase B storage
+
+#### 13. Storage moves from the EBS CSI driver to local-path
 
 Why: the Lab node role has only AmazonEKSWorkerNodePolicy, AmazonEKS_CNI_Policy and
 AmazonEC2ContainerRegistryReadOnly. None allows ec2:CreateVolume or ec2:AttachVolume.
@@ -341,3 +355,30 @@ Changes:
    only after the chat reviews your report.
 
 Not changed: charts, values-local.yaml, the kind config, phase 4 scripts, data-layer.
+
+#### 14. Node replacement warning, node repair, instruments storage, live guard
+
+1. Append corrections 11, 12 (as above), 13 and 14 to Section 8 of the repo copy of
+   the brief: 11 and 12 under "19 Nov 2026, after Stop 1", 13 and 14 under a new
+   heading "19 Nov 2026, Phase B storage". The chat updates its copy to match.
+2. eks-up.sh: when the cluster already exists and the cluster plan updates or
+   replaces any aws_eks_node_group or the launch template, print
+   "WARNING: node replacement deletes local-path data on that node (D220)"
+   with the resource addresses, before the apply confirm. Warning only; the confirm
+   still decides. Read it from terraform show -json on the saved plan.
+3. Report the node_repair_config value of each node group from the plan. It must
+   not be enabled: an automatic node repair is a node replacement.
+4. eks-smoke.sh, new check: a pod with the instruments toleration and nodeSelector
+   fyp.io/role: instruments, on a 1Gi PVC with no storageClassName, reaches Ready
+   within 5 minutes and its PV's node affinity names the instruments node. Upstream
+   helper pods tolerate every taint (provisioner.go v0.0.37, checked in a sandbox),
+   so this should pass. It proves step 2's Prometheus storage will provision.
+   Cleaned up with the rest.
+5. Exit check 7 against the real S3 backend: approved, init and plan only. Record
+   that use_lockfile writes and removes a lock object during the plan.
+6. Static checks on the changed files, one commit, then report:
+   - the m6g.large zone offering result (use1-az4, use1-az6, use1-az1);
+   - the three default add-on versions for 1.36;
+   - the exit check 7 result;
+   - the commit hash.
+   Stop. The user runs eks-up.sh after the chat's go.

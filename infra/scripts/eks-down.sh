@@ -6,7 +6,10 @@
 #      a. any Service of type LoadBalancer: stop, list them, delete nothing
 #      b. helm uninstall every release in every namespace
 #      c. delete every PVC (and namespace p5-smoke), wait up to 5 min until no
-#         PersistentVolume is left; each PV's node and path are recorded.
+#         PersistentVolume is left; each PV's node and path are recorded. PVs
+#         still there after 5 min are listed and written to
+#         orphan-volumes-<utc>.txt, and a confirm decides whether to destroy
+#         anyway (correction 12); no destroys nothing.
 #         Volumes are local-path directories on the nodes' root volumes
 #         (correction 13): there are no separate EBS volumes to wait for, and
 #         the root volumes go with the instances (delete_on_termination).
@@ -116,20 +119,34 @@ if [[ "${api_ok}" -eq 1 ]]; then
     kubectl delete namespace p5-smoke --wait=false
   fi
   t0="$(mono_ns)"
+  left=0
   while :; do
     left="$(kubectl get pv -o name | wc -l)"
     [[ "${left}" -eq 0 ]] && break
     now="$(mono_ns)"
-    if (( (now - t0) / 1000000000 >= PV_WAIT_S )); then
-      kubectl get pv
-      die "${left} PersistentVolume(s) still present after ${PV_WAIT_S} s. Not destroying: the provisioner's clean-up of their directories has not finished. Check kubectl get pvc -A and the pods holding them."
-    fi
+    (( (now - t0) / 1000000000 < PV_WAIT_S )) || break
     echo "  ${left} PV(s) left, +$(secs "${t0}" "${now}") s"
     sleep 10
   done
-  echo "no PersistentVolume left"
+  if [[ "${left}" -eq 0 ]]; then
+    echo "no PersistentVolume left"
+  else
+    # Correction 12: do not stop. With local-path the data is a directory on
+    # the node's root volume, which goes with the node; nothing needs deleting
+    # by hand, and eks-leftovers.sh proves the root volumes are gone.
+    orphans="${EVID}/orphan-volumes-$(utc_stamp).txt"
+    kubectl get pv -o json | jq -r '.items[]
+      | "\(.metadata.name) node=\([.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]? | select(.key == "kubernetes.io/hostname") | .values[]] | join(",") | if . == "" then "-" else . end) path=\(.spec.hostPath.path // .spec.local.path // "-") claim=\(.spec.claimRef.namespace // "-")/\(.spec.claimRef.name // "-") phase=\(.status.phase)"' \
+      > "${orphans}"
+    echo "${left} PersistentVolume(s) still present after ${PV_WAIT_S} s (saved to docs/evidence/p5-s1/$(basename "${orphans}")):"
+    while read -r line; do echo "  ${line}"; done < "${orphans}"
+    echo "A cluster left up costs about USD 0.55 an hour, and its stopped nodes may be replaced when the lab session ends."
+    confirm "Destroy the cluster anyway? Data on these volumes is deleted with the nodes." \
+      || die "nothing destroyed; the cluster is still up"
+  fi
   if kubectl get namespace p5-smoke >/dev/null 2>&1; then
-    kubectl delete namespace p5-smoke --wait=true --timeout=5m
+    kubectl delete namespace p5-smoke --wait=true --timeout=5m \
+      || echo "namespace p5-smoke not gone yet; it goes with the cluster"
   fi
 else
   echo "cluster not found or its API does not answer: going straight to Terraform"

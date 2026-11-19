@@ -55,6 +55,33 @@ echo "found"
 # ---------------------------------------------------------------- 3. terraform
 T_PLAN=""; T_APPLY=""; CLUSTER_APPLIED=0
 
+# Correction 14 items 2 and 3, read from the saved cluster plan (JSON):
+#   - prints each node group's node_repair_config and stops if any is enabled
+#     (an automatic repair replaces the node and deletes its local-path data);
+#   - when the cluster already exists, warns about every node group or launch
+#     template the plan updates or replaces. Warning only; the confirm decides.
+cluster_plan_checks() { # plan-json
+  local js="$1" exists changed
+  echo "Node repair, from the plan:"
+  jq -r '.resource_changes[] | select(.type == "aws_eks_node_group")
+    | "  \(.address) node_repair_config=\(.change.after.node_repair_config // "unknown" | tojson)"' "${js}"
+  if jq -e '[.resource_changes[] | select(.type == "aws_eks_node_group")
+             | .change.after.node_repair_config[]?.enabled] | any' "${js}" >/dev/null; then
+    die "node repair is enabled on a node group: an automatic repair replaces the node and deletes its local-path data (D220)"
+  fi
+  exists="$(jq -r '[.resource_changes[] | select(.address == "aws_eks_cluster.this") | .change.actions][0] // ["create"]
+    | if . == ["create"] then "no" else "yes" end' "${js}")"
+  [[ "${exists}" == yes ]] || return 0
+  changed="$(jq -r '.resource_changes[]
+    | select(.type == "aws_eks_node_group" or .address == "aws_launch_template.node")
+    | select(any(.change.actions[]; . == "update" or . == "delete"))
+    | "  \(.address): \(.change.actions | join("+"))"' "${js}")"
+  if [[ -n "${changed}" ]]; then
+    echo "WARNING: node replacement deletes local-path data on that node (D220)"
+    echo "${changed}"
+  fi
+}
+
 # Plans one root and applies the saved plan after confirm. Sets APPLIED=1
 # when it applied.
 plan_apply() { # root
@@ -71,15 +98,19 @@ plan_apply() { # root
   terraform -chdir="${TF_DIR}/${root}" plan -input=false -compact-warnings \
     -var-file="${LAB_VARS}" -out="${plan}" -detailed-exitcode || rc=$?
   case "${rc}" in
+    0|2)
+      terraform -chdir="${TF_DIR}/${root}" show -json "${plan}" > "${WORK}/${root}.plan.json"
+      if [[ "${root}" == cluster ]]; then cluster_plan_checks "${WORK}/${root}.plan.json"; fi ;;
+  esac
+  case "${rc}" in
     0)
       rm -f "${plan}"
       echo "${root}: no changes." ;;
     2)
       echo
       echo "Plan summary for ${root} (resources by action):"
-      terraform -chdir="${TF_DIR}/${root}" show -json "${plan}" \
-        | jq -r '[.resource_changes[] | .change.actions | join("+") | select(. != "no-op")]
-                 | group_by(.) | map("  \(.[0]): \(length)") | .[]'
+      jq -r '[.resource_changes[] | .change.actions | join("+") | select(. != "no-op")]
+             | group_by(.) | map("  \(.[0]): \(length)") | .[]' "${WORK}/${root}.plan.json"
       if ! confirm "Apply ${root}?"; then
         rm -f "${plan}"
         die "${root} not applied; nothing changed in it"
