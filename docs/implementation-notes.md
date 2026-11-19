@@ -600,3 +600,13 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 **Note on P4-S7:** the last P4-S7 entry above ends with "**Tag:** `p4-s7-acceptance`, once the user confirms." The tag exists and is on origin (tag object `5b4d615` on `61878b6`). The old entry is left as it was.
 
 **Brief:** `docs/briefs/CC_Brief_P5_S1_Terraform.md` (`6a99aca`), with Section 8 corrections 1 to 10 after the conflict list of 19 Nov 2026.
+
+**Phase A work (no AWS):**
+- Commits `0f7da70` to `6a2b4d2`, one per section 4.1 to 4.11. One local amend: the first `eks-leftovers.sh` commit had a shellcheck directive inside a `case` branch; fixed before the next commit.
+- `hashicorp/aws` 6.73.0 (`~> 6.73`), Terraform 1.15.7. Both roots validate with 0 warnings. No argument name in Section 4 differs from the provider.
+- Library tests: 9/9 scenarios, with the shell starting on the personal profile and an access key set. Every script stops at `lab_guard` (exit 3) on the committed placeholders.
+- busybox 1.37.0, index `sha256:a7dbc319...`, lists linux/arm64/v8; amd64 variant checked with `busybox --list` (has `httpd`); arm64 present in the index.
+- Additions beyond the brief (Section 7 of `p5-s1-a.md`): the library unsets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; `confirm` reads only `/dev/tty`, so apply and destroy must run in the user's terminal; `eks-down.sh` deletes `p5-smoke` before waiting for the PVs and stops if PVs remain; `eks-smoke.sh` judges clean-up as check 7.
+- Exit checks 1 to 5 pass. Report: `docs/checkpoints/p5-s1-a.md`.
+
+**Tag:** `p5-s1-a-code` on the Phase A report commit.
