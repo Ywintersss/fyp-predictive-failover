@@ -7,7 +7,8 @@
 #      after confirm, and only when the plan has changes
 #   4. kubeconfig at $HOME/.kube/fyp-eks (context fyp-eks), mode 600
 #   5. waits up to 15 min for 5 Ready nodes; prints zones, arch, roles, taints
-#   6. applies StorageClass gp3; exactly one default class must remain
+#   6. applies local-path-provisioner and its StorageClass local-path
+#      (correction 13); waits for the provisioner; exactly one default class
 #   7. cold-start time, when the cluster root actually applied
 #
 # Times are on the monotonic clock (D178) in WSL, which drifted about 8% on
@@ -31,7 +32,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
 NODES_WANTED=5
 NODE_WAIT_S=900
 EVID="${REPO_ROOT}/docs/evidence/p5-s1"
-SC_MANIFEST="${REPO_ROOT}/infra/manifests/storageclass-gp3.yaml"
+SC_MANIFEST="${REPO_ROOT}/infra/manifests/local-path-storage.yaml"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"; rm -f "${TF_DIR}/network/network.tfplan" "${TF_DIR}/cluster/cluster.tfplan"' EXIT
@@ -130,8 +131,10 @@ kubectl get nodes -o json | jq -r '.items[]
       [.spec.taints[]? | "\(.key)=\(.value // ""):\(.effect)"] | if length == 0 then "none" else join(",") end)"'
 
 # ---------------------------------------------------------------- 6. storage
-step "StorageClass gp3"
+step "Storage: local-path-provisioner, StorageClass local-path"
 kubectl apply -f "${SC_MANIFEST}"
+kubectl -n local-path-storage rollout status deployment/local-path-provisioner --timeout=300s
+kubectl get storageclass
 defaults="$(kubectl get storageclass -o json \
   | jq -r '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .metadata.name] | join(" ")')"
 n_default="$(wc -w <<< "${defaults}")"

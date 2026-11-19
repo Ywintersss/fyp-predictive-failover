@@ -1,1 +1,1 @@
-.addon_versions["aws-ebs-csi-driver"] = "FROM-PHASE-B"
+.addon_versions["coredns"] = "FROM-PHASE-B"

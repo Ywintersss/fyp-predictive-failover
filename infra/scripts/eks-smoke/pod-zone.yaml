@@ -1,6 +1,8 @@
 # One per zone, on the db node of that zone. Writes zone=<zone> and the UTC
-# time to index.html on its EBS volume, then serves the volume on port 8080
-# (busybox httpd), which the API server's pod proxy reads (check 3).
+# time to index.html on its local-path volume, only if the file is not there
+# yet, then serves the volume on port 8080 (busybox httpd), which the API
+# server's pod proxy reads (check 3). A recreated pod on the same PVC must
+# serve the first pod's file unchanged (check 7, persistence).
 # The date is in backticks: Kubernetes reads $(...) in args as a variable reference.
 # Placeholders: ${ZONE}, ${IMAGE}
 apiVersion: v1
@@ -25,7 +27,7 @@ spec:
       command: ["sh", "-c"]
       args:
         - |
-          printf 'zone=%s\nutc=%s\n' "$SMOKE_ZONE" "`date -u +%FT%TZ`" > /data/index.html
+          [ -f /data/index.html ] || printf 'zone=%s\nutc=%s\n' "$SMOKE_ZONE" "`date -u +%FT%TZ`" > /data/index.html
           exec httpd -f -p 8080 -h /data
       ports:
         - name: http

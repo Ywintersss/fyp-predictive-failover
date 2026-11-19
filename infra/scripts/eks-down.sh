@@ -6,7 +6,10 @@
 #      a. any Service of type LoadBalancer: stop, list them, delete nothing
 #      b. helm uninstall every release in every namespace
 #      c. delete every PVC (and namespace p5-smoke), wait up to 5 min until no
-#         PersistentVolume is left; the EBS volume IDs the PVs held are recorded
+#         PersistentVolume is left; each PV's node and path are recorded.
+#         Volumes are local-path directories on the nodes' root volumes
+#         (correction 13): there are no separate EBS volumes to wait for, and
+#         the root volumes go with the instances (delete_on_termination).
 #   3. Terraform root `cluster`: plan -destroy, confirm, apply the saved plan
 #   4. with --all only: root `network` too, after its own confirm (end of the
 #      project, not the end of a session)
@@ -99,7 +102,7 @@ if [[ "${api_ok}" -eq 1 ]]; then
   step "PersistentVolumeClaims and PersistentVolumes"
   pv_file="${EVID}/down-pvs-${STAMP}.txt"
   kubectl get pv -o json | jq -r '.items[]
-    | "\(.metadata.name) volume=\(.spec.csi.volumeHandle // "-") claim=\(.spec.claimRef.namespace // "-")/\(.spec.claimRef.name // "-") class=\(.spec.storageClassName // "-") reclaim=\(.spec.persistentVolumeReclaimPolicy)"' \
+    | "\(.metadata.name) node=\([.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]? | select(.key == "kubernetes.io/hostname") | .values[]] | join(",") | if . == "" then "-" else . end) path=\(.spec.hostPath.path // .spec.local.path // "-") claim=\(.spec.claimRef.namespace // "-")/\(.spec.claimRef.name // "-") class=\(.spec.storageClassName // "-") reclaim=\(.spec.persistentVolumeReclaimPolicy)"' \
     > "${pv_file}"
   if [[ -s "${pv_file}" ]]; then
     echo "PVs before deletion (saved to docs/evidence/p5-s1/$(basename "${pv_file}")):"
@@ -119,7 +122,7 @@ if [[ "${api_ok}" -eq 1 ]]; then
     now="$(mono_ns)"
     if (( (now - t0) / 1000000000 >= PV_WAIT_S )); then
       kubectl get pv
-      die "${left} PersistentVolume(s) still present after ${PV_WAIT_S} s. Not destroying: their EBS volumes would outlive the cluster. Check kubectl get pvc -A and the pods holding them."
+      die "${left} PersistentVolume(s) still present after ${PV_WAIT_S} s. Not destroying: the provisioner's clean-up of their directories has not finished. Check kubectl get pvc -A and the pods holding them."
     fi
     echo "  ${left} PV(s) left, +$(secs "${t0}" "${now}") s"
     sleep 10

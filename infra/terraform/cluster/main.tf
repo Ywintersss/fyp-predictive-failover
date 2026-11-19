@@ -101,10 +101,11 @@ resource "aws_eks_addon" "before_nodes" {
   resolve_conflicts_on_create = "OVERWRITE"
 }
 
-# CoreDNS and the EBS CSI controller are Deployments: they need nodes to
-# become active.
+# CoreDNS is a Deployment: it needs nodes to become active. No
+# aws-ebs-csi-driver: the lab node role cannot create or attach EBS volumes,
+# so storage is local-path on each node's root volume (brief correction 13).
 resource "aws_eks_addon" "after_nodes" {
-  for_each = toset(["coredns", "aws-ebs-csi-driver"])
+  for_each = toset(["coredns"])
 
   cluster_name                = aws_eks_cluster.this.name
   addon_name                  = each.key
@@ -115,13 +116,29 @@ resource "aws_eks_addon" "after_nodes" {
 }
 
 # ---------------------------------------------------------------- nodes
-# Metadata options and instance tags only. No image_id (ami_type picks the
-# AMI), no security groups (EKS then attaches its cluster security group,
-# which lets the control plane reach pod ports), no network interfaces, no key
-# pair. Hop limit 2 lets pods reach the node role's credentials through the
-# metadata service; the EBS CSI controller needs that without IRSA.
+# Metadata options, the root volume and instance tags only. No image_id
+# (ami_type picks the AMI), no security groups (EKS then attaches its cluster
+# security group, which lets the control plane reach pod ports), no network
+# interfaces, no key pair.
+#
+# Hop limit 2 lets pods reach the node role's credentials through the
+# metadata service. Kept as briefed; storage no longer needs it (correction 13).
 resource "aws_launch_template" "node" {
   name_prefix = "${var.cluster_name}-node-"
+
+  # Root volume: local-path volumes live here, under /opt/local-path-provisioner
+  # (correction 13). Device name read with `aws ec2 describe-images` on
+  # ami-07b95eb1fb13fdf89 (amazon-eks-node-al2023-arm64-standard-1.36-v20261112,
+  # RootDeviceName /dev/xvda, default 20 GiB gp3) on 19 Nov 2026.
+  block_device_mappings {
+    device_name = "/dev/xvda"
+
+    ebs {
+      volume_size           = 40
+      volume_type           = "gp3"
+      delete_on_termination = true
+    }
+  }
 
   metadata_options {
     http_endpoint               = "enabled"

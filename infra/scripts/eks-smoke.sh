@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Proves storage, placement and the API server's pod proxy on a fresh EKS
-# cluster (brief P5-S1 4.11). In namespace p5-smoke:
+# cluster (brief P5-S1 4.11, correction 13). In namespace p5-smoke:
 #
-#   1. one 1Gi PVC per zone (no storageClassName: the default class) and a pod
-#      on that zone's db node that writes zone=<zone> to its volume and serves
-#      it on port 8080. Every pod Ready within 5 min, on a db node in its zone.
-#   2. every PVC Bound; its PV's node affinity names the pod's zone; class gp3.
+#   1. one PVC per zone (no storageClassName: the default class) and a pod on
+#      that zone's db node that writes zone=<zone> to its volume and serves it
+#      on port 8080. Every pod Ready within 5 min, on a db node in its zone.
+#   2. every PVC Bound, class local-path; the PV's node affinity names the node
+#      the pod runs on, and that node's zone label is the pod's zone.
 #   3. /api/v1/namespaces/p5-smoke/pods/<pod>:8080/proxy/index.html returns
 #      the pod's zone line (the control plane reaches a pod port).
 #   4. for workload and instruments: a pod asking for that role without a
@@ -13,9 +14,15 @@
 #      same pod with the toleration runs on that role's node.
 #   5. a 3-replica Deployment with no nodeSelector and no toleration lands only
 #      on db nodes.
-#   6. where CoreDNS and the EBS CSI controller run (recorded, not judged).
-#   7. clean-up: the namespace is deleted, the three PVs go, and
-#      aws ec2 describe-volumes no longer finds their EBS volumes (5 min).
+#   6. where CoreDNS and the local-path-provisioner run (recorded, not judged).
+#   7. persistence: the first zone's pod is deleted and recreated on the same
+#      PVC; index.html reads back unchanged (a Patroni process kill relies on
+#      exactly this).
+#   8. exactly one StorageClass is marked default; any other class is recorded.
+#   9. clean-up: the namespace is deleted and the three PVs go (5 min).
+#
+# Volumes are local-path directories on the db nodes' root volumes (correction
+# 13): no EBS volume is created, so the clean-up has none to look for.
 #
 # Checks never stop the script, so clean-up always runs. If the script dies
 # half-way, eks-down.sh deletes p5-smoke and every PVC before the destroy.
@@ -23,8 +30,7 @@
 # Output goes to the terminal and to docs/evidence/p5-s1/smoke-<utc>.txt.
 # The last line is SMOKE: PASS (exit 0) or SMOKE: FAIL (exit 1).
 #
-# Changes the cluster and, through the EBS CSI driver, creates and deletes
-# three EBS volumes: run it yourself, or approve it by name.
+# Changes the cluster: run it yourself, or approve it by name.
 #
 # Usage (from anywhere inside the repo):
 #   infra/scripts/eks-smoke.sh
@@ -37,6 +43,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
 # busybox --list includes httpd (amd64 variant checked 19 Nov 2026, P5-S1 Phase A).
 IMAGE="public.ecr.aws/docker/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 NS=p5-smoke
+CLASS=local-path
 TPL="${REPO_ROOT}/infra/scripts/eks-smoke"
 EVID="${REPO_ROOT}/docs/evidence/p5-s1"
 READY_S=300
@@ -73,17 +80,26 @@ check() { # name ok(true|false) detail
   printf '%s  %s: %s\n' "${mark}" "$1" "$3"
 }
 
-# Prints "<zone> <role>" of the node a pod runs on ("- -" if unscheduled).
+# Prints "<node> <zone> <role> <hostname-label>" of the node a pod runs on
+# ("- - - -" if unscheduled).
 pod_node() { # pod
   local node
   node="$(kubectl -n "${NS}" get pod "$1" -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
-  if [[ -z "${node}" ]]; then echo "- - -"; return; fi
+  if [[ -z "${node}" ]]; then echo "- - - -"; return; fi
   kubectl get node "${node}" -o json \
-    | jq -r '"\(.metadata.name) \(.metadata.labels["topology.kubernetes.io/zone"] // "-") \(.metadata.labels["fyp.io/role"] // "-")"'
+    | jq -r '"\(.metadata.name) \(.metadata.labels["topology.kubernetes.io/zone"] // "-") \(.metadata.labels["fyp.io/role"] // "-") \(.metadata.labels["kubernetes.io/hostname"] // "-")"'
+}
+
+pod_ready() { # pod -> True/False/empty
+  kubectl -n "${NS}" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true
 }
 
 wait_ready() { # selector-or-pod seconds
   kubectl -n "${NS}" wait --for=condition=Ready "$1" --timeout="$2s" >/dev/null 2>&1
+}
+
+read_index() { # pod
+  kubectl get --raw "/api/v1/namespaces/${NS}/pods/$1:8080/proxy/index.html" 2>&1 || true
 }
 
 # ---------------------------------------------------------------- set-up
@@ -104,44 +120,44 @@ wait_ready "pod -l p5-smoke/check=zone" "${READY_S}" || true
 echo "waited +$(secs "${t0}" "$(mono_ns)") s"
 for z in "${ZONES[@]}"; do
   pod="smoke-${z}"
-  ready="$(kubectl -n "${NS}" get pod "${pod}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
-  read -r node nzone nrole <<< "$(pod_node "${pod}")"
+  ready="$(pod_ready "${pod}")"
+  read -r node nzone nrole _ <<< "$(pod_node "${pod}")"
   ok=false
   [[ "${ready}" == True && "${nzone}" == "${z}" && "${nrole}" == db ]] && ok=true
   check "1 ${pod}" "${ok}" "Ready=${ready:-none}, node ${node} zone ${nzone} role ${nrole}"
 done
 
 # ---------------------------------------------------------------- 2. volumes
-step "Check 2: PVCs Bound, PV zone matches the pod, class gp3"
-declare -A PV_OF VOL_OF
+step "Check 2: PVCs Bound, class ${CLASS}, PV on the pod's node, node in the pod's zone"
+declare -A PV_OF
 for z in "${ZONES[@]}"; do
+  pod="smoke-${z}"
   pvc_json="$(kubectl -n "${NS}" get pvc "smoke-${z}" -o json)"
   phase="$(jq -r '.status.phase' <<< "${pvc_json}")"
   pvc_class="$(jq -r '.spec.storageClassName // "-"' <<< "${pvc_json}")"
   pv="$(jq -r '.spec.volumeName // ""' <<< "${pvc_json}")"
   if [[ -z "${pv}" ]]; then
-    check "2 smoke-${z}" false "phase ${phase}, class ${pvc_class}, no PV (kubectl describe pvc and the ebs-csi-controller logs)"
+    check "2 smoke-${z}" false "phase ${phase}, class ${pvc_class}, no PV (kubectl describe pvc; kubectl -n local-path-storage logs deploy/local-path-provisioner)"
     continue
   fi
+  PV_OF[${z}]="${pv}"
   pv_json="$(kubectl get pv "${pv}" -o json)"
   pv_class="$(jq -r '.spec.storageClassName // "-"' <<< "${pv_json}")"
-  vol="$(jq -r '.spec.csi.volumeHandle // "-"' <<< "${pv_json}")"
-  # Zone terms of the PV's required node affinity, under either key the EBS
-  # CSI driver may use.
-  pv_zones="$(jq -r '[.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]?
-      | select(.key == "topology.kubernetes.io/zone" or .key == "topology.ebs.csi.aws.com/zone")
-      | "\(.key)=\(.values | join(","))"] | join(" ")' <<< "${pv_json}")"
-  PV_OF[${z}]="${pv}"; VOL_OF[${z}]="${vol}"
+  pv_path="$(jq -r '.spec.hostPath.path // .spec.local.path // "-"' <<< "${pv_json}")"
+  pv_hosts="$(jq -r '[.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]?
+      | select(.key == "kubernetes.io/hostname") | .values[]] | join(",")' <<< "${pv_json}")"
+  read -r node nzone _ nhost <<< "$(pod_node "${pod}")"
   ok=false
-  [[ "${phase}" == Bound && "${pvc_class}" == gp3 && "${pv_class}" == gp3 && "${pv_zones}" == *"=${z}"* ]] && ok=true
-  check "2 smoke-${z}" "${ok}" "phase ${phase}, PVC class ${pvc_class}, PV ${pv} class ${pv_class}, volume ${vol}, affinity ${pv_zones:-none}"
+  [[ "${phase}" == Bound && "${pvc_class}" == "${CLASS}" && "${pv_class}" == "${CLASS}" \
+     && "${pv_hosts}" == "${nhost}" && "${nzone}" == "${z}" ]] && ok=true
+  check "2 smoke-${z}" "${ok}" "phase ${phase}, PVC class ${pvc_class}, PV ${pv} class ${pv_class} path ${pv_path}, PV node affinity hostname ${pv_hosts:-none}; pod on ${node} (hostname ${nhost}, zone ${nzone})"
 done
 
 # ---------------------------------------------------------------- 3. pod proxy
 step "Check 3: API server pod proxy to port 8080"
 for z in "${ZONES[@]}"; do
   pod="smoke-${z}"
-  body="$(kubectl get --raw "/api/v1/namespaces/${NS}/pods/${pod}:8080/proxy/index.html" 2>&1 || true)"
+  body="$(read_index "${pod}")"
   ok=false
   grep -qx "zone=${z}" <<< "${body}" && ok=true
   check "3 ${pod}" "${ok}" "$(tr '\n' ' ' <<< "${body}" | cut -c1-160)"
@@ -166,8 +182,8 @@ for role in workload instruments; do
   pod="taint-${role}-tolerated"
   render pod-role-tolerated.yaml "NAME=${pod}" "ROLE=${role}" "IMAGE=${IMAGE}" | kubectl apply -f -
   wait_ready "pod/${pod}" "${READY_S}" || true
-  ready="$(kubectl -n "${NS}" get pod "${pod}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
-  read -r node nzone nrole <<< "$(pod_node "${pod}")"
+  ready="$(pod_ready "${pod}")"
+  read -r node nzone nrole _ <<< "$(pod_node "${pod}")"
   ok=false
   [[ "${ready}" == True && "${nrole}" == "${role}" ]] && ok=true
   check "4 ${pod}" "${ok}" "Ready=${ready:-none}, node ${node} zone ${nzone} role ${nrole}"
@@ -193,43 +209,63 @@ ok=false
 check "5 untargeted" "${ok}" "${on_db} of ${n} pods on db nodes: ${detail}"
 
 # ---------------------------------------------------------------- 6. system pods
-step "Check 6 (recorded, not judged): CoreDNS and EBS CSI controller placement"
-for sel in k8s-app=kube-dns app=ebs-csi-controller; do
-  kubectl -n kube-system get pods -l "${sel}" -o json | jq -r '.items[] | "\(.metadata.name) \(.spec.nodeName // "-")"' \
+step "Check 6 (recorded, not judged): CoreDNS and local-path-provisioner placement"
+for nssel in kube-system:k8s-app=kube-dns local-path-storage:app=local-path-provisioner; do
+  kubectl -n "${nssel%%:*}" get pods -l "${nssel#*:}" -o json | jq -r '.items[] | "\(.metadata.name) \(.spec.nodeName // "-")"' \
     | while read -r pod node; do
         role="-"
         [[ "${node}" != "-" ]] && role="$(kubectl get node "${node}" -o jsonpath='{.metadata.labels.fyp\.io/role} {.metadata.labels.topology\.kubernetes\.io/zone}')"
-        echo "  ${pod} on ${node} (${role})"
+        echo "  ${nssel%%:*}/${pod} on ${node} (${role})"
       done
 done
 
-# ---------------------------------------------------------------- 7. clean-up
-step "Clean-up: namespace, PVs, EBS volumes"
+# ---------------------------------------------------------------- 7. persistence
+z="${ZONES[0]}"
+pod="smoke-${z}"
+step "Check 7: persistence: delete ${pod}, recreate it on the same PVC, read index.html back"
+before="$(read_index "${pod}")"
+read -r node_before _ _ _ <<< "$(pod_node "${pod}")"
+kubectl -n "${NS}" delete pod "${pod}" --wait=true --timeout=120s
+render pod-zone.yaml "ZONE=${z}" "IMAGE=${IMAGE}" | kubectl apply -f -
+wait_ready "pod/${pod}" "${READY_S}" || true
+after="$(read_index "${pod}")"
+read -r node_after _ _ _ <<< "$(pod_node "${pod}")"
+ok=false
+[[ -n "${before}" && "${after}" == "${before}" ]] && grep -qx "zone=${z}" <<< "${after}" && ok=true
+check "7 ${pod}" "${ok}" "before [$(tr '\n' ' ' <<< "${before}" | cut -c1-80)] on ${node_before}; after [$(tr '\n' ' ' <<< "${after}" | cut -c1-80)] on ${node_after}"
+
+# ---------------------------------------------------------------- 8. default class
+step "Check 8: exactly one default StorageClass"
+classes="$(kubectl get storageclass -o json | jq -r '.items[]
+  | "\(.metadata.name) \(.provisioner) default=\(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] // "false")"')"
+while read -r line; do echo "  ${line}"; done <<< "${classes}"
+defaults="$(awk '$3 == "default=true" {print $1}' <<< "${classes}" | tr '\n' ' ')"
+others="$(awk -v c="${CLASS}" '$1 != c {print $1 " (" $2 ")"}' <<< "${classes}" | tr '\n' ' ')"
+ok=false
+[[ "${defaults}" == "${CLASS} " ]] && ok=true
+check "8 default class" "${ok}" "default: ${defaults:-none}; other classes: ${others:-none}"
+
+# ---------------------------------------------------------------- 9. clean-up
+step "Check 9: clean-up: namespace and PVs"
 kubectl delete namespace "${NS}" --wait=true --timeout="${CLEANUP_S}s" || true
 t0="$(mono_ns)"
 pvs="${PV_OF[*]:-}"
-vols="${VOL_OF[*]:-}"
-left_pv=""; left_vol=""
+left_pv=""
 while :; do
   left_pv=""
   for pv in ${pvs}; do
-    kubectl get pv "${pv}" >/dev/null 2>&1 && left_pv+=" ${pv}"
+    if kubectl get pv "${pv}" >/dev/null 2>&1; then left_pv+=" ${pv}"; fi
   done
-  left_vol=""
-  if [[ -n "${vols// /}" ]]; then
-    left_vol="$(aws ec2 describe-volumes --filters "Name=volume-id,Values=${vols// /,}" \
-      --query 'Volumes[].[VolumeId,State]' --output text | tr '\t\n' ': ')"
-  fi
-  [[ -z "${left_pv}" && -z "${left_vol// /}" ]] && break
+  [[ -z "${left_pv}" ]] && break
   now="$(mono_ns)"
   (( (now - t0) / 1000000000 < CLEANUP_S )) || break
-  echo "  left: PVs${left_pv:- none}; volumes ${left_vol:-none}; +$(secs "${t0}" "${now}") s"
+  echo "  left: PVs${left_pv}; +$(secs "${t0}" "${now}") s"
   sleep 10
 done
 ns_left="$(kubectl get namespace "${NS}" -o name 2>/dev/null || true)"
 ok=false
-[[ -z "${ns_left}" && -z "${left_pv}" && -z "${left_vol// /}" && -n "${vols// /}" ]] && ok=true
-check "7 clean-up" "${ok}" "namespace ${ns_left:-gone}; PVs${left_pv:- gone} (${pvs:-none recorded}); EBS volumes ${left_vol:-gone} (${vols:-none recorded}); +$(secs "${t0}" "$(mono_ns)") s"
+[[ -z "${ns_left}" && -z "${left_pv}" && -n "${pvs// /}" ]] && ok=true
+check "9 clean-up" "${ok}" "namespace ${ns_left:-gone}; PVs${left_pv:- gone} (${pvs:-none recorded}); +$(secs "${t0}" "$(mono_ns)") s"
 
 echo
 echo "evidence: docs/evidence/p5-s1/$(basename "${LOG}")"

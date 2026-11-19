@@ -283,3 +283,61 @@ Proves storage, placement and the API proxy on a fresh cluster. `lab_guard`, `us
 8. 4.8 and 4.9: also record AWS's own timestamps as a cross-check of the WSL clock, which drifted about 8% on 15 Nov: the cluster's and each node group's `createdAt` from `describe-*`, and for the destroy, the time the cluster stops being found. These are operational times, not measurements.
 9. Exit check 4: the anonymous pull from `public.ecr.aws` is a registry read, allowed in Phase A. Record "amd64 variant checked with `busybox --list`; arm64 present in the index". The arm64 variant is proven live by exit check 11.
 10. Tool checks: `eks-down.sh` checks `terraform`, `aws`, `kubectl`, `helm`, `jq`; `eks-smoke.sh` checks `aws`, `kubectl`, `jq`; `eks-leftovers.sh` checks `aws`, `jq`.
+
+### Correction 13 (19 Nov 2026): storage moves from the EBS CSI driver to local-path
+
+Why: the Lab node role has only AmazonEKSWorkerNodePolicy, AmazonEKS_CNI_Policy and
+AmazonEC2ContainerRegistryReadOnly. None allows ec2:CreateVolume or ec2:AttachVolume.
+The user's attempt to attach AmazonEBSCSIDriverPolicy was refused (AccessDenied,
+iam:AttachRolePolicy, no identity-based policy allows it). IRSA and Pod Identity need
+roles the lab will not let us create. Volumes therefore live on each node's root gp3
+volume through rancher local-path-provisioner. The IR's four fault classes (process
+kill, network delay, network partition, storage IO latency) remove no node, so
+node-bound data is acceptable. The chat records this as D220, a deviation from IR
+Figure 2.4.
+
+Changes:
+1. 4.2 and 4.6: remove aws-ebs-csi-driver from addon_versions in lab.tfvars.json,
+   from the variable declarations, and from the cluster root's add-ons. vpc-cni,
+   kube-proxy and coredns stay. Exit check 6 now fills three add-on versions.
+2. 4.6 launch template: add a root block device mapping, gp3, 40 GiB,
+   delete_on_termination true. Read the root device name of the EKS 1.36 AL2023 arm64
+   AMI (ami-07b95eb1fb13fdf89) with aws ec2 describe-images (read-only) instead of
+   assuming /dev/xvda. Keep the metadata hop limit at 2; note that storage no longer
+   needs it.
+3. 4.7: replace storageclass-gp3.yaml with infra/manifests/local-path-storage.yaml,
+   based on deploy/local-path-storage.yaml from rancher/local-path-provisioner v0.0.37.
+   Sandbox check, 19 Nov 2026: provisioner image
+   docker.io/rancher/local-path-provisioner:v0.0.37; helper image
+   docker.io/library/busybox (unpinned); StorageClass local-path,
+   WaitForFirstConsumer, reclaimPolicy Delete; path /opt/local-path-provisioner;
+   no default-class annotation. Edits:
+   a. pin the provisioner image by index digest; confirm the index lists linux/arm64;
+      report the digest;
+   b. set the helper image to the busybox already pinned for the smoke test:
+      public.ecr.aws/docker/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+   c. add storageclass.kubernetes.io/is-default-class: "true" to the StorageClass;
+   d. keep the upstream namespace local-path-storage.
+   Apply it wherever step 1 now applies storageclass-gp3.yaml, and report where that
+   is. Also report, read-only, which StorageClass kind uses today (name and
+   provisioner).
+4. eks-down.sh: after deleting PVCs, wait until their PVs are gone. There are no
+   separate EBS volumes to wait for. eks-leftovers.sh is unchanged: its EBS volume
+   check now catches node root volumes that outlive their instances.
+5. eks-smoke.sh:
+   - check 2: PVC Bound, StorageClass local-path, PV node affinity names the node the
+     pod runs on, and that node's zone label equals the pod's zone;
+   - new check, persistence: delete one pod, recreate it on the same PVC, read
+     index.html back unchanged. A Patroni process kill relies on exactly this;
+   - new check: exactly one StorageClass is marked default; record any other class
+     EKS created;
+   - check 6: record where the local-path-provisioner and CoreDNS pods run, instead
+     of the EBS CSI controller;
+   - clean-up (item 4): wait until the three PVs are gone; drop the describe-volumes
+     step.
+6. Run the Phase A checks on the changed files: fmt, validate in both roots,
+   shellcheck, the library tests, kubeconform -strict on local-path-storage.yaml.
+   One commit for this correction. Then stop and report. The user runs eks-up.sh
+   only after the chat reviews your report.
+
+Not changed: charts, values-local.yaml, the kind config, phase 4 scripts, data-layer.

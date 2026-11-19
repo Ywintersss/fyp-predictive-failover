@@ -1,4 +1,5 @@
-# One per zone. No storageClassName, so the default class (gp3) is exercised.
+# One per zone. No storageClassName, so the default class (local-path,
+# correction 13) is exercised. local-path does not enforce the size.
 # Placeholders: ${ZONE}
 apiVersion: v1
 kind: PersistentVolumeClaim

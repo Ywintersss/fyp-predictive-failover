@@ -68,6 +68,11 @@ variable "vpc_cidr" {
 }
 
 variable "addon_versions" {
-  description = "EKS add-on versions by add-on name."
+  description = "EKS add-on versions by add-on name: vpc-cni, kube-proxy, coredns (no aws-ebs-csi-driver, brief correction 13)."
   type        = map(string)
+
+  validation {
+    condition     = toset(keys(var.addon_versions)) == toset(["vpc-cni", "kube-proxy", "coredns"])
+    error_message = "addon_versions must hold exactly vpc-cni, kube-proxy and coredns."
+  }
 }
