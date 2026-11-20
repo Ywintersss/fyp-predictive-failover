@@ -131,3 +131,135 @@ To be read by the user.
 
 - Cluster root destroyed, `LEFTOVERS: NONE` at 08:51:41Z. Network root and the state bucket kept.
 - Exit check 14 fails, 15 passes with a caveat, 16 is incomplete for cycle 2's cold start. The tag `p5-s1-terraform` waits for the user's review; a fix for the storage step and a third cycle may be needed first.
+
+## 9. Cycle 3 (20 Nov 2026, after the fix in `379372f`)
+
+Sections 1 to 8 above are the cycle 2 record, kept as written in `61e32d6`.
+Cycle 3 ran after `379372f`: server-side apply with retries for the step 1
+EKS manifests, and the cold-start record written as soon as 5 nodes are Ready.
+The user ran `eks-up.sh` twice and `eks-down.sh`; Claude ran `eks-smoke.sh`
+once with the user's approval, and nothing else between up and down.
+
+### 9.1 Exit check 14: up, smoke, down back to back
+
+| Script | Verdict | Evidence |
+|---|---|---|
+| `eks-up.sh` | PASS: 13 added; 5 Ready arm64 nodes, roles and taints per D216; cold-start line written before storage; storage applied server-side on attempt 1 of 3; `local-path` the only default class; no `E1120` line | `c3-eks-up-1.txt`, `state-cluster-20261120T094809Z.json`, `cold-start.txt`, `aws-times-up-20261120T094831Z.txt` |
+| `eks-smoke.sh` | PASS, all ten checks; 13 server-side applies, every one on attempt 1; no `E1120` line | `smoke-20261120T095207Z.txt` |
+| `eks-down.sh` | PASS: 13 destroyed, no PVs at the down | `c3-down.txt`, `destroy.txt`, `down-pvs-20261120T095710Z.txt` (empty) |
+
+Leftovers, quoted from `eks-down.sh` at 2026-11-20T10:07:03Z: every count 0,
+
+```
+LEFTOVERS: NONE
+```
+
+Verdict: **PASS.** The only command between the first `eks-up.sh` and the
+smoke was the second `eks-up.sh`, which exit check 15 calls for.
+
+### 9.2 Exit check 15: a second eks-up.sh changes nothing and asks nothing
+
+From `c3-eks-up-2.txt`, straight after the first run and before the smoke:
+
+- network: `No changes. Your infrastructure matches the configuration.` then `network: no changes.`
+- cluster: `No changes. Your infrastructure matches the configuration.` then `cluster: no changes.`
+- Prompts: only `Continue? [yes/no]`, the session-timer question (correction 3).
+- `Cold start`: `cluster root unchanged: no cold-start line (brief Section 8 correction 7)`.
+- Storage: the 9 existing objects re-applied server-side on attempt 1, no conflict; `default StorageClass: local-path`.
+
+Verdict: **PASS.** Unlike cycle 2, the first run was complete.
+
+### 9.3 Exit check 16: cycles side by side
+
+Wall clock first, monotonic second, AWS cross-check third. Cycle 1's
+wall-clock fields stay "unrecorded". Cycle 2's cold start is reconstructed
+(section 9.4), not measured.
+
+| Measure | Cycle 1 (19 Nov) | Cycle 2 (20 Nov) | Cycle 3 (20 Nov) |
+|---|---|---|---|
+| Cold start, apply-to-Ready, wall clock | unrecorded | unrecorded | **979.7 s** |
+| Cold start, plan-to-Ready, wall clock | unrecorded | unrecorded | 992.0 s |
+| Cold start, apply-to-Ready, monotonic | 907.2 s | unrecorded | 979.0 s |
+| Cold start, plan-to-Ready, monotonic | 957.1 s | unrecorded | 991.4 s |
+| AWS cross-check: NAT gateway CreateTime to Ready | 1037.0 s | reconstructed: 1095 to 1143 s, about 1110 s | 968.6 s |
+| Destroy apply, wall clock | unrecorded | 484.6 s | 520.5 s |
+| Cluster gone after destroy start, wall clock | unrecorded | 486.1 s | 523.3 s |
+| Destroy apply, monotonic | 558.4 s | 484.6 s | 520.0 s |
+| Cluster gone after destroy start, monotonic | 559.8 s | 486.1 s | 522.8 s |
+| Cluster not found from | 11:54:20Z | 08:51:24Z | 10:06:41Z |
+
+AWS timestamps from the Terraform state, for comparison only (cluster
+`createdAt` to each event):
+
+| From cluster `createdAt` to | Cycle 1 | Cycle 2 | Cycle 3 |
+|---|---|---|---|
+| vpc-cni add-on `created_at` | 609 s | 836 s | 690 s |
+| coredns add-on `created_at` | 753 s | 966 s | 807 s |
+| cluster state saved | 774 s | 983 s | 825 s |
+| NAT CreateTime to cluster `createdAt` | 108 s | 112 s | 128 s |
+
+### 9.4 Cycle 2 cold start, reconstructed
+
+Read-only CloudTrail `lookup-events` (`c2-cloudtrail-reconstruct.txt`):
+cycle 2's `CreateNatGateway` was at 08:05:08Z (`nat-0c5bf4733c1ffb3ab`); its
+`CreateCluster` at 08:07:00Z matches the state's `created_at`. Cycle 3's
+CloudTrail `CreateNatGateway`, 09:32:16Z, matches the time `eks-up.sh`
+recorded itself, which supports the lookup.
+
+Cycle 2's Ready time is bounded from local evidence on the WSL wall clock: no
+earlier than 08:23:23Z (the cluster state save; the node wait runs after it)
+and no later than 08:24:11Z (the first `E1120` line of the storage step, which
+runs after the node wait). In cycle 3 Ready came 15 s after the state save.
+
+**Reconstructed:** NAT gateway CreateTime to Ready, cycle 2: 1095 s to 1143 s,
+about 1110 s with cycle 3's 15 s gap. No apply-to-Ready or monotonic figure
+can be reconstructed: the apply start was never stamped.
+
+### 9.5 Wall clock against monotonic
+
+| Span | Cycle 2 | Cycle 3 |
+|---|---|---|
+| Build, apply-to-Ready (about 16 min) | not recorded | 979.7 s against 979.0 s: gap 0.7 s (0.07%) |
+| Build, plan-to-Ready | not recorded | 992.0 s against 991.4 s: gap 0.6 s |
+| Destroy apply (about 8 to 9 min) | 484.6 s against 484.6 s: gap 0.0 s | 520.5 s against 520.0 s: gap 0.5 s |
+| Destroy to cluster gone | 486.1 s against 486.1 s: gap 0.0 s | 523.3 s against 522.8 s: gap 0.5 s |
+
+For OQ55: the wall clock and the monotonic clock agreed to within 0.7 s on
+every span in cycles 2 and 3, including a full build. Cycle 1's build lost
+about 130 s.
+
+### 9.6 Smoke, cycle 3
+
+| Check | Verdict | Note |
+|---|---|---|
+| 1, zone pods | PASS | Ready in 2.1 s (cycle 1: 2.5 s, cycle 2: 2.9 s) |
+| 2, volumes | PASS | |
+| 3, pod proxy | PASS | |
+| 4, taints | PASS | |
+| 5, untargeted | PASS | |
+| 6, placement | Recorded | see below |
+| 7, persistence | PASS | |
+| 8, default class | PASS | `gp2` recorded |
+| 9, instruments storage | PASS | Ready in 4.3 s (cycle 1: 4.5 s, cycle 2: 5.2 s) |
+| 10, clean-up | PASS | |
+
+Check 6: CoreDNS on db-a (`ip-10-40-10-221`) and db-c (`ip-10-40-45-159`),
+local-path-provisioner on db-b (`ip-10-40-26-226`). Same as cycle 2; cycle 1
+had CoreDNS on db-b and db-c and the provisioner on db-a. Recorded, not failed.
+
+### 9.7 Differences
+
+1. **Server-side apply** (first live test): all 14 applies of cycle 3 (1 in `eks-up.sh`, 13 in the smoke) succeeded on attempt 1; the second `eks-up.sh` re-applied 9 existing objects with no conflict. No `E1120` client-timeout line anywhere in cycle 3, against at least one in every earlier `eks-up.sh` and smoke run.
+2. **Node AMI release** `1.36.5-20261119`, as in cycle 2 (cycle 1: `1.36.5-20261112`). Kubelet `v1.36.5-eks-9adbfea`.
+3. **Unchanged:** Kubernetes 1.36, platform eks.19, add-on versions, launch template version 1, node repair off, network root.
+4. **Timings more than 10% apart:** cycle 3's NAT-to-Ready 968.6 s is 7% below cycle 1 (1037.0 s) and about 13% below cycle 2 (reconstructed, about 1110 s). Cluster `createdAt` to vpc-cni: 690 s, +13% against cycle 1, -17% against cycle 2. Destroy apply 520.5 s: -7% against cycle 1 (monotonic), +7% against cycle 2. NAT to cluster `createdAt` 128 s, +19% against cycle 1 (seconds-scale).
+5. **New IDs** (expected): cluster security group `sg-00ed53908984424ac`, NAT `nat-026e74f74a77bc389`, EIP `eipalloc-0ff98d7a9c6b0f76d`, launch template `lt-0a925edcfe34953cf`.
+
+### 9.8 Lab budget
+
+To be read by the user.
+
+### 9.9 State now
+
+- Cluster root destroyed, `LEFTOVERS: NONE` at 10:07:03Z. Network root and the state bucket kept.
+- Exit checks 14, 15 and 16 pass in cycle 3. The tag `p5-s1-terraform` waits for the user's confirmation.

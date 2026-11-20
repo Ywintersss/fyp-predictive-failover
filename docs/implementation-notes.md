@@ -700,3 +700,11 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - The server-side choice rests on the kind dry runs only; cycle 3 is its first live test.
 - `eks-up.sh` writes the cold-start record (wall clock, monotonic, NAT gateway cross-check) as soon as 5 nodes are Ready, before the storage step, so a later failure cannot lose it. A later failure still ends the script non-zero.
 - For step 2 (no code now): `bootstrap-eks.sh` may hit the same schema download through helm. Check how helm validates (install against upgrade of an existing release, and whether it fetches OpenAPI) before the step 2 brief names a flag (Q7).
+
+**Cycle 3 (20 Nov 2026):**
+- `eks-up.sh` (user): 13 added; cold start 979.7 s wall clock, 979.0 s monotonic, NAT CreateTime to Ready 968.6 s; storage server-side on attempt 1; no `E1120`. Second `eks-up.sh`: no changes, only the session-timer prompt; 9 existing objects re-applied server-side, no conflict.
+- `eks-smoke.sh` (Claude, approved): SMOKE: PASS 10/10, 13 server-side applies all on attempt 1 (`smoke-20261120T095207Z.txt`). Placement as cycle 2.
+- `eks-down.sh` (user): 13 destroyed; apply 520.5 s wall clock, 520.0 s monotonic; cluster gone 10:06:41Z; LEFTOVERS: NONE at 10:07:03Z.
+- Wall clock against monotonic: within 0.7 s on every cycle 2 and 3 span (OQ55).
+- Cycle 2 cold start reconstructed from CloudTrail `CreateNatGateway` 08:05:08Z (read-only lookup-events) and local bounds on Ready: 1095 to 1143 s, about 1110 s; labelled reconstructed.
+- Exit checks 14 to 16 pass in cycle 3. Stop 3 report `p5-s1-c.md` section 9.
