@@ -9,6 +9,7 @@
 #   vars.jq          a jq filter applied to base.tfvars.json (the settings file)
 #   repo-settings    optional: start from the committed lab.tfvars.json instead
 #   aws.out | aws.err + aws.rc   the fake's answer to sts get-caller-identity
+#   probe.err + probe.rc  optional: the fake's refusal of eks list-clusters
 #   expect           exit=<code>, calls=<number of aws calls>, and one or more
 #                    text=<fragment the output must contain>
 #

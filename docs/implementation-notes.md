@@ -662,3 +662,24 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - The user ran `eks-down.sh` (`b-c13-down.txt`). No Helm releases, no PVs (`down-pvs-20261119T114226Z.txt` empty). Cluster root: 13 destroyed; apply 558.4 s, cluster not found from 11:54:20Z (+559.8 s, WSL monotonic; `destroy.txt`). Network root kept. `eks-leftovers.sh` at 11:54:37Z: every count 0, `LEFTOVERS: NONE`.
 - A later read-only `eks-leftovers.sh` by Claude was refused (explicit deny in `voc-cancel-cred`): the lab session had ended. The user's run above is the record.
 - Lab budget after the down run: USD 0 of 50 on the lab page (19 Nov 2026). The page lags; re-read at the start of Phase C.
+
+## 2026-11-20 · P5-S1 · Phase B, correction 15
+
+**Item 1, cold start on the wall clock:**
+- Cycle 1's cold start is 1037 s: NAT gateway CreateTime 09:25:06Z (AWS) to 5 Ready nodes at 09:42:23Z (WSL wall clock). Stop 2 and correction 15 said about 1041 s; that was an arithmetic slip. Monotonic 907.2 s apply-to-Ready and 957.1 s plan-to-Ready are secondary: the monotonic clock lost about 130 s, most likely while the WSL VM was paused.
+- `lib/aws-lab.sh`: `wall_s` (`date -u +%s.%N`) and `wsecs`. `eks-up.sh` stamps both clocks at plan start, apply start and Ready; prints wall clock first, monotonic second, then the NAT gateway CreateTime-to-Ready cross-check; `cold-start.txt` lines carry `*_wall_s`, `*_mono_s` and `nat_created_to_ready_s`; `aws-times-up-*.txt` also holds the NAT gateway CreateTime. `eks-down.sh` stamps both clocks at destroy start, apply end and cluster gone; `destroy.txt` carries both.
+- The cycle 1 lines of `cold-start.txt` and `destroy.txt` were rewritten in the new format, wall-clock fields `unrecorded`.
+
+**Item 2, session-ended guard:**
+- Which call refused: on 19 Nov at 12:06:59Z (not 11:54Z; the user's run at 11:54:37Z passed), `sts get-caller-identity` succeeded and the first later call, `eks list-clusters`, was refused by an explicit deny in `voc-cancel-cred` (`c-session-ended.txt`).
+- `lab_guard` now probes `aws eks list-clusters --max-results 1` after the account check. `eks list-clusters` rather than `ec2 describe-regions` because it is the call proven refused in that state; every script that runs lab_guard needs EKS read access anyway. A `voc-cancel-cred` deny from sts or the probe dies with "Learner Lab session has ended: start the lab and paste fresh credentials into fyp-lab". Any other probe failure dies with the first lines of the error, the session name in assumed-role ARNs replaced by `<session>`. lab_guard now makes two read-only calls on success.
+- fake `aws` answers `eks list-clusters` (empty list, or `probe.err`/`probe.rc`). New scenarios 10 (sts passes, probe denied by voc-cancel-cred) and 11 (sts itself denied); scenarios 4 and 9 now expect 2 calls. 11/11 pass. shellcheck clean. Live lab_guard on 20 Nov: passes.
+
+**Item 3, operating rules:**
+- Start `eks-down.sh` with at least 25 minutes left on the session timer (the cycle 1 destroy took about 9.5 minutes of Terraform plus the leftovers wait).
+- If a session ends during an apply or destroy: start the lab, paste fresh credentials into `fyp-lab`, then before anything else check the state bucket for a leftover `.tflock` object (`aws s3api list-object-versions --bucket fyp-tfstate-548075865520 --prefix <root>/terraform.tfstate.tflock`) and tell the user. The user decides on `terraform force-unlock` and reruns `eks-down.sh`.
+
+**Item 4, Phase C start:**
+- `eks-leftovers.sh` at 07:42:14Z passed: LEFTOVERS: NONE. The credentials in `fyp-lab` were not the stale ones: `~/.aws/credentials` had been modified at 07:41:51Z. The refusal could not be repeated; the 19 Nov refusal is the record. Correction 5's "not testable live" is replaced by it.
+
+**Item 5:** lab budget after session 1: USD 1.50 of 50, as read 20 Nov (about 15:50 MYT); meter may lag. The USD 0 above was the 19 Nov reading, before the meter caught up. Tag `p5-s1-b-first-cycle` moved from `81121d7` to the correction 15 commit (never pushed).

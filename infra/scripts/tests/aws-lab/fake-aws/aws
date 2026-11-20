@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Fake aws CLI for the aws-lab.sh tests. Answers only
-# `sts get-caller-identity`, from the scenario in $FAKE_DIR:
-#   aws.out           printed on stdout, exit 0
-#   aws.err, aws.rc   printed on stderr, exit with that code
+# `sts get-caller-identity` and `eks list-clusters`, from the scenario in
+# $FAKE_DIR:
+#   aws.out           sts: printed on stdout, exit 0
+#   aws.err, aws.rc   sts: printed on stderr, exit with that code
+#   probe.err, probe.rc   eks list-clusters: printed on stderr, exit with that
+#                     code; without them it prints an empty list, exit 0
 # Every call is logged to $FAKE_DIR/calls with the profile and region it saw,
 # and whether AWS_ACCESS_KEY_ID was still set.
 set -u
@@ -16,6 +19,12 @@ case "$*" in
       exit "$(cat "${dir}/aws.rc" 2>/dev/null || echo 254)"
     fi
     cat "${dir}/aws.out" ;;
+  "eks list-clusters"*)
+    if [[ -f "${dir}/probe.err" ]]; then
+      cat "${dir}/probe.err" >&2
+      exit "$(cat "${dir}/probe.rc" 2>/dev/null || echo 254)"
+    fi
+    echo '{"clusters": []}' ;;
   *)
     echo "fake aws: unexpected call: $*" >&2
     exit 99 ;;

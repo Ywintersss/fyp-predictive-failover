@@ -22,9 +22,10 @@
 # kubeconfig file is missing but the cluster exists, it is written first, so
 # that the PVCs are never skipped by accident.
 #
-# Times: the destroy time is on the monotonic clock in WSL (operational, not a
-# measurement); beside it, the UTC time at which describe-cluster first
-# reports the cluster gone (brief Section 8 correction 8).
+# Times: the destroy time on the wall clock (date +%s.%N, UTC) first and the
+# WSL monotonic clock second, taken at the same points (brief Section 8
+# correction 15 item 1); beside them, the UTC time at which describe-cluster
+# first reports the cluster gone (correction 8). Operational, not measurements.
 #
 # Changes AWS: run it yourself, or approve it by name (brief Section 0 item 4).
 #
@@ -173,30 +174,32 @@ destroy_root() { # root question
     rm -f "${plan}"
     die "${root} not destroyed"
   fi
-  T_DESTROY="$(mono_ns)"
+  W_DESTROY="$(wall_s)"; T_DESTROY="$(mono_ns)"
   terraform -chdir="${TF_DIR}/${root}" apply -input=false "${plan}"
   rm -f "${plan}"
   DESTROYED=1
 }
 
-T_DESTROY=""; DESTROYED=0
+T_DESTROY=""; W_DESTROY=""; DESTROYED=0
 destroy_root cluster "Destroy cluster?"
 if [[ "${DESTROYED}" -eq 1 ]]; then
-  t_end="$(mono_ns)"
+  w_end="$(wall_s)"; t_end="$(mono_ns)"
   # Terraform already waits for the deletion; this only stamps the moment
   # describe-cluster agrees, for up to 10 min.
   while cluster_exists; do
     (( ($(mono_ns) - t_end) / 1000000000 < 600 )) || die "cluster still found 600 s after terraform destroy returned"
     sleep 5
   done
-  t_gone="$(mono_ns)"
-  gone_utc="$(date -u +%FT%TZ)"
+  w_gone="$(wall_s)"; t_gone="$(mono_ns)"
+  gone_utc="$(date -u -d "@${w_gone}" +%FT%TZ)"
+  w_apply="$(wsecs "${W_DESTROY}" "${w_end}")"
+  w_gone_s="$(wsecs "${W_DESTROY}" "${w_gone}")"
   d_apply="$(secs "${T_DESTROY}" "${t_end}")"
   d_gone="$(secs "${T_DESTROY}" "${t_gone}")"
-  echo "cluster destroy: apply ${d_apply} s; cluster not found from ${gone_utc} (+${d_gone} s)"
-  echo "(WSL monotonic clock: operational times, not measurements)"
-  printf '%s destroy_apply_s=%s cluster_gone_s=%s cluster_gone_utc=%s clock=wsl-monotonic\n' \
-    "$(date -u +%FT%TZ)" "${d_apply}" "${d_gone}" "${gone_utc}" >> "${EVID}/destroy.txt"
+  echo "cluster destroy: apply ${w_apply} s wall clock (${d_apply} s monotonic); cluster not found from ${gone_utc} (+${w_gone_s} s wall clock, +${d_gone} s monotonic)"
+  echo "(operational times, not measurements)"
+  printf '%s destroy_apply_wall_s=%s cluster_gone_wall_s=%s destroy_apply_mono_s=%s cluster_gone_mono_s=%s cluster_gone_utc=%s\n' \
+    "$(date -u +%FT%TZ)" "${w_apply}" "${w_gone_s}" "${d_apply}" "${d_gone}" "${gone_utc}" >> "${EVID}/destroy.txt"
   echo "appended to docs/evidence/p5-s1/destroy.txt"
 fi
 

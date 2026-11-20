@@ -14,7 +14,7 @@
 #   - exports EKS_KUBECONFIG=$HOME/.kube/fyp-eks.
 #
 # Functions: step, die, need_tools, lab_get, lab_guard, use_eks_kubeconfig,
-# mono_ns, secs, utc_stamp, confirm, tf_init.
+# mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init.
 #
 # Exit codes used by die/lab_guard: 1 failure, 3 placeholder left in LAB_VARS.
 
@@ -68,9 +68,30 @@ mono_ns()   { python3 -I -c 'import time; print(time.monotonic_ns())'; }
 secs()      { python3 -I -c 'import sys; print(f"{(int(sys.argv[2]) - int(sys.argv[1])) / 1e9:.1f}")' "$1" "$2"; }
 utc_stamp() { date -u +%Y%m%dT%H%M%SZ; }
 
+# Wall clock beside the monotonic one (brief Section 8 correction 15 item 1).
+# The monotonic clock stops while the WSL VM is paused (cycle 1 lost about
+# 130 s); the wall clock is stepped back to the host's time, so a span on it
+# covers the pause. Reports give wall-clock first, monotonic second.
+wall_s() { date -u +%s.%N; }
+wsecs()  { python3 -I -c 'import sys; print(f"{float(sys.argv[2]) - float(sys.argv[1]):.1f}")' "$1" "$2"; }
+
+# First three non-empty lines of an aws error, with the lab session name (the
+# student's name) cut from assumed-role ARNs.
+lab_redact() {
+  grep -v '^[[:space:]]*$' | head -n 3 | sed -E 's#(assumed-role/[^/ ]+/)[^ ]+#\1<session>#g'
+}
+
+# Dies if an aws error is the Learner Lab's end-of-session deny.
+lab_session_check() { # aws-output
+  if grep -q 'voc-cancel-cred' <<< "$1"; then
+    die "Learner Lab session has ended: start the lab and paste fresh credentials into ${LAB_PROFILE}"
+  fi
+}
+
 # Refuses (exit 3) while LAB_VARS holds a placeholder, then checks that the
-# credentials in the profile belong to the lab account. Makes no AWS call
-# other than sts get-caller-identity, which changes nothing.
+# credentials in the profile belong to the lab account and that the lab
+# session has not ended. Makes two read-only AWS calls: sts
+# get-caller-identity and eks list-clusters.
 lab_guard() {
   local left out rc account
   left="$(jq -r '[paths(scalars) as $p | select(getpath($p) | tostring | test("^(000000000000|FROM-STEP-0|FROM-PHASE-B)$")) | $p | map(tostring) | join(".")] | join(", ")' "${LAB_VARS}")"
@@ -81,15 +102,24 @@ lab_guard() {
   fi
   out="$(aws sts get-caller-identity --output json 2>&1)" && rc=0 || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
+    lab_session_check "${out}"
     if grep -qE 'ExpiredToken|RequestExpired|InvalidClientTokenId|UnrecognizedClientException|Unable to locate credentials|could not be found|token included in the request is (expired|invalid)' <<< "${out}"; then
       die "Learner Lab credentials in profile ${LAB_PROFILE} are missing or expired: paste fresh ones from AWS Details"
     fi
-    die "aws sts get-caller-identity failed (exit ${rc}): $(grep -v '^[[:space:]]*$' <<< "${out}" | head -n 3)"
+    die "aws sts get-caller-identity failed (exit ${rc}): $(lab_redact <<< "${out}")"
   fi
   account="$(jq -r '.Account // empty' <<< "${out}")"
   [[ -n "${account}" ]] || die "aws sts get-caller-identity returned no account"
   if [[ "${account}" != "${LAB_ACCOUNT_ID}" ]]; then
     die "profile ${LAB_PROFILE} is account ${account}, not the lab account ${LAB_ACCOUNT_ID}. No AWS change was made."
+  fi
+  # After a session ends, sts still answers but other calls are refused (seen
+  # 19 Nov 2026: eks:ListClusters, explicit deny in voc-cancel-cred). One
+  # read-only probe catches that before any work (correction 15 item 2).
+  out="$(aws eks list-clusters --max-results 1 --output json 2>&1)" && rc=0 || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    lab_session_check "${out}"
+    die "read-only probe aws eks list-clusters failed (exit ${rc}): $(lab_redact <<< "${out}")"
   fi
   echo "AWS: account ${account}, profile ${LAB_PROFILE}, region ${LAB_REGION}"
 }

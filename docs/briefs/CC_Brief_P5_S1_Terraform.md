@@ -382,3 +382,17 @@ Not changed: charts, values-local.yaml, the kind config, phase 4 scripts, data-l
    - the exit check 7 result;
    - the commit hash.
    Stop. The user runs eks-up.sh after the chat's go.
+
+### 19 Nov 2026, after Stop 2
+
+#### 15. Cold start on the wall clock, session-ended guard, operating rules
+
+Accepted after Stop 2. Lab budget used after session 1: USD 1.50 of 50, as read 20 Nov; meter may lag.
+
+1. Cold start. Cycle 1's figure is the wall-clock one: about 1041 s from the first resource's AWS CreateTime to 5 Ready nodes. The monotonic 907.2 s lost 134 s while the WSL VM was likely paused, so record it as secondary. From now on, eks-up.sh and eks-down.sh also take UTC wall-clock stamps (`date +%s.%N`) at the same points as `mono_ns`, and the report gives wall-clock first, monotonic second, and the AWS cross-check. Fix the Stop 2 report and `cold-start.txt` for cycle 1.
+2. lab_guard: when an AWS call fails with an explicit deny naming `voc-cancel-cred`, die with "Learner Lab session has ended: start the lab and paste fresh credentials into fyp-lab". Find out which call refused at 11:54Z (sts or a later one). If `sts get-caller-identity` still succeeds in that state, probe one read-only call inside lab_guard (for example `ec2 describe-regions`) so the guard catches it before any work. Add a fake-aws scenario for it; all scenarios must pass.
+3. Notes, operating rules (no code):
+   - start eks-down.sh with at least 25 minutes left on the session;
+   - if a session ends during an apply or destroy: start the lab, paste fresh credentials, check for a leftover `.tflock` object in the state bucket and tell the user before anything else; the user decides on force-unlock and reruns eks-down.sh.
+4. Phase C start: the fyp-lab credentials are still the stale ones from session 1. Run eks-leftovers.sh now and record the session-ended refusal (the exact error and which call produced it). This replaces correction 5's "not testable live". Do not ask the user for fresh credentials yet.
+5. One commit. Append correction 15 to Section 8. Update p5-s1-b.md with the budget figure and item 1, then tag p5-s1-b-first-cycle. Stop; the user pushes.

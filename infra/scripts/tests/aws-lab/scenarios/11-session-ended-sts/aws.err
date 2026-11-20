@@ -1,0 +1,2 @@
+
+An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:sts::111122223333:assumed-role/voclabs/user0000000=Student_Name is not authorized to perform: sts:GetCallerIdentity with an explicit deny in an identity-based policy: arn:aws:iam::111122223333:policy/voc-cancel-cred

@@ -11,10 +11,14 @@
 #      (correction 13); waits for the provisioner; exactly one default class
 #   7. cold-start time, when the cluster root actually applied
 #
-# Times are on the monotonic clock (D178) in WSL, which drifted about 8% on
-# 15 Nov, so they are operational times, not measurements. AWS's own
-# createdAt / modifiedAt are recorded beside them as a cross-check (brief
-# Section 8 correction 8).
+# Times are taken on two clocks at the same points (brief Section 8
+# correction 15 item 1): the wall clock (date +%s.%N, UTC) first, and the
+# monotonic clock (D178) second. In WSL the monotonic clock stops while the VM
+# is paused (cycle 1 lost about 130 s), so the wall-clock span is the
+# cold-start figure. AWS's own timestamps (the NAT gateway's CreateTime,
+# cluster createdAt, node groups' createdAt / modifiedAt) are recorded beside
+# them as a cross-check (correction 8). All are operational times, not
+# measurements.
 #
 # A second run with nothing to change asks only the session-timer question
 # (brief Section 8 correction 3).
@@ -53,7 +57,7 @@ aws s3api head-bucket --bucket "${LAB_STATE_BUCKET}" >/dev/null 2>&1 \
 echo "found"
 
 # ---------------------------------------------------------------- 3. terraform
-T_PLAN=""; T_APPLY=""; CLUSTER_APPLIED=0
+T_PLAN=""; T_APPLY=""; W_PLAN=""; W_APPLY=""; CLUSTER_APPLIED=0
 
 # Correction 14 items 2 and 3, read from the saved cluster plan (JSON):
 #   - prints each node group's node_repair_config and stops if any is enabled
@@ -93,7 +97,7 @@ plan_apply() { # root
     || { cat "${WORK}/init-${root}.log" >&2; die "terraform init failed in ${root}"; }
   echo "init: ok (state s3://${LAB_STATE_BUCKET}/${root}/terraform.tfstate)"
 
-  if [[ "${root}" == cluster ]]; then T_PLAN="$(mono_ns)"; fi
+  if [[ "${root}" == cluster ]]; then W_PLAN="$(wall_s)"; T_PLAN="$(mono_ns)"; fi
   rc=0
   terraform -chdir="${TF_DIR}/${root}" plan -input=false -compact-warnings \
     -var-file="${LAB_VARS}" -out="${plan}" -detailed-exitcode || rc=$?
@@ -115,7 +119,7 @@ plan_apply() { # root
         rm -f "${plan}"
         die "${root} not applied; nothing changed in it"
       fi
-      if [[ "${root}" == cluster ]]; then T_APPLY="$(mono_ns)"; fi
+      if [[ "${root}" == cluster ]]; then W_APPLY="$(wall_s)"; T_APPLY="$(mono_ns)"; fi
       terraform -chdir="${TF_DIR}/${root}" apply -input=false "${plan}"
       rm -f "${plan}"
       terraform -chdir="${TF_DIR}/${root}" state pull > "${EVID}/state-${root}-$(utc_stamp).json"
@@ -153,7 +157,7 @@ while :; do
   echo "  ${ready}/${NODES_WANTED} Ready, +$(secs "${t0}" "${now}") s"
   sleep 10
 done
-T_READY="$(mono_ns)"
+W_READY="$(wall_s)"; T_READY="$(mono_ns)"
 kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/arch,fyp.io/role
 echo
 echo "Taints:"
@@ -175,22 +179,39 @@ echo "default StorageClass: ${defaults}"
 # ---------------------------------------------------------------- 7. cold start
 step "Cold start"
 if [[ "${CLUSTER_APPLIED}" -eq 1 ]]; then
+  apply_w="$(wsecs "${W_APPLY}" "${W_READY}")"
+  plan_w="$(wsecs "${W_PLAN}" "${W_READY}")"
   apply_s="$(secs "${T_APPLY}" "${T_READY}")"
   plan_s="$(secs "${T_PLAN}" "${T_READY}")"
   tf_ver="$(terraform version -json | jq -r .terraform_version)"
   prov_ver="$(terraform -chdir="${TF_DIR}/cluster" version -json | jq -r '.provider_selections["registry.terraform.io/hashicorp/aws"] // "unknown"')"
-  stamp="$(date -u +%FT%TZ)"
-  echo "apply-to-Ready ${apply_s} s (the cold-start figure); plan-to-Ready ${plan_s} s (includes the time at the prompt)"
-  echo "(WSL monotonic clock: operational times, not measurements)"
-  printf '%s apply_to_ready_s=%s plan_to_ready_s=%s terraform=%s aws_provider=%s clock=wsl-monotonic\n' \
-    "${stamp}" "${apply_s}" "${plan_s}" "${tf_ver}" "${prov_ver}" >> "${EVID}/cold-start.txt"
+  stamp="$(date -u -d "@${W_READY}" +%FT%TZ)"
+
+  # AWS cross-check: the NAT gateway is the cluster root's first resource with
+  # an AWS creation time; from it to Ready on the wall clock.
+  nat_created="$(aws ec2 describe-nat-gateways \
+    --filter "Name=tag:Name,Values=${LAB_CLUSTER}" Name=state,Values=available \
+    --query 'NatGateways[0].CreateTime' --output text 2>/dev/null || echo None)"
+  if [[ -n "${nat_created}" && "${nat_created}" != None ]]; then
+    aws_s="$(wsecs "$(date -u -d "${nat_created}" +%s.%N)" "${W_READY}")"
+  else
+    aws_s=unknown
+  fi
+
+  echo "apply-to-Ready ${apply_w} s wall clock (the cold-start figure), ${apply_s} s monotonic"
+  echo "plan-to-Ready ${plan_w} s wall clock, ${plan_s} s monotonic (includes the time at the prompt)"
+  echo "AWS cross-check: NAT gateway CreateTime ${nat_created} to Ready ${aws_s} s"
+  echo "(operational times, not measurements)"
+  printf '%s apply_to_ready_wall_s=%s plan_to_ready_wall_s=%s apply_to_ready_mono_s=%s plan_to_ready_mono_s=%s nat_created_to_ready_s=%s terraform=%s aws_provider=%s\n' \
+    "${stamp}" "${apply_w}" "${plan_w}" "${apply_s}" "${plan_s}" "${aws_s}" "${tf_ver}" "${prov_ver}" >> "${EVID}/cold-start.txt"
   echo "appended to docs/evidence/p5-s1/cold-start.txt"
 
-  # AWS's own timestamps, as a cross-check of the WSL clock (correction 8).
+  # AWS's own timestamps, as a cross-check of the WSL clocks (correction 8).
   aws_times="${EVID}/aws-times-up-$(utc_stamp).txt"
   {
     echo "# eks-up.sh ${stamp}: AWS timestamps (operational times, not measurements)"
     echo "wsl_utc_ready=${stamp}"
+    echo "nat_gateway createTime=${nat_created}"
     echo "cluster ${LAB_CLUSTER} createdAt=$(aws eks describe-cluster --name "${LAB_CLUSTER}" --query cluster.createdAt --output text)"
     for ng in $(aws eks list-nodegroups --cluster-name "${LAB_CLUSTER}" --query 'nodegroups[]' --output text); do
       aws eks describe-nodegroup --cluster-name "${LAB_CLUSTER}" --nodegroup-name "${ng}" \
