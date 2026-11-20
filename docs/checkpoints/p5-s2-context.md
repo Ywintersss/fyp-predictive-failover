@@ -1173,3 +1173,323 @@ this test. Two points remain:
 - `loadgen-run.sh:56` `EV_TAG="p4s7"` and the "kind timings" text (R6).
 - Where `environment`, `instance_type`, `node_ami_release` and
   `kubernetes_version` go (K.3).
+
+---
+
+## T. kubectl schema downloads (follow-up, 20 Nov 2026)
+
+Same rules as Section S. Read-only in the repository, no credentialed AWS
+call, `fyp` not touched. kubectl v1.36.2 (client), kind v0.33.0, node
+v1.36.4.
+
+### T.1 Every kubectl verb and flag combination in the eleven scripts
+
+Paths are under `infra/scripts/`. "pod proxy" and "service proxy" mean a
+`/api/v1/namespaces/<ns>/{pods,services}/<name>:<port>/proxy/...` path.
+`config current-context` makes no request (T.3, case c01).
+
+| # | Combination | file:line |
+|---|---|---|
+| 1 | `config current-context` | `bootstrap-local.sh:106`, `create-secrets.sh:23`, `create-wallet-secrets.sh:43`, `loadgen-run.sh:174`, `loadgen-run.sh:214`, `pre-run-gate.sh:65`, `gate-snapshot.sh:118`, `routing-check.sh:78`, `switchover.sh:64`, `db-reset.sh:55`, `wallet-check.sh:77` |
+| 2 | `wait --for=condition=Ready nodes --all --timeout=180s` | `bootstrap-local.sh:108` |
+| 3 | `-n NS rollout status statefulset/X --timeout=Ns` | `bootstrap-local.sh:124`, `:125`, `:160`, `:215` |
+| 4 | `-n NS rollout status deployment/X --timeout=300s` | `bootstrap-local.sh:161`, `:173`, `:190`, `:191`, `:203` |
+| 5 | `get --raw` pod proxy | `bootstrap-local.sh:133`, `pre-run-gate.sh:74`, `pre-run-gate.sh:88`, `gate-snapshot.sh:77`, `gate-snapshot.sh:93`, `routing-check.sh:153`, `switchover.sh:74` |
+| 6 | `get --raw` service proxy | `loadgen-run.sh:158` |
+| 7 | `apply -f <namespace manifest>` (client-side) | `bootstrap-local.sh:165`, `:177`, `create-secrets.sh:26`, `create-grafana-secret.sh:20`, `create-wallet-secrets.sh:46` |
+| 8 | `-n NS get secret NAME` (table, to /dev/null) | `create-secrets.sh:29`, `create-grafana-secret.sh:22`, `create-wallet-secrets.sh:71` |
+| 9 | `-n NS create secret generic NAME --from-file=K=F ...` | `create-secrets.sh:43`, `create-grafana-secret.sh:34` |
+| 10 | `-n NS label secret NAME k=v` | `create-secrets.sh:47` |
+| 11 | `-n NS get secret NAME -o go-template=...` | `create-wallet-secrets.sh:62`, `loadgen-run.sh:129`, `routing-check.sh:98`, `routing-check.sh:104`, `wallet-check.sh:105` |
+| 12 | `-n NS create secret generic NAME --from-file... --dry-run=client -o yaml` | `create-wallet-secrets.sh:126` |
+| 13 | `label --local -f - -o yaml k=v` | `create-wallet-secrets.sh:127` |
+| 14 | `-n NS create secret generic NAME --from-file... --dry-run=client -o go-template=...` | `create-wallet-secrets.sh:135` |
+| 15 | `create -f FILE` (a Secret) | `create-wallet-secrets.sh:139` |
+| 16 | `replace -f FILE` (a Secret) | `create-wallet-secrets.sh:145` |
+| 17 | `-n NS exec POD -- CMD` | `loadgen-run.sh:180` and `:260` (via `lg`, `:114`), `gate-snapshot.sh:54` (under `timeout`), `gate-snapshot.sh:130`, `db-reset.sh:69` |
+| 18 | `-n NS exec -i POD -- CMD` (stdin) | `loadgen-run.sh:232` (via `lg -i`) |
+| 19 | `-n NS exec -i POD -c C -- sh -c ...` (stdin) | `loadgen-run.sh:131`, `routing-check.sh:124` |
+| 20 | `-n NS exec POD -c C -- patronictl switchover ...` | `switchover.sh:102` (run at `:114`) |
+| 21 | `-n NS get pods -l L --field-selector=status.phase=Running -o go-template=...` | `loadgen-run.sh:125`, `pre-run-gate.sh:84` (under `timeout`), `gate-snapshot.sh:89`, `routing-check.sh:91`, `routing-check.sh:148` |
+| 22 | `-n NS get pods [-l L] -o go-template=...` | `loadgen-run.sh:200`, `routing-check.sh:83`, `wallet-check.sh:111` |
+| 23 | `-n NS get deployment X -o jsonpath=...` | `loadgen-run.sh:157` |
+| 24 | `-n NS get pod X -o jsonpath=` with a `[?()]` filter | `loadgen-run.sh:178` |
+| 25 | `-n NS get cronjob X -o jsonpath=...` | `gate-snapshot.sh:111` |
+| 26 | `-n NS get pods -o json` | `loadgen-run.sh:207` |
+| 27 | `-n NS get jobs -l L -o json` | `gate-snapshot.sh:112`, `db-reset.sh:61`, `db-reset.sh:114` |
+| 28 | `-n NS get job X -o json` | `db-reset.sh:83`, `db-reset.sh:92` |
+| 29 | `-n NS get deploy X -o json` | `wallet-check.sh:80` |
+| 30 | `-n NS get deployments -o custom-columns=...`, `get pods -l L -o custom-columns=...` | `gate-snapshot.sh:103`, `gate-snapshot.sh:106` |
+| 31 | `get nodes -L topology.kubernetes.io/zone` | `gate-snapshot.sh:120` |
+| 32 | `-n NS get pods -l L -o wide` | `gate-snapshot.sh:121` |
+| 33 | `-n NS get pods -l L -o name` | `wallet-check.sh:147` |
+| 34 | `-n NS get cronjob X` (table, to /dev/null) | `db-reset.sh:76` |
+| 35 | `-n NS create job X --from=cronjob/Y` | `db-reset.sh:82` |
+| 36 | `-n NS logs job/X` | `db-reset.sh:103` |
+| 37 | `-n NS logs POD --since-time=T --timestamps` | `routing-check.sh:283` |
+| 38 | `-n NS cp -c C POD:/path DEST` | `loadgen-run.sh:271` |
+| 39 | `-n NS delete job A B ... --ignore-not-found` | `db-reset.sh:119` |
+| 40 | `-n NS delete pod X --ignore-not-found --wait=false` | `wallet-check.sh:66` |
+| 41 | `-n NS delete pod X --ignore-not-found --wait=true` | `wallet-check.sh:145` |
+| 42 | `run X -n NS --image=I --restart=Never --rm -i --quiet --labels=... --override-type=strategic --overrides=JSON --command -- ...` (stdin) | `wallet-check.sh:124` |
+
+Not executed by any script: `port-forward` and
+`get secret -o jsonpath` at `bootstrap-local.sh:227`, `:228` and `:230`.
+They are `echo` text for the operator, like `kubectl ... exec ... loadgen
+stop` at `loadgen-run.sh:99` and the hint at `create-secrets.sh:51`.
+`helm` calls are not listed; Section S covers them.
+
+### T.2 Sandbox and method
+
+- **Clusters before:** `kind get clusters` -> `fyp`.
+- **Created:** `kind create cluster --name helm-schema-sandbox --kubeconfig <scratchpad>/kc/admin.yaml --image kindest/node@sha256:099e0493...` (the cached `fyp` image, nothing pulled). 36.1 s; node Ready on v1.36.4.
+- **Fixtures**, in throwaway namespace `t-probe`, created with a separate
+  setup cache that no case used:
+  - Deployment and Service `web`: busybox `httpd` on 8080, with a file
+    under `/runs/r1` for `cp`;
+  - a suspended CronJob `cj` for `create job --from`;
+  - two bare pods for the two `delete pod` cases.
+  - The busybox image is the public.ecr.aws reference from G.3, pulled
+    anonymously by the sandbox node.
+  - Namespaces `t-new`, `t-new2`, `t-new3` were created by the apply cases.
+  - The Secret contents were the literal strings `dummy-a` and `dummy-b`.
+- **Per case:** fresh `KUBECACHEDIR` and `HOME` in a new directory,
+  `KUBECONFIG` = the private sandbox kubeconfig, `kubectl -v=7` (the -v=6
+  request lines plus each request's `Accept` header). Every round trip
+  appears as a `"Request" verb=... url=...` line with a matching
+  `"Response" status=...` line.
+- **Forwarder:** used only for the warm-cache test (T.5). -v=7 hid no
+  request: its request lists matched the forwarder's for that test.
+- **Bytes:** -v=7 logs no sizes. Each `/openapi/` path seen was fetched again
+  with curl and the sandbox client certificate, with
+  `Accept-Encoding: identity` and then `gzip`. The server sent the same
+  bytes both times (no `Content-Encoding`), so the size is the wire size.
+  - `GET /openapi/v3`: **10,203 B**, `Cache-Control: no-cache, private`.
+  - `GET /openapi/v3/api/v1?hash=B6B6A956...`: **1,591,581 B**,
+    `Cache-Control: public, immutable`.
+  - Total per cold-cache call: **1,601,784 B**. Every object in these
+    cases is core `v1`, so no other group's document was fetched. An
+    `apps/v1` object would add that group's document (711,332 B, S.4).
+- **No case requested `/openapi/v2`** (0 of 48 case logs).
+
+### T.3 Results, one run per combination
+
+"openapi" is the number of `/openapi/` requests; when it is 2 they are
+always `GET /openapi/v3` and `GET /openapi/v3/api/v1?hash=...` (both 200),
+1,601,784 B in total. The T.1 row each case stands for is given.
+
+| Case | Command as run (in `t-probe` unless named) | T.1 row | rc | Requests | openapi |
+|---|---|---|---|---|---|
+| c01 | `config current-context` | 1 | 0 | 0 | 0 |
+| c02 | `apply -f ns.yaml` (namespace `t-new`, new) | 7 | 0 | 6 | **2** |
+| c03 | `apply -f ns.yaml` again (exists, unchanged) | 7 | 0 | 5 | **2** |
+| c04 | `apply -f ns2.yaml` (exists, label changed) | 7 | 0 | 6 | **2** |
+| c05 | `get secret s1` (not there yet) | 8 | 1 | 4 | 0 |
+| c06 | `create secret generic s1 --from-file=a-key=a --from-file=b-key=b` | 9 | 0 | 1 | 0 |
+| c07 | `label secret s1 app.kubernetes.io/part-of=data-layer` | 10 | 0 | 4 | 0 |
+| c08 | `get secret s1 -o go-template=...` | 11 | 0 | 3 | 0 |
+| c09 | `create secret generic s2 --from-file=... --dry-run=client -o yaml` | 12 | 0 | 0 | 0 |
+| c10 | the same with `-o go-template=...` | 14 | 0 | 0 | 0 |
+| c11 | `label --local -f - -o yaml k=v` (stdin from c09) | 13 | 0 | 0 | 0 |
+| c12 | `create -f s2.yaml` (output of c11) | 15 | 0 | 5 | **2** |
+| c13 | `replace -f s2.yaml` (data changed) | 16 | 0 | 6 | **2** |
+| c14 | `get cronjob cj` | 34 | 0 | 3 | 0 |
+| c15 | `get cronjob cj -o jsonpath=...` | 25 | 0 | 3 | 0 |
+| c16 | `create job j1 --from=cronjob/cj` | 35 | 0 | 4 | 0 |
+| c17 | `get job j1 -o json` | 28 | 0 | 3 | 0 |
+| c18 | `get jobs -l ... -o json` | 27 | 0 | 3 | 0 |
+| c19 | `wait --for=condition=Ready nodes --all --timeout=180s` | 2 | 0 | 4 | 0 |
+| c20 | `logs job/j1` | 36 | 0 | 5 | 0 |
+| c21 | `rollout status deployment/web --timeout=60s` | 4 | 0 | 4 | 0 |
+| c22 | `get deployment web -o jsonpath={.status.readyReplicas}` | 23 | 0 | 3 | 0 |
+| c23 | `get pod P -o jsonpath={.status.conditions[?(@.type=="Ready")].status}` | 24 | 0 | 3 | 0 |
+| c24 | `get pods -o json` | 26 | 0 | 3 | 0 |
+| c25 | `get pods -l app=web --field-selector=status.phase=Running -o go-template=...` | 21, 22 | 0 | 3 | 0 |
+| c26 | `get deploy web -o json` | 29 | 0 | 3 | 0 |
+| c27 | `get deployments -o custom-columns=...` | 30 | 0 | 3 | 0 |
+| c28 | `get nodes -L topology.kubernetes.io/zone` | 31 | 0 | 3 | 0 |
+| c29 | `get pods -l app=web -o wide` | 32 | 0 | 3 | 0 |
+| c30 | `get pods -l app=web -o name` | 33 | 0 | 3 | 0 |
+| c31 | `get --raw` pod proxy | 5 | 0 | 1 | 0 |
+| c32 | `get --raw` service proxy (`web:http`) | 6 | 0 | 1 | 0 |
+| c33 | `exec P -- echo hi` | 17, 20 | 0 | 4 | 0 |
+| c34 | `exec -i P -c web -- sh -c cat` (stdin) | 18, 19 | 0 | 4 | 0 |
+| c35 | `cp -c web P:/runs/r1 ./dest` | 38 | 0 | 2 | 0 |
+| c36 | `logs P --since-time=2026-01-01T00:00:00Z --timestamps` | 37 | 0 | 4 | 0 |
+| c37 | `run t-run --image=busybox... --restart=Never --rm -i --quiet --labels=... --override-type=strategic --overrides=JSON --command -- sh -c cat` (stdin) | 42 | 0 | 9 | 0 |
+| c38 | `port-forward svc/web 18200:8080`, one curl, then killed | (echo text only) | 143 (killed, as intended) | 6 | 0 |
+| c39 | `delete job j1 --ignore-not-found` | 39 | 0 | 4 | 0 |
+| c40 | `delete pod t-del1 --ignore-not-found --wait=false` | 40 | 0 | 3 | 0 |
+| c41 | `delete pod t-del2 --ignore-not-found --wait=true` | 41 | 0 | 5 | 0 |
+
+Rows 3 (`rollout status statefulset/X`) and 20 (`exec ... patronictl`)
+were not run separately. Rows 4 and 17 use the same request path (a GET of
+the object, then a watch or an exec upgrade) for a different resource or
+command, and neither showed an `/openapi/` request.
+
+Notes on the request lists:
+
+- **Only `-f` with a server write downloads the schema:** `apply -f`,
+  `create -f` and `replace -f`. `create secret generic` with flags (c06),
+  `label` (c07), `create job --from` (c16) and `run --overrides` (c37) do
+  not. The two `/openapi/` requests come first, before discovery, and the
+  write carries `fieldValidation=Strict`.
+- `--dry-run=client` and `--local` (c09 to c11) make no request at all.
+- `wait` and `rollout status` GET the object, then open one watch
+  (`watch=true&sendInitialEvents=true`). `run --rm -i` opens two watches,
+  reads the log, attaches (101), then GETs and DELETEs the pod.
+- `exec`, `cp` and `port-forward` GET the pod (or Service, then pods), then
+  upgrade (`101 Switching Protocols`). `cp` is `exec tar cf - /runs/r1`.
+- `get --raw` makes exactly one request: no discovery.
+
+### T.4 `--validate=false` on the cases that downloaded
+
+Fresh objects, so each case has the same starting state as its original:
+namespace `t-new2` for the apply cases, Secret `s3` for create and replace.
+
+| Case | Command | openapi | Write sent |
+|---|---|---|---|
+| v02 | `apply --validate=false -f` (namespace new) | **0** | `POST ...?fieldManager=kubectl-client-side-apply&fieldValidation=Ignore` |
+| v03 | `apply --validate=false -f` (exists, unchanged) | **2** | none (unchanged) |
+| v04 | `apply --validate=false -f` (exists, label changed) | **2** | `PATCH ...?fieldManager=kubectl-client-side-apply&fieldValidation=Ignore` |
+| v12 | `create --validate=false -f` (Secret) | **0** | `POST ...?fieldManager=kubectl-create&fieldValidation=Ignore` |
+| v13 | `replace --validate=false -f` (Secret) | **0** | `PUT ...?fieldManager=kubectl-replace&fieldValidation=Ignore` |
+
+In v03 and v04 the `/openapi/` requests come after the GET of the existing
+object, not first. So:
+
+- **`--validate=false` stops the download for `create -f`, `replace -f`
+  and client-side `apply -f` of a new object.**
+- **It does not stop it for client-side `apply -f` of an object that
+  exists, changed or not.** That matches the step 1 note at
+  `lib/aws-lab.sh:163-164`. On a second run of the bootstrap, all five
+  namespaces exist.
+- `--validate=false` also changes what the server is asked to do:
+  `fieldValidation=Ignore` instead of `Strict`. Unknown or duplicate fields
+  are dropped silently instead of being rejected.
+
+Server-side apply of the same namespace manifest, for comparison (not one
+of the scripts' combinations):
+
+| Case | Command | openapi |
+|---|---|---|
+| s02 | `apply --server-side -f` (namespace `t-new3`, new) | **2** |
+| s03 | `apply --server-side -f` (exists) | **2** |
+| s04 | `apply --server-side --validate=false -f` (exists) | **0** (`PATCH ...?fieldManager=kubectl&fieldValidation=Ignore&force=false`) |
+| s05 | `apply --server-side -f` on `t-new`, last applied client-side | **2**, then four PATCHes migrating the field managers |
+| w01 | `apply --server-side --validate=warn -f` (exists) | **2** |
+
+- **`--server-side` alone still downloads `/openapi/v3`.** The download is
+  removed by `--validate=false`, with or without `--server-side`.
+- The comment at `lib/aws-lab.sh:161-162` says "--server-side: the server
+  computes the patch, so kubectl fetches no schema". As measured here,
+  `eks_apply` fetches no schema because of its `--validate=false`. Without
+  it, `--server-side` would fetch one. (Measured without
+  `--field-manager=fyp-eks --force-conflicts`.)
+- `--validate=warn` still downloads.
+- **s05:** switching an existing client-side-applied object to server-side
+  apply sends three extra PATCHes the first time, to move field ownership.
+
+### T.5 Warm cache
+
+Two client-side `apply -f ns.yaml` (namespace exists) in a row with the
+same `KUBECACHEDIR`, through `kubectl proxy` and the logging forwarder:
+
+```
+run 1: GET /openapi/v3 200 10203 B; GET /openapi/v3/api/v1?hash=... 200 1591581 B;
+       GET /api 7052 B; GET /apis 18189 B; GET /api/v1/namespaces/t-new 1030 B
+run 2: GET /openapi/v3 200 10203 B; GET /api/v1/namespaces/t-new 1030 B
+```
+
+- With a warm cache, the 1.59 MB document comes from the disk cache under
+  `KUBECACHEDIR/http/`, because its response is `public, immutable` and
+  keyed by `hash`. Only the 10 KB index goes over the network.
+- -v=7 still logs `GET /openapi/v3/api/v1` on run 2 (8 ms), so -v=6/7
+  alone cannot tell a cache hit from a download.
+- The scripts use the default cache, `~/.kube/cache`, which is per API
+  server address. So a schema download happens on the first such call
+  against a new EKS endpoint, and again whenever the server's document hash
+  changes. The step 1 timeout (D221) was a cold-cache download.
+
+### T.6 Clean-up
+
+- `kubectl proxy` and the forwarder were stopped.
+- `kind delete cluster --name helm-schema-sandbox` -> `Deleted nodes:
+  ["helm-schema-sandbox-control-plane"]`. No container named `*sandbox*`
+  is left.
+- The scratchpad directory with the kubeconfigs, the extracted sandbox
+  client certificate, caches and logs was removed.
+- **Clusters after:** `kind get clusters` -> `fyp`, the same as before.
+- `~/.kube/config` mtime is unchanged at 2026-11-20 17:15:25 +0800.
+
+### T.7 Answer
+
+| Combination | Downloads the schema | Stopped by `--validate=false` |
+|---|---|---|
+| `apply -f`, object new (T.1 row 7) | yes, `/openapi/v3` + group doc, 1,601,784 B cold | **yes** |
+| `apply -f`, object exists (T.1 row 7, every rerun) | yes, same bytes | **no** |
+| `create -f` (row 15) | yes, same bytes | **yes** |
+| `replace -f` (row 16) | yes, same bytes | **yes** |
+| every other row in T.1 | no | n/a |
+
+No combination requests `/openapi/v2`. On the five namespace applies,
+three ways remove the download in every case tested: `apply --server-side
+--validate=false` (s04, the `eks_apply` method), `create --validate=false
+-f` when the object is absent (v12), or a warm cache (T.5, which keeps
+only the 10 KB index). Each `--validate=false` changes the write to
+`fieldValidation=Ignore`.
+
+## U. Two run-path reads
+
+### U.a Can the two Ingress templates be turned off?
+
+**No. Neither has a values key that turns it off.**
+
+- `infra/charts/wallet/templates/ingress.yaml:1-14`: `{{- include
+  "wallet.guards" . -}}`, then `apiVersion: networking.k8s.io/v1`, `kind:
+  Ingress` and `ingressClassName: traefik` with no `{{ if }}` around any
+  of it. The guards (`wallet/templates/_helpers.tpl:8-19`) check the
+  namespace, the image digest and `dbReset.replicas` only.
+- `infra/charts/loadgen/templates/ingress.yaml:1-16`: the same shape,
+  `{{- include "loadgen.guards" . -}}` then the Ingress `loadgen-status`,
+  no `{{ if }}`. The guards (`loadgen/templates/_helpers.tpl:6-13`) check
+  the namespace and the image digest only.
+- `grep -n -i 'ingress\|traefik'` over `wallet/values*.yaml` and
+  `loadgen/values*.yaml` finds nothing.
+- The class name `traefik` is hard-coded at `wallet/templates/ingress.yaml:14`
+  and `loadgen/templates/ingress.yaml:16`.
+
+### U.b kubectl calls between `loadgen start` returning and the copy-out
+
+`infra/scripts/loadgen-run.sh` runs under `set -euo pipefail` (`:47`).
+`loadgen start` returns at `:232-233`; the copy-out is `:271`.
+
+| Line | Call | What a failure does |
+|---|---|---|
+| `:234` | none (`mono_ns`, python3) | |
+| `:235` | none (run ID check) | `die`, but only if the start returned a malformed ID |
+| `:241` (steady) | `routing-check.sh steady` in the background; its kubectl calls (T.1 rows 1, 5, 11, 19, 21, 22, 37) run in that child | recorded in `SIDE_RC` at `:277`, after the copy-out; no `die` |
+| `:247` (switchover) | none (`sleep 120`) | |
+| `:249-252` (switchover) | `switchover.sh` under `set +e`; its kubectl calls (rows 1, 5, 20) | recorded in `SIDE_RC`; no `die` |
+| `:260` | `lg POD -- loadgen status` = `kubectl -n experiment exec loadgen-0 -- loadgen status` (row 17), every `POLL_S=2` s | `2>/dev/null \|\| echo '{}'`: the failure is replaced by `{}`, the state is not `idle`, and the loop polls again |
+| `:265` | none | `die "run ... has not ended ..."` once `mono_ns` passes `deadline` (`:258`: `T_START + (SECONDS + END_MARGIN_S) s`, `END_MARGIN_S=120` at `:59`) |
+| `:270` | none | `die` if `docs/evidence/runs/<run_id>` already exists |
+| `:271` | `kubectl -n experiment cp -c loadgen loadgen-0:/runs/<run_id> DEST` (row 38) | not wrapped: under `set -e` one failure exits the script at `:271` (EXIT trap only), with no retry; nothing after it runs |
+
+So:
+
+- **One failed status poll cannot reach a `die` by itself.** It turns into
+  `{}` and the next poll comes 2 s later. The only `die` in the loop is the
+  deadline at `:265`, which needs the run to look not-idle on every poll
+  until `SECONDS + 120 s` after `T_START`.
+- **Two exceptions:**
+  - A single poll that **hangs** rather than fails. `kubectl exec` there
+    has no `timeout` and no `--request-timeout`. If it returns, failed,
+    only after the deadline, the next line it reaches is `:265`, and that
+    one failure leads to `die` and skips the copy-out.
+  - The **copy-out itself** (`:271`): a single failure of `kubectl cp`
+    ends the script there.
+- When `die` or `:271` ends the script, the run's files stay in the pod at
+  `/runs/<run_id>` (`loadgen-run.sh:27` header).
+- Nothing else between `:233` and `:271` can `die` on a kubectl failure:
+  the side scripts' exits are recorded, not acted on.
