@@ -7,9 +7,10 @@
 #      after confirm, and only when the plan has changes
 #   4. kubeconfig at $HOME/.kube/fyp-eks (context fyp-eks), mode 600
 #   5. waits up to 15 min for 5 Ready nodes; prints zones, arch, roles, taints
-#   6. applies local-path-provisioner and its StorageClass local-path
+#   6. cold-start time, when the cluster root actually applied, written as
+#      soon as the nodes are Ready, before storage
+#   7. applies local-path-provisioner and its StorageClass local-path
 #      (correction 13); waits for the provisioner; exactly one default class
-#   7. cold-start time, when the cluster root actually applied
 #
 # Times are taken on two clocks at the same points (brief Section 8
 # correction 15 item 1): the wall clock (date +%s.%N, UTC) first, and the
@@ -165,18 +166,10 @@ kubectl get nodes -o json | jq -r '.items[]
   | "  \(.metadata.name)  role=\(.metadata.labels["fyp.io/role"] // "-")  taints=\(
       [.spec.taints[]? | "\(.key)=\(.value // ""):\(.effect)"] | if length == 0 then "none" else join(",") end)"'
 
-# ---------------------------------------------------------------- 6. storage
-step "Storage: local-path-provisioner, StorageClass local-path"
-kubectl apply -f "${SC_MANIFEST}"
-kubectl -n local-path-storage rollout status deployment/local-path-provisioner --timeout=300s
-kubectl get storageclass
-defaults="$(kubectl get storageclass -o json \
-  | jq -r '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .metadata.name] | join(" ")')"
-n_default="$(wc -w <<< "${defaults}")"
-[[ "${n_default}" -eq 1 ]] || die "expected exactly one default StorageClass, found ${n_default}: ${defaults:-none}"
-echo "default StorageClass: ${defaults}"
-
-# ---------------------------------------------------------------- 7. cold start
+# ---------------------------------------------------------------- 6. cold start
+# Written the moment 5 nodes are Ready, before storage, so a later failure
+# cannot lose it (cycle 2 lost its figure that way). A later failure still
+# ends the script non-zero.
 step "Cold start"
 if [[ "${CLUSTER_APPLIED}" -eq 1 ]]; then
   apply_w="$(wsecs "${W_APPLY}" "${W_READY}")"
@@ -222,6 +215,17 @@ if [[ "${CLUSTER_APPLIED}" -eq 1 ]]; then
 else
   echo "cluster root unchanged: no cold-start line (brief Section 8 correction 7)"
 fi
+
+# ---------------------------------------------------------------- 7. storage
+step "Storage: local-path-provisioner, StorageClass local-path"
+eks_apply "${SC_MANIFEST}"
+kubectl -n local-path-storage rollout status deployment/local-path-provisioner --timeout=300s
+kubectl get storageclass
+defaults="$(kubectl get storageclass -o json \
+  | jq -r '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .metadata.name] | join(" ")')"
+n_default="$(wc -w <<< "${defaults}")"
+[[ "${n_default}" -eq 1 ]] || die "expected exactly one default StorageClass, found ${n_default}: ${defaults:-none}"
+echo "default StorageClass: ${defaults}"
 
 cat <<EOF
 

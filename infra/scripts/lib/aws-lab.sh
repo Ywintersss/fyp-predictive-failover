@@ -14,7 +14,7 @@
 #   - exports EKS_KUBECONFIG=$HOME/.kube/fyp-eks.
 #
 # Functions: step, die, need_tools, lab_get, lab_guard, use_eks_kubeconfig,
-# mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init.
+# mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init, eks_apply.
 #
 # Exit codes used by die/lab_guard: 1 failure, 3 placeholder left in LAB_VARS.
 
@@ -154,4 +154,33 @@ tf_init() { # root
     -backend-config="${LAB_BACKEND}" \
     -backend-config="bucket=${LAB_STATE_BUCKET}" \
     -backend-config="key=$1/terraform.tfstate"
+}
+
+# kubectl apply for the step 1 EKS manifests (eks-up.sh storage, eks-smoke.sh),
+# after cycle 2 died on a client timeout downloading the OpenAPI schema:
+#   --server-side: the server computes the patch, so kubectl fetches no
+#     schema, for new or existing objects (kind dry runs, kubectl v1.36.2;
+#     client-side apply fetched /openapi/v3 for an existing object even with
+#     --validate=false);
+#   --validate=false: no client-side validation; kubeconform -strict is the
+#     validation (Phase A exit check 3);
+#   --force-conflicts with field manager fyp-eks: every object in these
+#     manifests is ours. Never copy this to kind or to shared objects.
+# Up to 3 attempts, 10 s apart, each logged. Input is read once into a
+# temporary file, so a retry resends the same text even from a pipe.
+eks_apply() { # file|-
+  local tmp attempt rc=0
+  tmp="$(mktemp)"
+  if [[ "$1" == - ]]; then cat > "${tmp}"; else cat -- "$1" > "${tmp}"; fi
+  for attempt in 1 2 3; do
+    echo "kubectl apply --server-side: attempt ${attempt} of 3"
+    rc=0
+    kubectl apply --server-side --field-manager=fyp-eks --force-conflicts --validate=false \
+      -f "${tmp}" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then rm -f "${tmp}"; return 0; fi
+    echo "kubectl apply --server-side: attempt ${attempt} failed (exit ${rc})"
+    if [[ "${attempt}" -lt 3 ]]; then sleep 10; fi
+  done
+  rm -f "${tmp}"
+  return "${rc}"
 }

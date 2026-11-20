@@ -110,10 +110,10 @@ step "Namespace ${NS} and one PVC and pod per zone (${ZONES[*]})"
 if kubectl get namespace "${NS}" >/dev/null 2>&1; then
   die "namespace ${NS} already exists (an earlier run?). Delete it first: kubectl delete namespace ${NS}"
 fi
-kubectl apply -f "${TPL}/namespace.yaml"
+eks_apply "${TPL}/namespace.yaml"
 for z in "${ZONES[@]}"; do
-  render pvc.yaml "ZONE=${z}" | kubectl apply -f -
-  render pod-zone.yaml "ZONE=${z}" "IMAGE=${IMAGE}" | kubectl apply -f -
+  render pvc.yaml "ZONE=${z}" | eks_apply -
+  render pod-zone.yaml "ZONE=${z}" "IMAGE=${IMAGE}" | eks_apply -
 done
 
 # ---------------------------------------------------------------- 1. pods
@@ -169,7 +169,7 @@ done
 # ---------------------------------------------------------------- 4. taints
 step "Check 4: tainted nodes refuse pods without the toleration and take them with it"
 for role in workload instruments; do
-  render pod-role.yaml "NAME=taint-${role}-plain" "ROLE=${role}" "IMAGE=${IMAGE}" | kubectl apply -f -
+  render pod-role.yaml "NAME=taint-${role}-plain" "ROLE=${role}" "IMAGE=${IMAGE}" | eks_apply -
 done
 echo "waiting ${PENDING_S} s"
 sleep "${PENDING_S}"
@@ -192,7 +192,7 @@ for role in workload instruments; do
   check "4 ${pod}" "${ok}" "phase ${phase} after ${PENDING_S} s; selector-matching node taint: ${taints:-none}; event: ${event:-none}"
 
   pod="taint-${role}-tolerated"
-  render pod-role-tolerated.yaml "NAME=${pod}" "ROLE=${role}" "IMAGE=${IMAGE}" | kubectl apply -f -
+  render pod-role-tolerated.yaml "NAME=${pod}" "ROLE=${role}" "IMAGE=${IMAGE}" | eks_apply -
   wait_ready "pod/${pod}" "${READY_S}" || true
   ready="$(pod_ready "${pod}")"
   read -r node nzone nrole _ <<< "$(pod_node "${pod}")"
@@ -203,7 +203,7 @@ done
 
 # ---------------------------------------------------------------- 5. untargeted
 step "Check 5: no nodeSelector, no toleration: db nodes only"
-render deployment-untargeted.yaml "IMAGE=${IMAGE}" | kubectl apply -f -
+render deployment-untargeted.yaml "IMAGE=${IMAGE}" | eks_apply -
 kubectl -n "${NS}" rollout status deployment/untargeted --timeout="${READY_S}s" || true
 placed="$(kubectl -n "${NS}" get pods -l p5-smoke/check=untargeted -o json \
   | jq -r '.items[] | "\(.metadata.name) \(.spec.nodeName // "-")"')"
@@ -238,7 +238,7 @@ step "Check 7: persistence: delete ${pod}, recreate it on the same PVC, read ind
 before="$(read_index "${pod}")"
 read -r node_before _ _ _ <<< "$(pod_node "${pod}")"
 kubectl -n "${NS}" delete pod "${pod}" --wait=true --timeout=120s
-render pod-zone.yaml "ZONE=${z}" "IMAGE=${IMAGE}" | kubectl apply -f -
+render pod-zone.yaml "ZONE=${z}" "IMAGE=${IMAGE}" | eks_apply -
 wait_ready "pod/${pod}" "${READY_S}" || true
 after="$(read_index "${pod}")"
 read -r node_after _ _ _ <<< "$(pod_node "${pod}")"
@@ -259,7 +259,7 @@ check "8 default class" "${ok}" "default: ${defaults:-none}; other classes: ${ot
 
 # ---------------------------------------------------------------- 9. instruments storage
 step "Check 9: storage on the tainted instruments node"
-render instruments-pvc-pod.yaml "IMAGE=${IMAGE}" | kubectl apply -f -
+render instruments-pvc-pod.yaml "IMAGE=${IMAGE}" | eks_apply -
 t0="$(mono_ns)"
 wait_ready "pod/smoke-instruments" "${READY_S}" || true
 waited="$(secs "${t0}" "$(mono_ns)")"
