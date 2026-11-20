@@ -683,3 +683,12 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - `eks-leftovers.sh` at 07:42:14Z passed: LEFTOVERS: NONE. The credentials in `fyp-lab` were not the stale ones: `~/.aws/credentials` had been modified at 07:41:51Z. The refusal could not be repeated; the 19 Nov refusal is the record. Correction 5's "not testable live" is replaced by it.
 
 **Item 5:** lab budget after session 1: USD 1.50 of 50, as read 20 Nov (about 15:50 MYT); meter may lag. The USD 0 above was the 19 Nov reading, before the meter caught up. Tag `p5-s1-b-first-cycle` moved from `81121d7` to the correction 15 commit (never pushed).
+
+## 2026-11-20 · P5-S1 · Phase C
+
+- Cycle 2: the user ran `eks-up.sh`; it applied the cluster root (state saved 08:23:23Z) and died at the storage step: `kubectl apply` failed to download the OpenAPI schema for client-side validation (client timeout), so nothing of `local-path-storage.yaml` was created and the cold-start step was never reached (`c-c14-eks-up-1.txt`). The same client timeout had printed harmless `E1119` lines in cycle 1.
+- Second `eks-up.sh`: no changes in either root, only the session-timer prompt; finished the storage step (`c-c15-eks-up-2.txt`). By design it wrote no cold-start line, so cycle 2 has none.
+- `eks-smoke.sh` (run by Claude with approval, nothing else between up and down): SMOKE: PASS, 10/10 (`smoke-20261120T083313Z.txt`). CoreDNS on db-a and db-c, provisioner on db-b.
+- `eks-down.sh`: 13 destroyed; apply 484.6 s on both clocks, cluster gone +486.1 s on both clocks, 08:51:24Z; LEFTOVERS: NONE at 08:51:41Z (`c-c14-down.txt`).
+- Node AMI release moved to `1.36.5-20261119` (cycle 1: `1.36.5-20261112`). Cluster creation to the first add-on 836 s (cycle 1: 609 s).
+- Exit check 14 FAIL (eks-up needed a second run), 15 PASS on behaviour, 16 has no cycle 2 cold start. Fix options for the storage step (not made): `--validate=false` on the statically validated manifest, a retry, or both. Stop 3 report `docs/checkpoints/p5-s1-c.md`.
