@@ -257,9 +257,14 @@ had CoreDNS on db-b and db-c and the provisioner on db-a. Recorded, not failed.
 
 ### 9.8 Lab budget
 
-To be read by the user.
+Lab budget used after cycle 3: USD ____ of 50 (placeholder; the user reads it
+from the AWS console on 21 Nov 2026; meter may lag).
+
+Only cycle 3 ran the final scripts (correction 15 and server-side apply); step 2's first cycle is the confirming run.
+
+OQ55: wall and monotonic clocks agreed within 0.7 s on every span in cycles 2 and 3; cycle 1's loss is treated as a one-off VM pause.
 
 ### 9.9 State now
 
 - Cluster root destroyed, `LEFTOVERS: NONE` at 10:07:03Z. Network root and the state bucket kept.
-- Exit checks 14, 15 and 16 pass in cycle 3. The tag `p5-s1-terraform` waits for the user's confirmation.
+- Exit checks 14, 15 and 16 pass in cycle 3. Accepted by the user; step 1 closes. Tag `p5-s1-terraform`.

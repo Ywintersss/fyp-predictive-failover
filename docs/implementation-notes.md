@@ -708,3 +708,8 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Wall clock against monotonic: within 0.7 s on every cycle 2 and 3 span (OQ55).
 - Cycle 2 cold start reconstructed from CloudTrail `CreateNatGateway` 08:05:08Z (read-only lookup-events) and local bounds on Ready: 1095 to 1143 s, about 1110 s; labelled reconstructed.
 - Exit checks 14 to 16 pass in cycle 3. Stop 3 report `p5-s1-c.md` section 9.
+
+**Stop 3 accepted; step 1 closes (20 Nov 2026):**
+- Lab budget after cycle 3: placeholder in `p5-s1-c.md` 9.8; the user reads it from the AWS console on 21 Nov.
+- Carried to step 2 (no code now): `eks_apply` in `lib/aws-lab.sh` needs a trap so its temporary file is removed on exit (today an interrupt or `set -e` exit inside the loop leaves it in `$TMPDIR`).
+- OQ55: wall and monotonic clocks agreed within 0.7 s on every span in cycles 2 and 3; cycle 1's loss is treated as a one-off VM pause.
