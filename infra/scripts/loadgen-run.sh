@@ -33,7 +33,8 @@
 #      pod with the copy. A failed copy prints the manual command and exits
 #      non-zero with no verdicts (the files stay in the pod). After the copy (no
 #      reset): the database counts, the request counts and gate-snapshot.sh
-#      ...-post again. For a switchover run, the issue time on t_s (D224):
+#      ...-post again. For a switchover run, the issue time on t_s (D224,
+#      correction 12: through loadgen-0's offset near the stamp):
 #      ${EV}.issue-time.txt.
 #   7. Compares the services' pods with step 2, runs `loadgen report` on the copy,
 #      and prints one verdict line per exit check, then the step 7 verdicts:
@@ -394,18 +395,23 @@ cp "${EV}.clock.txt" "${DEST}/clockwatch.txt" 2>/dev/null || true
 
 # ---------------------------------------------------------------- 6. issue time on t_s (D224)
 # The switchover's issue time from the runner container's wall clock, placed on
-# t_s (loadgen-0's monotonic clock from schedule_start_mono_ns) through the
-# manifest's start anchors. Cross-check: loadgen-0's own wall-minus-monotonic
-# offset near the issue against the anchors' (a step above 5 ms means its wall
-# clock stepped). The host's wall clock is converted the same way, as a
-# cross-check only. Recorded, not judged.
+# t_s (loadgen-0's monotonic clock from schedule_start_mono_ns) through
+# loadgen-0's own wall-minus-monotonic offset near the stamp (brief Section 8
+# correction 12): the median of (sent_at - sent_mono_ns) over acks.jsonl rows
+# with a non-null sent_at sent within 1 s of the stamp on the wall clock,
+# widened to 5 s if fewer than 10 rows qualify. The conversion through the
+# manifest's start anchors is printed beside it as the cross-check, with the
+# difference (a wall clock that stepped or drifted since the start shows
+# there). The same for the after stamp, and for the host's stamp (cross-check
+# only). Recorded, not judged. tests/issue-time/run.sh reruns this block.
 if [[ "${MODE}" == switchover ]]; then
   python3 -I - "${EV}.switchover.txt" "${DEST}/manifest.json" "${DEST}/acks.jsonl" > "${EV}.issue-time.txt" <<'PY' || echo "issue time could not be computed" >> "${EV}.issue-time.txt"
-import json, sys
+import json, statistics, sys
 from datetime import datetime, timezone
 
 sw, manifest, acks = sys.argv[1:4]
 NS = 1_000_000_000
+MIN_ROWS = 10
 vals = {}
 for line in open(sw, encoding="utf-8"):
     line = line.strip()
@@ -416,49 +422,61 @@ man = json.load(open(manifest, encoding="utf-8"))
 start = man["clocks"]["start"]
 w0, m0, s0 = start["wall_ns"], start["mono_ns"], man["clocks"]["schedule_start_mono_ns"]
 anchor = w0 - m0                                   # wall minus monotonic at the start
-to_mono = lambda wall_ns: wall_ns - anchor         # on loadgen-0's monotonic clock
-to_ts = lambda wall_ns: (wall_ns - w0 + m0 - s0) / NS
 
 def ns_of(iso):  # "2026-11-15T12:20:00.617468Z", microseconds
     d = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
     return (int(d.replace(microsecond=0).timestamp()) * 1_000_000 + d.microsecond) * 1000
 
-print("# switchover issue time on t_s (D224), loadgen-run.sh")
-print(f"start anchors: wall_ns {w0}, mono_ns {m0}; schedule_start_mono_ns {s0}; wall-mono {anchor}")
+# (sent wall ns, wall - monotonic) for every row with a non-null sent_at.
+rows = []
+for l in open(acks, encoding="utf-8"):
+    if l.strip():
+        r = json.loads(l)
+        if r.get("sent_at") and r.get("sent_mono_ns") is not None:
+            sw_ns = ns_of(r["sent_at"])
+            rows.append((sw_ns, sw_ns - r["sent_mono_ns"]))
+
+def place(name, wall_ns, label):
+    """Prints wall_ns on t_s through the offset near it, and the start-anchor cross-check."""
+    window = 1
+    near = [off for t, off in rows if abs(t - wall_ns) <= window * NS]
+    note = ""
+    if len(near) < MIN_ROWS:
+        window = 5
+        near = [off for t, off in rows if abs(t - wall_ns) <= window * NS]
+        note = f" (fewer than {MIN_ROWS} rows within 1 s: window widened to 5 s)"
+    by_anchor = (wall_ns - anchor - s0) / NS
+    if not near:
+        print(f"{name}: no row with sent_at within {window} s of the stamp; no figure ({label})")
+        print(f"{name}_start_anchor = {by_anchor:.3f} s (cross-check only)")
+        return None
+    off = statistics.median(near)
+    value = (wall_ns - off - s0) / NS
+    print(f"{name} = {value:.3f} s ({label}; offset: median of {len(near)} rows within {window} s{note}, "
+          f"spread {(max(near) - min(near)) / 1e6:.3f} ms)")
+    print(f"{name}_start_anchor = {by_anchor:.3f} s (cross-check: start anchors); "
+          f"start anchor minus near offset {(by_anchor - value) * 1000:+.1f} ms"
+          + ("  ABOVE 5 ms: loadgen-0's wall clock stepped or drifted against its monotonic clock since the start (recorded, not judged)"
+             if abs(by_anchor - value) > 0.005 else "  (within 5 ms)"))
+    return value
+
+print("# switchover issue time on t_s (D224, brief Section 8 correction 12), loadgen-run.sh")
+print(f"start anchors: wall_ns {w0}, mono_ns {m0}; schedule_start_mono_ns {s0}; wall-mono {anchor}; rows with sent_at {len(rows)}")
 print(f"runner: exec_pod {vals.get('exec_pod', '-')}, exec_node {vals.get('exec_node', '-')}")
 if "cluster_wall_ns_before" not in vals:
     print("cluster wall clock: not in the switchover output; no cluster issue time")
     sys.exit(0)
 cb = int(vals["cluster_wall_ns_before"])
-print(f"issue_t_s (cluster clock, before patronictl) = {to_ts(cb):.3f} s")
+issue = place("issue_t_s", cb, "cluster clock, before patronictl")
 if "cluster_wall_ns_after" in vals:
-    print(f"return_t_s (cluster clock, after patronictl) = {to_ts(int(vals['cluster_wall_ns_after'])):.3f} s")
+    place("return_t_s", int(vals["cluster_wall_ns_after"]), "cluster clock, after patronictl")
 else:
     print("return_t_s: cluster_wall_ns_after not printed")
-issue_mono = to_mono(cb)
-near = []
-for l in open(acks, encoding="utf-8"):
-    if not l.strip():
-        continue
-    r = json.loads(l)
-    if r.get("sent_mono_ns") is None or not r.get("sent_at"):
-        continue
-    if abs(r["sent_mono_ns"] - issue_mono) <= NS:
-        near.append(ns_of(r["sent_at"]) - r["sent_mono_ns"] - anchor)
-if near:
-    big = max(near, key=abs)
-    print(f"cross-check: {len(near)} rows sent within 1 s of the issue; largest |(sent wall - sent mono) - start (wall - mono)| = {abs(big) / 1e6:.3f} ms"
-          + ("  ABOVE 5 ms: loadgen-0's wall clock stepped or drifted against its monotonic clock during the run (recorded, not judged)" if abs(big) > 5_000_000 else "  (within 5 ms)"))
-    # Alternative, not the brief's conversion: the offset measured near the
-    # issue (median of those rows) instead of the start anchors'. Printed so a
-    # reader can compare; the line above says how far the two differ.
-    med = sorted(near)[len(near) // 2]
-    print(f"alternative: issue_t_s with the offset near the issue (median of {len(near)} rows, {med / 1e6:+.3f} ms from the start offset) = {to_ts(cb - med):.3f} s")
-else:
-    print("cross-check: no row sent within 1 s of the issue")
 if "host_wall_ns_issue" in vals:
     hi = int(vals["host_wall_ns_issue"])
-    print(f"host_issue_t_s = {to_ts(hi):.3f} s (host clock, cross-check only); cluster minus host {(cb - hi) / 1e6:.1f} ms")
+    host = place("host_issue_t_s", hi, "host clock, cross-check only")
+    if issue is not None and host is not None:
+        print(f"cluster minus host {(issue - host) * 1000:.1f} ms")
 PY
   sed 's/^/   /' "${EV}.issue-time.txt"
 fi

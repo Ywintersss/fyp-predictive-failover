@@ -299,3 +299,7 @@ Tag `p5-s2-a-code`. The user pushes.
 9. 4.8 item 6: the step 7 verdict tests are `docs/evidence/p4-s7/b3-loadgen-run-tests/step7.py`, git-ignored, and stay there. The transfer-rows verdict is tested on the step 7 `db-*` files, which hold `transfer_rows`.
 10. 4.8 item 4: `timeout 20 kubectl -n experiment exec loadgen-0 -- loadgen status` at `:260`, called directly, not through `lg`.
 11. 4.1 item 1: the comment is at `aws-lab.sh:160-170`.
+
+### 21 Nov 2026, after Stop 1
+
+12. 4.7 item 5 (D224), the issue time on `t_s`: option 2 of `p5-s2-a.md` section 4. `issue_t_s` comes from loadgen-0's own wall-minus-monotonic offset: the median over `acks.jsonl` rows with a non-null `sent_at`, sent within 1 s of the cluster stamp. If fewer than 10 rows qualify, the window widens to 5 s and the output says so. The start-anchor value is printed beside it as the cross-check, with the difference. The same for the after stamp. One commit, with a test on the kind rehearsal's run folder that reproduces 120.497 s to within 1 ms. Reason: on kind on 21 Nov the start-anchor conversion was 496 ms off against the clockwatch ground truth (WSL wall-clock steps), and the near-issue offset was exact.
