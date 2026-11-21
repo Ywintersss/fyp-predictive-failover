@@ -70,10 +70,13 @@ if [[ -z "${KUBECONFIG:-}" ]]; then
   export KUBECONFIG="${WORK}/kubeconfig"
 fi
 CONTEXT="$(kubectl config current-context)" || CONTEXT=""
+# EKS by the API server URL, not the context name (correction 13).
+SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+EKS_SERVER_RE='^https://[A-Za-z0-9.-]+\.eks\.amazonaws\.com(:443)?/?$'
 if [[ "${EKS}" == true ]]; then
-  [[ "${CONTEXT}" == arn:aws:eks:* ]] || die "FYP_TARGET=eks but context '${CONTEXT}' is not an EKS cluster"
+  [[ "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "FYP_TARGET=eks but the API server of context '${CONTEXT}' (${SERVER:-none}) is not an EKS endpoint"
 else
-  [[ "${CONTEXT}" != arn:aws:eks:* ]] || die "context '${CONTEXT}' is an EKS cluster: run this through eks-run.sh"
+  [[ ! "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "context '${CONTEXT}' points at an EKS endpoint (${SERVER}): run this through eks-run.sh"
 fi
 
 exec > >(tee "${OUT}") 2>&1

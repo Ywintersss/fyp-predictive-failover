@@ -303,3 +303,7 @@ Tag `p5-s2-a-code`. The user pushes.
 ### 21 Nov 2026, after Stop 1
 
 12. 4.7 item 5 (D224), the issue time on `t_s`: option 2 of `p5-s2-a.md` section 4. `issue_t_s` comes from loadgen-0's own wall-minus-monotonic offset: the median over `acks.jsonl` rows with a non-null `sent_at`, sent within 1 s of the cluster stamp. If fewer than 10 rows qualify, the window widens to 5 s and the output says so. The start-anchor value is printed beside it as the cross-check, with the difference. The same for the after stamp. One commit, with a test on the kind rehearsal's run folder that reproduces 120.497 s to within 1 ms. Reason: on kind on 21 Nov the start-anchor conversion was 496 ms off against the clockwatch ground truth (WSL wall-clock steps), and the near-issue offset was exact.
+
+### 21 Nov 2026, Phase B, after exit check 6
+
+13. `eks-up.sh` writes the kubeconfig with `--alias fyp-eks`, so the current context is `fyp-eks`, not an `arn:aws:eks:` name. Every EKS guard (4.2 item 2, 4.5 item 2.1, 4.6 item 1, and `node-clock-check.sh`) decides by the API server URL of the current context's cluster instead: EKS when it matches `^https://<host>.eks.amazonaws.com(:443)?/?$`, read with `kubectl config view --minify -o jsonpath={.clusters[0].cluster.server}` (kubeconfig only, no request). Each secret script's argument log with `FYP_TARGET` unset therefore gains that one `config view` line after its `config current-context` line (create-grafana-secret.sh: both lines before its first call), on top of correction 3.

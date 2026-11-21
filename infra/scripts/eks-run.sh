@@ -6,7 +6,8 @@
 # against EKS, so a missing KUBECONFIG can never send them to kind:
 #   1. lib/aws-lab.sh (forces the fyp-lab profile, unsets credential
 #      variables), lab_guard, use_eks_kubeconfig, and a refusal unless the
-#      context is an EKS cluster (arn:aws:eks:...);
+#      current context's API server is an EKS endpoint (*.eks.amazonaws.com,
+#      correction 13);
 #   2. exports FYP_TARGET=eks (D225) and EV_TAG=p5s2 (evidence prefix);
 #   3. execs the script with its arguments.
 #
@@ -31,9 +32,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
 need_tools aws kubectl jq
 lab_guard
 use_eks_kubeconfig
-CONTEXT="$(kubectl config current-context)" || CONTEXT=""
-[[ "${CONTEXT}" == arn:aws:eks:* ]] || die "context '${CONTEXT}' in ${KUBECONFIG} is not an EKS cluster (arn:aws:eks:...)"
-echo "eks-run.sh: ${SCRIPT} against ${CONTEXT}"
+require_eks_context
+echo "eks-run.sh: ${SCRIPT}"
 
 export FYP_TARGET=eks EV_TAG=p5s2
 # gate-snapshot.sh and others write under docs/evidence relative to the

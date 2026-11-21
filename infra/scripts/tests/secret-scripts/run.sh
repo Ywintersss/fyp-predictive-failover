@@ -7,16 +7,26 @@
 # lab.tfvars.json), so REPO_ROOT and every path in the logs are the same for
 # the old and the new copy of a script.
 #
-#   1. FYP_TARGET unset, context kind-fyp: each script's argument log equals
-#      the log of the same script at BASE (default ad7db94), store by store.
-#      create-grafana-secret.sh may differ only by one added
-#      "config current-context" line before its first call (Section 8
-#      correction 3).
-#   2. FYP_TARGET=eks, an EKS context: no logged "apply" lacks
+# A target is a context name and its cluster's API server URL (the fake
+# answers `config current-context` and `config view --minify -o jsonpath=...`):
+#   kind      kind-fyp, https://127.0.0.1:43611
+#   eks       fyp-eks, https://C7C0...yl4.us-east-1.eks.amazonaws.com (what
+#             eks-up.sh writes)
+#   arn-kind  an arn:aws:eks: context name on a kind server (the name alone
+#             must not make it EKS, correction 13)
+#
+#   1. FYP_TARGET unset, target kind: each script's argument log equals the
+#      log of the same script at BASE (default ad7db94), store by store, with
+#      one "config view --minify ..." line added after its
+#      "config current-context" line (correction 13). create-grafana-secret.sh,
+#      which read no context at BASE, gains both lines before its first call
+#      (corrections 3 and 13).
+#   2. FYP_TARGET=eks, target eks: no logged "apply" lacks
 #      "--server-side ... --validate=false", and no "create -f" or
 #      "replace -f" lacks "--validate=false".
-#   3. Refusals, no write call logged: unset with an EKS context;
-#      FYP_TARGET=kind with an EKS context (correction 4); eks with kind-fyp.
+#   3. Refusals, no call after the two config reads: unset with eks;
+#      FYP_TARGET=kind with eks (correction 4); eks with kind; eks with
+#      arn-kind.
 #
 # Stores (Secrets the fake answers with):
 #   empty     nothing but data/patroni-credentials (create-wallet-secrets
@@ -34,7 +44,9 @@ VERBOSE=0
 if [[ "${1:-}" == -v ]]; then VERBOSE=1; shift; fi
 BASE="${1:-ad7db94}"
 SCRIPTS=(create-secrets.sh create-grafana-secret.sh create-wallet-secrets.sh)
-EKS_CTX="arn:aws:eks:us-east-1:548075865520:cluster/fyp"
+VIEW_LINE='config view --minify -o jsonpath={.clusters[0].cluster.server}'
+target_ctx() { case "$1" in kind) echo kind-fyp ;; eks) echo fyp-eks ;; arn-kind) echo "arn:aws:eks:us-east-1:548075865520:cluster/fyp" ;; esac; }
+target_srv() { case "$1" in kind|arn-kind) echo "https://127.0.0.1:43611" ;; eks) echo "https://C7C0CD216071FE1C77DABA75EB2EB874.yl4.us-east-1.eks.amazonaws.com" ;; esac; }
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
@@ -70,13 +82,14 @@ make_store() { # name
 for st in empty complete differ; do make_store "${st}"; done
 
 # Runs one script; prints its exit code. The log is in $work/kubectl.log.
-run_one() { # work script store context target
-  local work="$1" script="$2" store="$3" ctx="$4" target="$5" rc
+run_one() { # work script store kind|eks|arn-kind FYP_TARGET
+  local work="$1" script="$2" store="$3" ctx srv target="$5" rc
+  ctx="$(target_ctx "$4")"; srv="$(target_srv "$4")"
   rm -rf "${work}"; mkdir -p "${work}"; cp -r "${TMP}/stores/${store}" "${work}/secrets"
   : > "${work}/kubectl.log"
   set +e
   (cd "${R}" && env -u FYP_TARGET ${target:+FYP_TARGET="${target}"} HOME="${work}" FAKE_DIR="${work}" \
-     FAKE_CONTEXT="${ctx}" PATH="${HERE}/fake:${PATH}" "${R}/infra/scripts/${script}") > "${work}/out.txt" 2>&1
+     FAKE_CONTEXT="${ctx}" FAKE_SERVER="${srv}" PATH="${HERE}/fake:${PATH}" "${R}/infra/scripts/${script}") > "${work}/out.txt" 2>&1
   rc=$?
   set -e
   echo "${rc}"
@@ -91,18 +104,19 @@ report() { # verdict text [work]
   fi
 }
 
-echo "== 1. FYP_TARGET unset, context kind-fyp: logs against ${BASE}"
+echo "== 1. FYP_TARGET unset, target kind: logs against ${BASE}"
 for s in "${SCRIPTS[@]}"; do
   for st in empty complete differ; do
     # Same work directory for both runs, so temporary paths in the logs match.
-    rc_old="$(run_one "${TMP}/w/new" "old-${s}" "${st}" kind-fyp "")"
+    rc_old="$(run_one "${TMP}/w/new" "old-${s}" "${st}" kind "")"
     if [[ "${s}" == create-grafana-secret.sh ]]; then
-      { echo "config current-context"; cat "${TMP}/w/new/kubectl.log"; } > "${TMP}/w/want.log"
-      note="(base log plus one leading config current-context)"
+      { echo "config current-context"; echo "${VIEW_LINE}"; cat "${TMP}/w/new/kubectl.log"; } > "${TMP}/w/want.log"
+      note="(base log plus leading config current-context and config view)"
     else
-      cp "${TMP}/w/new/kubectl.log" "${TMP}/w/want.log"; note="(byte-identical)"
+      awk -v v="${VIEW_LINE}" '{print} $0 == "config current-context" {print v}' "${TMP}/w/new/kubectl.log" > "${TMP}/w/want.log"
+      note="(base log plus config view after config current-context)"
     fi
-    rc_new="$(run_one "${TMP}/w/new" "${s}" "${st}" kind-fyp "")"
+    rc_new="$(run_one "${TMP}/w/new" "${s}" "${st}" kind "")"
     v=PASS
     cmp -s "${TMP}/w/want.log" "${TMP}/w/new/kubectl.log" || v=FAIL
     [[ "${rc_old}" == "${rc_new}" ]] || v=FAIL
@@ -114,10 +128,10 @@ for s in "${SCRIPTS[@]}"; do
   done
 done
 
-echo "== 2. FYP_TARGET=eks, context ${EKS_CTX}"
+echo "== 2. FYP_TARGET=eks, target eks (context fyp-eks, server $(target_srv eks))"
 for s in "${SCRIPTS[@]}"; do
   for st in empty complete differ; do
-    rc="$(run_one "${TMP}/w/eks" "${s}" "${st}" "${EKS_CTX}" eks)"
+    rc="$(run_one "${TMP}/w/eks" "${s}" "${st}" eks eks)"
     L="${TMP}/w/eks/kubectl.log"
     bad="$(grep -E '^(-n [^ ]+ )?apply ' "${L}" | grep -vE -- '--server-side .*--validate=false' || true)"
     bad+="$(grep -E '^(-n [^ ]+ )?(create|replace) .*-f ' "${L}" | grep -v -- '--validate=false' || true)"
@@ -128,18 +142,18 @@ for s in "${SCRIPTS[@]}"; do
   done
 done
 echo "-- eks-mode log, create-wallet-secrets.sh store=differ:"
-run_one "${TMP}/w/eks" create-wallet-secrets.sh differ "${EKS_CTX}" eks > /dev/null
+run_one "${TMP}/w/eks" create-wallet-secrets.sh differ eks eks > /dev/null
 sed 's/^/    log| /' "${TMP}/w/eks/kubectl.log"
 
-echo "== 3. refusals (no call after config current-context)"
+echo "== 3. refusals (no call after the two config reads)"
 for s in "${SCRIPTS[@]}"; do
-  for combo in "unset|${EKS_CTX}|" "kind|${EKS_CTX}|kind" "eks|kind-fyp|eks"; do
+  for combo in "unset|eks|" "kind|eks|kind" "eks|kind|eks" "eks|arn-kind|eks"; do
     IFS='|' read -r label ctx target <<< "${combo}"
     rc="$(run_one "${TMP}/w/ref" "${s}" empty "${ctx}" "${target}")"
     calls="$(wc -l < "${TMP}/w/ref/kubectl.log")"
-    v=PASS; [[ "${rc}" -ne 0 && "${calls}" -eq 1 ]] || v=FAIL
+    v=PASS; [[ "${rc}" -ne 0 && "${calls}" -eq 2 ]] || v=FAIL
     grep -q 'Nothing written' "${TMP}/w/ref/out.txt" || v=FAIL
-    report "${v}" "${s} FYP_TARGET=${label} context=${ctx}: exit ${rc}, ${calls} call: $(grep -m1 'Nothing written' "${TMP}/w/ref/out.txt" || echo '?')" "${TMP}/w/ref"
+    report "${v}" "${s} FYP_TARGET=${label} target=${ctx}: exit ${rc}, ${calls} calls: $(grep -m1 'Nothing written' "${TMP}/w/ref/out.txt" || echo '?')" "${TMP}/w/ref"
   done
 done
 

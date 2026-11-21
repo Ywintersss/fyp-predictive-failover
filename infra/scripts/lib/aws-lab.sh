@@ -14,7 +14,7 @@
 #   - exports EKS_KUBECONFIG=$HOME/.kube/fyp-eks.
 #
 # Functions: step, die, need_tools, lab_get, lab_guard, use_eks_kubeconfig,
-# mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init, eks_apply.
+# kube_server, require_eks_context, mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init, eks_apply.
 #
 # Exit codes used by die/lab_guard: 1 failure, 3 placeholder left in LAB_VARS.
 
@@ -129,6 +129,22 @@ lab_guard() {
 use_eks_kubeconfig() {
   [[ -f "${EKS_KUBECONFIG}" ]] || die "EKS kubeconfig ${EKS_KUBECONFIG} not found; run infra/scripts/eks-up.sh first"
   export KUBECONFIG="${EKS_KUBECONFIG}"
+}
+
+# EKS is recognised by the API server URL of the current context's cluster,
+# never by the context name: eks-up.sh writes the context as fyp-eks
+# (brief P5-S2 Section 8 correction 13). `kubectl config view` reads the
+# kubeconfig only and sends no request.
+EKS_SERVER_RE='^https://[A-Za-z0-9.-]+\.eks\.amazonaws\.com(:443)?/?$'
+kube_server() { kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true; }
+# Dies unless the current context's API server is an EKS endpoint; prints it.
+require_eks_context() {
+  local ctx server
+  ctx="$(kubectl config current-context 2>/dev/null || true)"
+  server="$(kube_server)"
+  [[ "${server}" =~ ${EKS_SERVER_RE} ]] \
+    || die "the API server of context '${ctx}' (${server:-none}) is not an EKS endpoint (*.eks.amazonaws.com); nothing changed"
+  echo "Kubernetes context: ${ctx}, API server ${server}"
 }
 
 # Asks a question on the terminal. Returns 0 only for the answer `yes`.

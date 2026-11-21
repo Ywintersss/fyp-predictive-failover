@@ -24,24 +24,27 @@ command -v openssl >/dev/null || { echo "openssl not found (sudo apt install ope
 # Platform switch (D225). FYP_TARGET=eks is set only by the EKS entry points
 # (bootstrap-eks.sh, eks-run.sh); any other value counts as unset (brief P5-S2
 # Section 8 correction 4). A script meant for one platform never writes to
-# the other: with eks the context must be an EKS cluster, without it the
-# context must not be one. On EKS the namespace goes through eks_apply
+# the other: with eks the context's API server must be an EKS endpoint,
+# without it the server must not be one. On EKS the namespace goes through eks_apply
 # (server-side, no schema download, D226); this script has no create -f or
 # replace -f.
 CONTEXT="$(kubectl config current-context)" || CONTEXT=""
 echo "Kubernetes context: ${CONTEXT}"
+# EKS is recognised by the API server URL of the current context's cluster
+# (correction 13): eks-up.sh names the context fyp-eks, so the name says
+# nothing. `kubectl config view` reads the kubeconfig only; no request.
+SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+EKS_SERVER_RE='^https://[A-Za-z0-9.-]+\.eks\.amazonaws\.com(:443)?/?$'
 if [ "${FYP_TARGET:-}" = eks ]; then
   # shellcheck source=SCRIPTDIR/lib/aws-lab.sh
   source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
-  case "${CONTEXT}" in
-    arn:aws:eks:*) ;;
-    *) echo "FYP_TARGET=eks, but context '${CONTEXT}' is not an EKS cluster (arn:aws:eks:...). Nothing written." >&2; exit 1 ;;
-  esac
+  [[ "${SERVER}" =~ ${EKS_SERVER_RE} ]] \
+    || { echo "FYP_TARGET=eks, but the API server of context '${CONTEXT}' (${SERVER:-none}) is not an EKS endpoint (*.eks.amazonaws.com). Nothing written." >&2; exit 1; }
   apply_ns() { eks_apply "$1"; }
 else
-  case "${CONTEXT}" in
-    arn:aws:eks:*) echo "Context '${CONTEXT}' is an EKS cluster, but FYP_TARGET is not eks. On EKS run this through bootstrap-eks.sh. Nothing written." >&2; exit 1 ;;
-  esac
+  if [[ "${SERVER}" =~ ${EKS_SERVER_RE} ]]; then
+    echo "Context '${CONTEXT}' points at an EKS endpoint (${SERVER}), but FYP_TARGET is not eks. On EKS run this through bootstrap-eks.sh. Nothing written." >&2; exit 1
+  fi
   apply_ns() { kubectl apply -f "$1"; }
 fi
 

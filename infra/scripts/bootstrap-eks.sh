@@ -2,7 +2,8 @@
 # Builds the phase 4 stack on the EKS cluster that eks-up.sh made (brief P5-S2
 # 4.5). The user runs it in their own terminal.
 #
-#    1. checks: tools, lab_guard, the EKS kubeconfig, an arn:aws:eks: context;
+#    1. checks: tools, lab_guard, the EKS kubeconfig, an EKS API server
+#       (*.eks.amazonaws.com, correction 13);
 #       FYP_TARGET=eks for every child script (D225)
 #    2. check-eks-values.sh: the EKS values render the kind images (D223)
 #    3. wait up to 180 s for 5 Ready nodes
@@ -71,9 +72,7 @@ need_tools aws kubectl helm jq python3 openssl git
 lab_guard
 use_eks_kubeconfig
 export FYP_TARGET=eks
-CONTEXT="$(kubectl config current-context)" || CONTEXT=""
-echo "Kubernetes context: ${CONTEXT}"
-[[ "${CONTEXT}" == arn:aws:eks:* ]] || die "context '${CONTEXT}' is not an EKS cluster (arn:aws:eks:...); nothing changed"
+require_eks_context
 echo "Evidence: ${LOG#"${REPO_ROOT}/"}"
 
 # ---------------------------------------------------------------- 2. values
