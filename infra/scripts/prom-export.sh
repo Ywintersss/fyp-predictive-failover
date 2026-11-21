@@ -3,7 +3,8 @@
 # 4.10), as step 7's c18-dashboard-series/ was done by hand.
 #
 #   1. A port-forward to monitoring/prometheus-0 on a free local port, stopped
-#      on every exit path.
+#      on every exit path; if it drops, it is restarted and the query retried,
+#      at most 3 times per query, each retry printed.
 #   2. /api/v1/query_range, step 5 s, start..end, for every panel query in
 #      infra/charts/observability/files/dashboards/failover-overview.json and
 #      for the raw series patroni_xlog_location, patroni_xlog_replayed_location
@@ -46,12 +47,8 @@ OUT="${REPO_ROOT}/docs/evidence/${LABEL}/series"
 [[ ! -e "${OUT}" ]] || die "${OUT#"${REPO_ROOT}/"} already exists"
 
 WORK="$(umask 077 && mktemp -d)"
-PF_PID=""
 # shellcheck disable=SC2317  # called from the trap
-cleanup() {
-  if [[ -n "${PF_PID}" ]]; then kill "${PF_PID}" 2>/dev/null || true; wait "${PF_PID}" 2>/dev/null || true; fi
-  rm -rf "${WORK}"
-}
+cleanup() { rm -rf "${WORK}"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 if [[ -z "${KUBECONFIG:-}" ]]; then
@@ -61,36 +58,62 @@ if [[ -z "${KUBECONFIG:-}" ]]; then
 fi
 echo "# prom-export.sh ${LABEL} ${START}..${END}, step ${STEP}, context $(kubectl config current-context)"
 
-# A free local port: bind port 0, read it, release it.
-PORT="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-kubectl -n monitoring port-forward pod/prometheus-0 "${PORT}:9090" --address 127.0.0.1 > "${WORK}/pf.log" 2>&1 &
-PF_PID=$!
-python3 -I - "${PORT}" "${PF_PID}" <<'PY' || { cat "${WORK}/pf.log" >&2; die "port-forward to monitoring/prometheus-0 did not become ready"; }
-import os, sys, time, urllib.request
-port, pid = sys.argv[1], int(sys.argv[2])
-deadline = time.monotonic() + 30
-while time.monotonic() < deadline:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        sys.exit(1)
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/-/ready", timeout=3) as r:
-            if r.status == 200:
-                sys.exit(0)
-    except Exception:
-        pass
-    time.sleep(0.5)
-sys.exit(1)
-PY
-echo "port-forward ready on 127.0.0.1:${PORT}"
-
+# The port-forward is owned by the python below: it starts it on a free local
+# port, waits for /-/ready, and stops it on every exit path (try/finally, and
+# SIGTERM/SIGINT become exceptions). If a query fails because the forward
+# dropped (connection refused, reset or timed out, or the kubectl process
+# exited), it restarts the forward and retries that query, at most 3 times,
+# and prints every retry (P5-S2 Phase B, user instruction for item 5).
 mkdir -p "${OUT}"
-python3 -I - "${PORT}" "${DASH}" "${OUT}" "${START}" "${END}" "${STEP}" "${LABEL}" <<'PY'
-import json, re, sys, urllib.parse, urllib.request
+python3 -I - "${DASH}" "${OUT}" "${START}" "${END}" "${STEP}" "${LABEL}" "${WORK}/pf.log" <<'PY'
+import json, re, signal, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
-port, dash, out, start, end, step, label = sys.argv[1:8]
+dash, out, start, end, step, label, pf_log = sys.argv[1:8]
+MAX_RETRIES = 3
 d = json.load(open(dash, encoding="utf-8"))
+
+def on_signal(signum, frame):
+    raise KeyboardInterrupt
+signal.signal(signal.SIGTERM, on_signal)
+
+class Forward:
+    def __init__(self):
+        self.proc, self.port, self.starts = None, None, 0
+
+    def start(self):
+        self.stop()
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]; s.close()
+        self.starts += 1
+        log = open(pf_log, "a")
+        self.proc = subprocess.Popen(["kubectl", "-n", "monitoring", "port-forward", "pod/prometheus-0",
+                                      f"{self.port}:9090", "--address", "127.0.0.1"],
+                                     stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/-/ready", timeout=3) as r:
+                    if r.status == 200:
+                        print(f"port-forward {self.starts} ready on 127.0.0.1:{self.port}", flush=True)
+                        return True
+            except Exception:
+                pass
+            time.sleep(0.5)
+        print(f"port-forward {self.starts} did not become ready", flush=True)
+        return False
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill(); self.proc.wait()
+        self.proc = None
 
 def walk(panels):
     for p in panels:
@@ -106,43 +129,65 @@ for p in walk(d.get("panels", [])):
 for name in ("patroni_xlog_location", "patroni_xlog_replayed_location", "patroni_replica"):
     queries.append((f"raw-{name}.json", "-", "-", f"raw {name}", name))
 
+fwd = Forward()
 failed = 0
+retries_total = 0
 neg_panel5 = None
 rows = []
-for fname, panel, ref, title, expr in queries:
-    q = urllib.parse.urlencode({"query": expr, "start": start, "end": end, "step": step})
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/query_range?{q}", timeout=60) as r:
-            body = r.read()
-        ans = json.loads(body)
-    except Exception as e:  # HTTP error bodies carry Prometheus's error text
-        body = getattr(e, "read", lambda: b"")() or str(e).encode()
-        try:
-            ans = json.loads(body)
-        except Exception:
-            ans = {"status": "error", "error": body.decode(errors="replace")}
-    with open(f"{out}/{fname}", "wb") as fh:
-        fh.write(json.dumps(ans, indent=1).encode())
-    status = ans.get("status", "error")
-    result = (ans.get("data") or {}).get("result") or []
-    points = sum(len(s.get("values", [])) for s in result)
-    if status != "success":
-        failed += 1
-    if panel == "5":
-        neg_panel5 = sum(1 for s in result for _, v in s.get("values", []) if float(v) < 0)
-    rows.append((fname, panel, ref, title, expr, status, len(result), points))
-    warn = "" if result else "  WARNING: no series"
-    err = "" if status == "success" else f"  ERROR: {ans.get('error', '')}"
-    print(f"{fname}: {status}, {len(result)} series, {points} points{warn}{err}")
+try:
+    if not fwd.start():
+        print(open(pf_log).read(), file=sys.stderr)
+        sys.exit(1)
+    for fname, panel, ref, title, expr in queries:
+        q = urllib.parse.urlencode({"query": expr, "start": start, "end": end, "step": step})
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{fwd.port}/api/v1/query_range?{q}", timeout=60) as r:
+                    ans = json.loads(r.read())
+                break
+            except urllib.error.HTTPError as e:  # Prometheus answered: an error, not a dropped forward
+                body = e.read()
+                try:
+                    ans = json.loads(body)
+                except Exception:
+                    ans = {"status": "error", "error": body.decode(errors="replace")}
+                break
+            except (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError, json.JSONDecodeError) as e:
+                if attempt >= MAX_RETRIES:
+                    ans = {"status": "error", "error": f"no answer after {MAX_RETRIES} retries: {e}"}
+                    break
+                attempt += 1
+                retries_total += 1
+                print(f"RETRY {attempt}/{MAX_RETRIES} for {fname}: {e!r}; port-forward "
+                      f"{'alive' if fwd.alive() else 'exited'}; restarting it", flush=True)
+                fwd.start()
+        with open(f"{out}/{fname}", "wb") as fh:
+            fh.write(json.dumps(ans, indent=1).encode())
+        status = ans.get("status", "error")
+        result = (ans.get("data") or {}).get("result") or []
+        points = sum(len(s.get("values", [])) for s in result)
+        if status != "success":
+            failed += 1
+        if panel == "5":
+            neg_panel5 = sum(1 for s in result for _, v in s.get("values", []) if float(v) < 0)
+        rows.append((fname, panel, ref, title, expr, status, len(result), points))
+        warn = "" if result else "  WARNING: no series"
+        err = "" if status == "success" else f"  ERROR: {ans.get('error', '')}"
+        print(f"{fname}: {status}, {len(result)} series, {points} points{warn}{err}", flush=True)
+finally:
+    fwd.stop()
 
 with open(f"{out}/index.tsv", "w", encoding="utf-8") as fh:
     fh.write(f"# prom-export.sh {label}: every panel query of failover-overview.json and three raw Patroni series\n")
-    fh.write(f"# Prometheus /api/v1/query_range, step {step}, {start}..{end}, through a port-forward to monitoring/prometheus-0\n")
+    fh.write(f"# Prometheus /api/v1/query_range, step {step}, {start}..{end}, through a port-forward to monitoring/prometheus-0"
+             f" (started {fwd.starts} time(s), {retries_total} query retries)\n")
     fh.write("file\tpanel\trefId\ttitle\texpression\tstatus\tseries\tpoints\n")
     for r in rows:
         fh.write("\t".join(str(x) for x in r) + "\n")
 none = [r[0] for r in rows if r[6] == 0]
 print(f"queries {len(rows)}, failed {failed}, with no series {len(none)}" + (f" ({', '.join(none)})" if none else ""))
+print(f"port-forward starts {fwd.starts}, query retries {retries_total}")
 print(f"panel 5 (replica replay lag) negative points: {neg_panel5 if neg_panel5 is not None else 'panel 5 not found'}")
 sys.exit(1 if failed else 0)
 PY
