@@ -6,36 +6,47 @@
 #   switchover [SECONDS]   default 300 s; switchover.sh starts 120 s after the start
 #                          command returns (exit checks 2, 3, 5)
 #
-#   1. loadgen-0 must be Ready and idle. Then, before every run (D208, D205):
+#   1. loadgen-0 must be Ready and idle, and CronJob wallet/db-reset suspended
+#      (item 84.1; anything but true is a die). Then, before every run (D208, D205):
 #      a. db-reset.sh: the database back to its fresh seed;
 #      b. pre-run-gate.sh: Patroni and HAProxy settled (item 67);
-#      c. gate-snapshot.sh p4s7-loadgen-<mode>-pre;
+#      c. gate-snapshot.sh <EV_TAG>-loadgen-<mode>-pre;
 #      d. the database baseline on the primary (accounts, balance sum,
 #         transactions, notifications);
 #      e. each wallet service's request count from its /metrics/.
 #      Any failure here is a die, and no run starts.
 #   2. Collects the run's meta (infrastructure commit and dirty flag, the image of
-#      every pod in data, wallet and experiment, Helm app versions, and the reset
-#      Job, gate pass time and snapshot path from step 1) and the services' pod
-#      names, UIDs and restart counts.
+#      every pod in data, wallet and experiment, Helm app versions, the reset
+#      Job, gate pass time and snapshot path from step 1, the db-reset suspend
+#      value, and the environment: kind or eks, the Kubernetes server version,
+#      and instance type, zone, kubelet, OS image and node image of the nodes
+#      running loadgen-0, the Patroni leader and the four services) and the
+#      services' pod names, UIDs and restart counts.
 #   3. Starts clockwatch.py on the host, beside this run's evidence.
 #   4. Starts the run with `kubectl exec -i loadgen-0 -- loadgen start ... --meta-stdin`.
 #      The run belongs to the server in loadgen-0: Ctrl-C here stops only this
 #      script, never the run.
 #   5. steady: routing-check.sh steady alongside. switchover: sleep 120 s, then switchover.sh.
-#   6. Polls `loadgen status` until the run has ended, then copies runs/<run_id>
-#      with kubectl cp to docs/evidence/runs/<run_id>/. A die before this point
-#      skips the copy-out (unchanged in step 7). After the copy (no reset): the
-#      database counts, the request counts and gate-snapshot.sh ...-post again.
+#   6. Polls `loadgen status` (each poll under `timeout 20`) until the run has
+#      ended, then copies runs/<run_id> with `kubectl cp --retries=3` to
+#      docs/evidence/runs/<run_id>/ and compares the acks.jsonl line count in the
+#      pod with the copy. A failed copy prints the manual command and exits
+#      non-zero with no verdicts (the files stay in the pod). After the copy (no
+#      reset): the database counts, the request counts and gate-snapshot.sh
+#      ...-post again. For a switchover run, the issue time on t_s (D224):
+#      ${EV}.issue-time.txt.
 #   7. Compares the services' pods with step 2, runs `loadgen report` on the copy,
 #      and prints one verdict line per exit check, then the step 7 verdicts:
-#      every service served requests; money is conserved; rows match
-#      acknowledgements; and, for a switchover run, failures are explained and
+#      every service served requests; money is conserved; transfer rows match
+#      acknowledgements (item 84.2); and, for a switchover run, failures are explained and
 #      the run recovered (last 60 s all ack).
 #
 # Rate 50/s (D109). Seed 20261105 unless LOADGEN_SEED is set. Intervals use
 # `sleep` and the monotonic clock (D178); the wall clock only labels evidence.
-# Results are kind timings, not measurements (D59).
+# Host timings are operational, not measurements (D59), on kind and on EKS.
+#
+# EV_TAG (default p4s7) is the evidence prefix; eks-run.sh sets p5s2. On EKS
+# run this only through infra/scripts/eks-run.sh (FYP_TARGET=eks).
 #
 # Exit: 0 every verdict passed; 1 a verdict failed or a step failed; 2 usage.
 #
@@ -53,7 +64,10 @@ RATE=50
 SEED="${LOADGEN_SEED:-20261105}"
 SWITCHOVER_AFTER_S=120
 POLL_S=2
-readonly EV_TAG="p4s7"   # evidence prefix of this step's runs
+EV_TAG="${EV_TAG:-p4s7}"   # evidence prefix; eks-run.sh sets p5s2
+[[ "${EV_TAG}" =~ ^[a-z0-9]+$ ]] || { echo "ERROR: EV_TAG must be lower-case letters and digits, got '${EV_TAG}'" >&2; exit 2; }
+readonly EV_TAG
+ENVIRONMENT=kind; [[ "${FYP_TARGET:-}" == eks ]] && ENVIRONMENT=eks
 WALLET_SERVICES="account transaction query notification"
 # Past the run's end: request drain (bounded at 45 s by the program) plus margin.
 END_MARGIN_S=120
@@ -170,7 +184,7 @@ snapshot() { # label
   sed -n 's/^Saved to //p' <<< "${out}" | tail -n 1
 }
 
-echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, $(wall) (kind timings, not measurements)"
+echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, ${ENVIRONMENT}, $(wall) (host timings are operational, not measurements)"
 echo "Kubernetes context: $(kubectl config current-context)"
 echo "evidence: ${EV#"${REPO_ROOT}"/}.*"
 
@@ -180,6 +194,10 @@ ready="$(kubectl -n "${NS}" get pod "${POD}" -o jsonpath='{.status.conditions[?(
 status0="$(lg "${POD}" -- loadgen status)" || die "loadgen status failed"
 [[ "$(jq -r .state <<< "${status0}")" == "idle" ]] || die "a run is active in ${POD}: ${status0}"
 echo "1. ${POD} Ready and idle (last run $(jq -r '.last_run_id // "none"' <<< "${status0}"))"
+# A reset never overlaps a run (D118): the CronJob must stay suspended (item 84.1).
+SUSPEND="$(kubectl -n wallet get cronjob db-reset -o jsonpath='{.spec.suspend}')" || die "could not read CronJob wallet/db-reset; no run started"
+[[ "${SUSPEND}" == true ]] || die "CronJob wallet/db-reset has .spec.suspend '${SUSPEND:-<unset>}', not true; no run started"
+echo "1. CronJob wallet/db-reset suspend: ${SUSPEND}"
 
 # ---------------------------------------------------------------- 1a-e. before every run (D208)
 "${SCRIPTS}/db-reset.sh" > "${EV}.reset.txt" 2>&1 || die "db-reset.sh failed (exit $?); no run started. See ${EV#"${REPO_ROOT}"/}.reset.txt"
@@ -204,10 +222,76 @@ service_pods() {
 service_pods > "${EV}.pods-before.txt"
 dirty=false
 [[ -z "$(git -C "${REPO_ROOT}" status --porcelain)" ]] || dirty=true
-for ns in data wallet experiment; do kubectl -n "${ns}" get pods -o json; done \
-  | jq -s '[.[].items[] | .metadata as $m | .status.containerStatuses[]? |
-           {namespace: $m.namespace, pod: $m.name, container: .name, image: .image, image_id: .imageID}]' \
-  > "${WORK}/images.json"
+for ns in data wallet experiment; do kubectl -n "${ns}" get pods -o json; done > "${WORK}/pods.json"
+jq -s '[.[].items[] | .metadata as $m | .status.containerStatuses[]? |
+        {namespace: $m.namespace, pod: $m.name, container: .name, image: .image, image_id: .imageID}]' \
+  "${WORK}/pods.json" > "${WORK}/images.json"
+# Environment (4.8 item 3): server version and the nodes that matter to the
+# run. The Patroni leader comes from /cluster (any member answers).
+kubectl version -o json > "${WORK}/version.json"
+kubectl get nodes -o json > "${WORK}/nodes.json"
+: > "${WORK}/cluster.json"
+for m in patroni-0 patroni-1 patroni-2; do
+  kubectl get --raw "/api/v1/namespaces/data/pods/${m}:8008/proxy/cluster" > "${WORK}/cluster.json" 2>/dev/null && break
+done
+python3 -I - "${ENVIRONMENT}" "${WORK}/version.json" "${WORK}/nodes.json" "${WORK}/pods.json" "${WORK}/cluster.json" \
+  "${POD}" "${WALLET_SERVICES}" > "${WORK}/env.json" <<'PY' || die "environment metadata could not be collected; no run started"
+import json, sys
+
+env, version, nodes_p, pods_p, cluster_p, lg_pod, services = sys.argv[1:8]
+dec = json.JSONDecoder()
+def concat(path):  # several JSON documents back to back
+    text, out, i = open(path, encoding="utf-8").read(), [], 0
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            return out
+        obj, i = dec.raw_decode(text, i)
+        out.append(obj)
+pods = {(p["metadata"]["namespace"], p["metadata"]["name"]): p for d in concat(pods_p) for p in d["items"]}
+nodes = {n["metadata"]["name"]: n for n in json.load(open(nodes_p, encoding="utf-8"))["items"]}
+try:
+    leader = next(m["name"] for m in json.load(open(cluster_p, encoding="utf-8"))["members"] if m.get("role") == "leader")
+except Exception:
+    leader = None
+
+def node_facts(name):
+    n = nodes.get(name)
+    if n is None:
+        return {"node": name}
+    lab, info = n["metadata"]["labels"], n["status"]["nodeInfo"]
+    img = {k: v for k, v in lab.items() if k.startswith("eks.amazonaws.com/") and "image" in k}
+    return {
+        "node": name,
+        "role": lab.get("fyp.io/role", "-"),
+        "instance_type": lab.get("node.kubernetes.io/instance-type", "kind node (no instance-type label)" if env == "kind" else None),
+        "zone": lab.get("topology.kubernetes.io/zone"),
+        "kubelet": info.get("kubeletVersion"),
+        "os_image": info.get("osImage"),
+        "node_image": (next(iter(img.values())) if len(img) == 1 else (img or None)) if img
+                      else f"no eks.amazonaws.com image label; osImage {info.get('osImage')}",
+        "eks_labels": {k: v for k, v in sorted(lab.items()) if k.startswith("eks.amazonaws.com/")},
+    }
+
+def pod_node(ns, name):
+    p = pods.get((ns, name))
+    return p["spec"].get("nodeName") if p else None
+
+placed = {"loadgen": ("experiment", lg_pod)}
+if leader:
+    placed["patroni_leader"] = ("data", leader)
+for s in services.split():
+    for (ns, name), p in pods.items():
+        if ns == "wallet" and p["metadata"].get("labels", {}).get("app.kubernetes.io/name") == s \
+                and p["status"].get("phase") == "Running":
+            placed[s] = (ns, name)
+            break
+out = {"environment": env,
+       "kubernetes_server_version": json.load(open(version, encoding="utf-8")).get("serverVersion", {}).get("gitVersion"),
+       "nodes": {k: {"pod": f"{ns}/{name}", **node_facts(pod_node(ns, name))} for k, (ns, name) in placed.items()}}
+print(json.dumps(out))
+PY
 helm list -A -o json | jq '[.[] | {name, namespace, revision, status, chart, app_version}]' > "${WORK}/helm.json"
 jq -n \
   --arg commit "$(git -C "${REPO_ROOT}" rev-parse HEAD)" --argjson dirty "${dirty}" \
@@ -215,11 +299,14 @@ jq -n \
   --slurpfile images "${WORK}/images.json" --slurpfile helm "${WORK}/helm.json" \
   --rawfile pods "${EV}.pods-before.txt" \
   --arg reset_job "${RESET_JOB}" --arg gate_pass_s "${GATE_PASS_S}" --arg snap_pre "${SNAP_PRE}" \
+  --arg suspend "${SUSPEND}" --slurpfile envinfo "${WORK}/env.json" \
   '{driver: "infra/scripts/loadgen-run.sh", mode: $mode, infra_commit: $commit, infra_dirty: $dirty,
     kube_context: $context, images: $images[0], helm_releases: $helm[0],
     services_pods_before: ($pods | split("\n") | map(select(length > 0))),
-    reset_job: $reset_job, gate_pass_s: ($gate_pass_s | tonumber? // null), snapshot_pre: $snap_pre}' > "${EV}.meta.json"
-echo "2. meta: commit $(jq -r .infra_commit "${EV}.meta.json" | cut -c1-12), dirty ${dirty}, $(jq '.images | length' "${EV}.meta.json") containers, $(jq '.helm_releases | length' "${EV}.meta.json") releases"
+    reset_job: $reset_job, gate_pass_s: ($gate_pass_s | tonumber? // null), snapshot_pre: $snap_pre,
+    db_reset_suspend: ($suspend == "true")} + $envinfo[0]' > "${EV}.meta.json"
+echo "2. meta: commit $(jq -r .infra_commit "${EV}.meta.json" | cut -c1-12), dirty ${dirty}, $(jq '.images | length' "${EV}.meta.json") containers, $(jq '.helm_releases | length' "${EV}.meta.json") releases, environment $(jq -r .environment "${EV}.meta.json"), server $(jq -r .kubernetes_server_version "${EV}.meta.json"), db_reset_suspend $(jq -r .db_reset_suspend "${EV}.meta.json")"
+jq -r '.nodes | to_entries[] | "   \(.key): \(.value.pod) on \(.value.node) (\(.value.role // "-"), \(.value.zone // "-"), \(.value.instance_type // "-"), kubelet \(.value.kubelet // "-"), node image \(.value.node_image // "-"))"' "${EV}.meta.json"
 echo "-- services' pods before (name uid restarts)"; cat "${EV}.pods-before.txt"
 
 # ---------------------------------------------------------------- 3. clockwatch
@@ -257,7 +344,9 @@ fi
 # ---------------------------------------------------------------- 6. wait and copy
 deadline=$(( T_START + (SECONDS_ARG + END_MARGIN_S) * 1000000000 ))
 while :; do
-  st="$(lg "${POD}" -- loadgen status 2>/dev/null || echo '{}')"
+  # timeout 20: a hanging poll counts as a failed one and cannot run past the
+  # deadline (U.b; Section 8 correction 10).
+  st="$(timeout 20 kubectl -n "${NS}" exec "${POD}" -- loadgen status 2>/dev/null || echo '{}')"
   if [[ "$(jq -r '.state // ""' <<< "${st}")" == "idle" && "$(jq -r '.last_run_id // ""' <<< "${st}")" == "${RUN_ID}" ]]; then
     END_REASON="$(jq -r '.last_end_reason // "unknown"' <<< "${st}")"
     break
@@ -268,8 +357,30 @@ done
 echo "6. run ended at $(wall): ${END_REASON}"
 DEST="${EVIDENCE}/runs/${RUN_ID}"
 [[ ! -e "${DEST}" ]] || die "${DEST} already exists"
-kubectl -n "${NS}" cp -c loadgen "${POD}:/runs/${RUN_ID}" "${DEST}" > /dev/null
-echo "   copied to ${DEST#"${REPO_ROOT}"/}: $(find "${DEST}" -type f -printf '%f ' | sort)"
+# kubectl cp has --retries (kubectl v1.36.2): up to 3 retries within one copy
+# (4.8 item 5). The copy counts only if acks.jsonl has as many lines as in
+# the pod. Otherwise: no verdicts, the files stay in the pod, and the manual
+# command is printed.
+copy_failed() { # reason
+  local keep=""
+  if [[ -e "${DEST}" ]]; then keep="${DEST}.partial-$(date -u +%Y%m%dT%H%M%SZ)"; mv "${DEST}" "${keep}"; fi
+  echo "ERROR: copy-out failed: $1" >&2
+  echo "The run's files are still in ${NS}/${POD} at /runs/${RUN_ID}. Copy them by hand with:" >&2
+  echo "  kubectl -n ${NS} cp -c loadgen --retries=3 ${POD}:/runs/${RUN_ID} ${DEST#"${REPO_ROOT}"/}" >&2
+  [[ -z "${keep}" ]] || echo "The partial copy was moved to ${keep#"${REPO_ROOT}"/}." >&2
+  echo "No verdicts were computed." >&2
+  exit 1
+}
+set +e
+kubectl -n "${NS}" cp -c loadgen --retries=3 "${POD}:/runs/${RUN_ID}" "${DEST}" > /dev/null
+CP_RC=$?
+set -e
+[[ "${CP_RC}" -eq 0 ]] || copy_failed "kubectl cp exit ${CP_RC}"
+POD_LINES="$(timeout 20 kubectl -n "${NS}" exec -c loadgen "${POD}" -- wc -l "/runs/${RUN_ID}/acks.jsonl" 2>/dev/null | awk '{print $1}')" || POD_LINES=""
+LOCAL_LINES="$(wc -l < "${DEST}/acks.jsonl" 2>/dev/null)" || LOCAL_LINES=""
+[[ -n "${POD_LINES}" && "${POD_LINES}" == "${LOCAL_LINES}" ]] \
+  || copy_failed "acks.jsonl has ${POD_LINES:-?} lines in the pod and ${LOCAL_LINES:-?} in the copy"
+echo "   copied to ${DEST#"${REPO_ROOT}"/}: $(find "${DEST}" -type f -printf '%f ' | sort); acks.jsonl ${LOCAL_LINES} lines, as in the pod"
 
 if [[ "${MODE}" == steady ]]; then
   set +e
@@ -280,6 +391,77 @@ if [[ "${MODE}" == steady ]]; then
 fi
 wait "${CLOCK_PID}" 2>/dev/null || true
 cp "${EV}.clock.txt" "${DEST}/clockwatch.txt" 2>/dev/null || true
+
+# ---------------------------------------------------------------- 6. issue time on t_s (D224)
+# The switchover's issue time from the runner container's wall clock, placed on
+# t_s (loadgen-0's monotonic clock from schedule_start_mono_ns) through the
+# manifest's start anchors. Cross-check: loadgen-0's own wall-minus-monotonic
+# offset near the issue against the anchors' (a step above 5 ms means its wall
+# clock stepped). The host's wall clock is converted the same way, as a
+# cross-check only. Recorded, not judged.
+if [[ "${MODE}" == switchover ]]; then
+  python3 -I - "${EV}.switchover.txt" "${DEST}/manifest.json" "${DEST}/acks.jsonl" > "${EV}.issue-time.txt" <<'PY' || echo "issue time could not be computed" >> "${EV}.issue-time.txt"
+import json, sys
+from datetime import datetime, timezone
+
+sw, manifest, acks = sys.argv[1:4]
+NS = 1_000_000_000
+vals = {}
+for line in open(sw, encoding="utf-8"):
+    line = line.strip()
+    for k in ("cluster_wall_ns_before", "cluster_wall_ns_after", "host_wall_ns_issue", "exec_pod", "exec_node"):
+        if line.startswith(k + "="):
+            vals[k] = line.split("=", 1)[1]
+man = json.load(open(manifest, encoding="utf-8"))
+start = man["clocks"]["start"]
+w0, m0, s0 = start["wall_ns"], start["mono_ns"], man["clocks"]["schedule_start_mono_ns"]
+anchor = w0 - m0                                   # wall minus monotonic at the start
+to_mono = lambda wall_ns: wall_ns - anchor         # on loadgen-0's monotonic clock
+to_ts = lambda wall_ns: (wall_ns - w0 + m0 - s0) / NS
+
+def ns_of(iso):  # "2026-11-15T12:20:00.617468Z", microseconds
+    d = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    return (int(d.replace(microsecond=0).timestamp()) * 1_000_000 + d.microsecond) * 1000
+
+print("# switchover issue time on t_s (D224), loadgen-run.sh")
+print(f"start anchors: wall_ns {w0}, mono_ns {m0}; schedule_start_mono_ns {s0}; wall-mono {anchor}")
+print(f"runner: exec_pod {vals.get('exec_pod', '-')}, exec_node {vals.get('exec_node', '-')}")
+if "cluster_wall_ns_before" not in vals:
+    print("cluster wall clock: not in the switchover output; no cluster issue time")
+    sys.exit(0)
+cb = int(vals["cluster_wall_ns_before"])
+print(f"issue_t_s (cluster clock, before patronictl) = {to_ts(cb):.3f} s")
+if "cluster_wall_ns_after" in vals:
+    print(f"return_t_s (cluster clock, after patronictl) = {to_ts(int(vals['cluster_wall_ns_after'])):.3f} s")
+else:
+    print("return_t_s: cluster_wall_ns_after not printed")
+issue_mono = to_mono(cb)
+near = []
+for l in open(acks, encoding="utf-8"):
+    if not l.strip():
+        continue
+    r = json.loads(l)
+    if r.get("sent_mono_ns") is None or not r.get("sent_at"):
+        continue
+    if abs(r["sent_mono_ns"] - issue_mono) <= NS:
+        near.append(ns_of(r["sent_at"]) - r["sent_mono_ns"] - anchor)
+if near:
+    big = max(near, key=abs)
+    print(f"cross-check: {len(near)} rows sent within 1 s of the issue; largest |(sent wall - sent mono) - start (wall - mono)| = {abs(big) / 1e6:.3f} ms"
+          + ("  ABOVE 5 ms: loadgen-0's wall clock stepped or drifted against its monotonic clock during the run (recorded, not judged)" if abs(big) > 5_000_000 else "  (within 5 ms)"))
+    # Alternative, not the brief's conversion: the offset measured near the
+    # issue (median of those rows) instead of the start anchors'. Printed so a
+    # reader can compare; the line above says how far the two differ.
+    med = sorted(near)[len(near) // 2]
+    print(f"alternative: issue_t_s with the offset near the issue (median of {len(near)} rows, {med / 1e6:+.3f} ms from the start offset) = {to_ts(cb - med):.3f} s")
+else:
+    print("cross-check: no row sent within 1 s of the issue")
+if "host_wall_ns_issue" in vals:
+    hi = int(vals["host_wall_ns_issue"])
+    print(f"host_issue_t_s = {to_ts(hi):.3f} s (host clock, cross-check only); cluster minus host {(cb - hi) / 1e6:.1f} ms")
+PY
+  sed 's/^/   /' "${EV}.issue-time.txt"
+fi
 
 # ---------------------------------------------------------------- 6a. after the run (no reset)
 # A failure here is recorded and fails the verdicts that need it; the run's
@@ -436,11 +618,14 @@ maybe = [r for r in transfers if (r["outcome"] == "server_error" and r["http_sta
          or (r["outcome"] == "timeout" and r["sent_mono_ns"] is not None) or r["outcome"] == "conn_error"]
 ns_t = sum(1 for r in transfers if never_sent(r))
 ns_all = sum(1 for r in rows if never_sent(r))
-t_before = int(db0.get("transactions", "-1"))
-t_after = int(db1["transactions"]) if db1 else None
+# Item 84.2: the bound applies to transfer rows (kind = 'transfer'), not to
+# every transactions row; the total is printed, not judged.
+t_before = int(db0.get("transfer_rows", "-1"))
+t_after = int(db1["transfer_rows"]) if db1 and "transfer_rows" in db1 else None
 ok = t_before == 0 and t_after is not None and acked <= t_after <= acked + len(maybe) and not rejected
-emit("rows match acknowledgements", ok,
-     f"transactions before {t_before} (must be 0), after {t_after}; acked transfers {acked}, "
+emit("transfer rows match acknowledgements", ok,
+     f"transfer rows before {t_before} (must be 0), after {t_after}; "
+     f"transactions (all kinds, not judged) {db0.get('transactions', '?')}->{db1.get('transactions', '?')}; acked transfers {acked}, "
      f"may have committed {len(maybe)} (500 {sum(1 for r in maybe if r['outcome'] == 'server_error')}, "
      f"sent timeout {sum(1 for r in maybe if r['outcome'] == 'timeout')}, "
      f"conn_error {sum(1 for r in maybe if r['outcome'] == 'conn_error')}), bound [{acked}, {acked + len(maybe)}]; "

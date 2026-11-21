@@ -18,6 +18,13 @@
 # python3, never arithmetic on `date`. The wall time of each event is printed
 # only so it can be lined up with other evidence.
 #
+# For loadgen-run.sh (D224) it also prints, one per line: exec_pod= and
+# exec_node= (the runner and its node), host_wall_ns_issue= (the host's wall
+# clock at the issue, a cross-check only), and cluster_wall_ns_before= and
+# cluster_wall_ns_after= (the runner container's wall clock just before and
+# just after patronictl). /cluster lines show lag, receive_lag and replay_lag,
+# with "-" for a field Patroni leaves out.
+#
 # Exit: 0 switchover complete; 1 refused, patronictl failed, or the 60 s limit
 # passed; 2 usage.
 #
@@ -67,6 +74,11 @@ mono_ns() { python3 -I -c 'import time; print(time.monotonic_ns())'; }
 wall()    { date -u +%FT%T.%3NZ; }   # labels only
 secs()    { python3 -I -c 'import sys; print(f"{(int(sys.argv[2]) - int(sys.argv[1])) / 1e9:.3f}")' "$1" "$2"; }
 
+# One line per member. lag, receive_lag and replay_lag as Patroni reports them;
+# a field Patroni leaves out prints "-", never 0 (item 84.3).
+# shellcheck disable=SC2016  # jq program, not shell
+MEMBER_LINE='.members[] | "  \(.name)  role=\(.role)  state=\(.state)  timeline=\(.timeline // "-")  lag=\(.lag // "-")  receive_lag=\(.receive_lag // "-")  replay_lag=\(.replay_lag // "-")"'
+
 # /cluster from the first member that answers.
 cluster() {
   local pod
@@ -80,7 +92,7 @@ cluster() {
 
 cluster > "${WORK}/before.json" || die "no Patroni member answered /cluster"
 echo "-- /cluster before ($(wall))"
-jq -r '.members[] | "  \(.name)  role=\(.role)  state=\(.state)  timeline=\(.timeline // "-")  lag=\(.lag // "-")"' "${WORK}/before.json"
+jq -r "${MEMBER_LINE}" "${WORK}/before.json"
 
 [[ "$(jq '.members | length' "${WORK}/before.json")" -eq 3 ]] || die "expected exactly three members"
 [[ "$(jq '[.members[] | select(.role == "leader")] | length' "${WORK}/before.json")" -eq 1 ]] \
@@ -99,22 +111,38 @@ RUNNER="$(jq -r --arg l "${LEADER}" --arg c "${CANDIDATE}" \
 [[ -n "${RUNNER}" ]] || die "could not find a third member to run patronictl"
 
 echo "leader ${LEADER}, candidate ${CANDIDATE}, runner ${RUNNER}"
-CMD=(kubectl -n "${NS}" exec "${RUNNER}" -c patroni -- patronictl switchover
-     --leader "${LEADER}" --candidate "${CANDIDATE}" --force)
-echo "command: ${CMD[*]}"
+EXEC_NODE="$(kubectl -n "${NS}" get pod "${RUNNER}" -o jsonpath='{.spec.nodeName}' 2>/dev/null)" || EXEC_NODE=""
+echo "exec_pod=${RUNNER}"
+echo "exec_node=${EXEC_NODE:--}"
+# The issue time on the cluster's wall clock (D224): the shell in the Patroni
+# container prints the container's wall clock in nanoseconds (GNU date
+# +%s%N, coreutils 9.7 in the Patroni image, checked 21 Nov 2026) just before
+# patronictl and just after it, then exits with patronictl's exit code.
+# shellcheck disable=SC2016  # expanded by the shell in the container
+PATRONI_SH='echo "cluster_wall_ns_before=$(date +%s%N)"
+patronictl switchover --leader "$1" --candidate "$2" --force
+rc=$?
+echo "cluster_wall_ns_after=$(date +%s%N)"
+exit "$rc"'
+CMD=(kubectl -n "${NS}" exec "${RUNNER}" -c patroni -- sh -c "${PATRONI_SH}" sh "${LEADER}" "${CANDIDATE}")
+echo "command: kubectl -n ${NS} exec ${RUNNER} -c patroni -- sh -c '<date; patronictl switchover --leader ${LEADER} --candidate ${CANDIDATE} --force; date>'"
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "dry run: no switchover issued"
   exit 0
 fi
 
 # ---------------------------------------------------------------- switchover
-t0="$(mono_ns)"; w0="$(wall)"
+t0="$(mono_ns)"; w0="$(wall)"; hw0="$(date +%s%N)"
 echo "switchover issued at ${w0}"
+# Host wall clock at the issue, in ns: the cross-check of D224 (host clock).
+echo "host_wall_ns_issue=${hw0}"
 set +e
-"${CMD[@]}" 2>&1 | sed 's/^/  patronictl: /'
-rc="${PIPESTATUS[0]}"
+"${CMD[@]}" > "${WORK}/patronictl.out" 2>&1
+rc=$?
 set -e
 t1="$(mono_ns)"; w1="$(wall)"
+grep -E '^cluster_wall_ns_(before|after)=[0-9]+$' "${WORK}/patronictl.out" || echo "cluster wall clock: not printed by the container"
+grep -vE '^cluster_wall_ns_(before|after)=' "${WORK}/patronictl.out" | sed 's/^/  patronictl: /' || true
 echo "patronictl returned at ${w1}, exit ${rc}, +$(secs "${t0}" "${t1}") s after issue (monotonic)"
 [[ "${rc}" -eq 0 ]] || die "patronictl switchover failed (exit ${rc})"
 
@@ -147,9 +175,9 @@ while :; do
 done
 
 echo "-- /cluster after (${w2})"
-jq -r '.members[] | "  \(.name)  role=\(.role)  state=\(.state)  timeline=\(.timeline // "-")  lag=\(.lag // "-")"' "${WORK}/now.json"
+jq -r "${MEMBER_LINE}" "${WORK}/now.json"
 echo "switchover complete: ${LEADER} -> ${CANDIDATE}"
 echo "  issued              ${w0}"
 echo "  patronictl returned ${w1}  +$(secs "${t0}" "${t1}") s"
 echo "  complete            ${w2}  +$(secs "${t0}" "${t2}") s (candidate leader, old leader streaming)"
-echo "  (monotonic elapsed; wall times for alignment only; kind timings, not measurements)"
+echo "  (monotonic elapsed on the host; wall times for alignment only; host timings are operational, not measurements)"
