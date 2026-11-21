@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Fake kubectl for the secret-script tests (run.sh). Logs every call's
+# arguments, one line each, to $FAKE_DIR/kubectl.log, and answers from a fake
+# store of Secrets under $FAKE_DIR/secrets/<namespace>/<name>, each file
+# holding sorted "key base64value" lines (what the scripts' go-template
+# prints). It never writes the store: every case starts from its own copy.
+set -u
+dir="${FAKE_DIR:?FAKE_DIR not set}"
+printf '%s\n' "$*" >> "${dir}/kubectl.log"
+
+ns=default
+args=("$@")
+if [[ "${args[0]:-}" == -n ]]; then ns="${args[1]}"; args=("${args[@]:2}"); fi
+set -- "${args[@]}"
+
+# "key base64value" lines from --from-file=key=path arguments, sorted by key.
+from_files() {
+  local a k f
+  for a in "$@"; do
+    case "${a}" in
+      --from-file=*) a="${a#--from-file=}"; k="${a%%=*}"; f="${a#*=}"
+                     printf '%s %s\n' "${k}" "$(base64 -w0 < "${f}")" ;;
+    esac
+  done | sort
+}
+
+case "$1 ${2:-}" in
+  "config current-context") echo "${FAKE_CONTEXT:?}" ;;
+  "get secret")
+    f="${dir}/secrets/${ns}/$3"
+    [[ -f "${f}" ]] || { echo "Error from server (NotFound): secrets \"$3\" not found" >&2; exit 1; }
+    case "$*" in *go-template*) cat "${f}" ;; *) echo "NAME TYPE DATA AGE" ;; esac ;;
+  "create secret")
+    case "$*" in
+      *"--dry-run=client -o yaml"*) printf 'kind: Secret\nmetadata:\n  name: %s\n  namespace: %s\n' "$3" "${ns}"; from_files "$@" | sed 's/^/# /' ;;
+      *"--dry-run=client -o go-template"*) from_files "$@" ;;
+      *) : ;;
+    esac ;;
+  "label --local") cat ;;
+  *) : ;;   # apply, create -f, replace -f, label secret: accepted, nothing printed
+esac
+exit 0

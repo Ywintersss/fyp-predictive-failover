@@ -7,6 +7,8 @@
 # - The password is 48 random hex characters. It passes through a file only
 #   you can read, so it never appears in shell history or process arguments.
 #
+# - FYP_TARGET=eks (set by bootstrap-eks.sh) selects the EKS path (D225).
+#
 # Read the password later with:
 #   kubectl -n monitoring get secret grafana-admin \
 #     -o jsonpath='{.data.admin-password}' | base64 -d; echo
@@ -17,7 +19,31 @@ SECRET="grafana-admin"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 NS_MANIFEST="${REPO_ROOT}/infra/manifests/namespace-monitoring.yaml"
 
-kubectl apply -f "${NS_MANIFEST}"
+# Platform switch (D225). FYP_TARGET=eks is set only by the EKS entry points
+# (bootstrap-eks.sh, eks-run.sh); any other value counts as unset (brief P5-S2
+# Section 8 correction 4). A script meant for one platform never writes to
+# the other: with eks the context must be an EKS cluster, without it the
+# context must not be one. On EKS the namespace goes through eks_apply
+# (server-side, no schema download, D226); this script has no create -f or
+# replace -f.
+CONTEXT="$(kubectl config current-context)" || CONTEXT=""
+echo "Kubernetes context: ${CONTEXT}"
+if [ "${FYP_TARGET:-}" = eks ]; then
+  # shellcheck source=SCRIPTDIR/lib/aws-lab.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
+  case "${CONTEXT}" in
+    arn:aws:eks:*) ;;
+    *) echo "FYP_TARGET=eks, but context '${CONTEXT}' is not an EKS cluster (arn:aws:eks:...). Nothing written." >&2; exit 1 ;;
+  esac
+  apply_ns() { eks_apply "$1"; }
+else
+  case "${CONTEXT}" in
+    arn:aws:eks:*) echo "Context '${CONTEXT}' is an EKS cluster, but FYP_TARGET is not eks. On EKS run this through bootstrap-eks.sh. Nothing written." >&2; exit 1 ;;
+  esac
+  apply_ns() { kubectl apply -f "$1"; }
+fi
+
+apply_ns "${NS_MANIFEST}"
 
 if kubectl -n "${NAMESPACE}" get secret "${SECRET}" >/dev/null 2>&1; then
   echo "Secret ${NAMESPACE}/${SECRET} already exists; leaving it unchanged."

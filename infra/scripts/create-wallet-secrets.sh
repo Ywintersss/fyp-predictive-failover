@@ -24,7 +24,8 @@
 # fail until the roles are updated (brief section 6, item 3).
 #
 # Usage (from anywhere inside the repo):
-#   infra/scripts/create-wallet-secrets.sh
+#   infra/scripts/create-wallet-secrets.sh            (kind)
+#   FYP_TARGET=eks infra/scripts/create-wallet-secrets.sh   (EKS; bootstrap-eks.sh does this)
 set -euo pipefail
 
 DATA_NS="data"
@@ -40,10 +41,34 @@ command -v kubectl >/dev/null || { echo "kubectl not found" >&2; exit 1; }
 command -v openssl >/dev/null || { echo "openssl not found (sudo apt install openssl)" >&2; exit 1; }
 command -v base64 >/dev/null || { echo "base64 not found" >&2; exit 1; }
 
-echo "Kubernetes context: $(kubectl config current-context)"
+# Platform switch (D225). FYP_TARGET=eks is set only by the EKS entry points
+# (bootstrap-eks.sh, eks-run.sh); any other value counts as unset (brief P5-S2
+# Section 8 correction 4). A script meant for one platform never writes to
+# the other: with eks the context must be an EKS cluster, without it the
+# context must not be one. On EKS the namespace goes through eks_apply
+# (server-side, no schema download, D226) and create/replace -f add
+# --validate=false (D225).
+CONTEXT="$(kubectl config current-context)" || CONTEXT=""
+echo "Kubernetes context: ${CONTEXT}"
+if [ "${FYP_TARGET:-}" = eks ]; then
+  # shellcheck source=SCRIPTDIR/lib/aws-lab.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
+  case "${CONTEXT}" in
+    arn:aws:eks:*) ;;
+    *) echo "FYP_TARGET=eks, but context '${CONTEXT}' is not an EKS cluster (arn:aws:eks:...). Nothing written." >&2; exit 1 ;;
+  esac
+  apply_ns() { eks_apply "$1"; }
+  VALIDATE=(--validate=false)
+else
+  case "${CONTEXT}" in
+    arn:aws:eks:*) echo "Context '${CONTEXT}' is an EKS cluster, but FYP_TARGET is not eks. On EKS run this through bootstrap-eks.sh. Nothing written." >&2; exit 1 ;;
+  esac
+  apply_ns() { kubectl apply -f "$1"; }
+  VALIDATE=()
+fi
 
 # 1. Namespace first: declarative, from the committed manifest.
-kubectl apply -f "${NS_MANIFEST}"
+apply_ns "${NS_MANIFEST}"
 
 # Every password passes through files only this user can read, so none ever
 # appears in shell history, the process list or the output.
@@ -136,13 +161,13 @@ sync_secret() { # namespace secret part-of --from-file...
     -o go-template="${DATA_LINES}" > "${want}.lines"
   secret_lines "${ns}" "${name}" > "${have}.lines"
   if [ ! -s "${have}.lines" ]; then
-    kubectl create -f "${want}.yaml" >/dev/null
+    kubectl create "${VALIDATE[@]}" -f "${want}.yaml" >/dev/null
     echo "Secret ${ns}/${name}: created."
     changed=1
   elif cmp -s "${want}.lines" "${have}.lines"; then
     echo "Secret ${ns}/${name}: unchanged."
   else
-    kubectl replace -f "${want}.yaml" >/dev/null
+    kubectl replace "${VALIDATE[@]}" -f "${want}.yaml" >/dev/null
     echo "Secret ${ns}/${name}: updated."
     changed=1
   fi

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake mktemp for the secret-script tests: deterministic names under
+# $FAKE_DIR/tmp (tmp.1, tmp.2, ...), so argument logs from two runs can be
+# compared byte for byte. Supports mktemp and mktemp -d.
+set -u
+base="${FAKE_DIR:?}/tmp"; mkdir -p "${base}"
+n=$(( $(find "${base}" -mindepth 1 -maxdepth 1 | wc -l) + 1 ))
+if [[ "${1:-}" == -d ]]; then mkdir "${base}/tmp.${n}"; else : > "${base}/tmp.${n}"; fi
+echo "${base}/tmp.${n}"

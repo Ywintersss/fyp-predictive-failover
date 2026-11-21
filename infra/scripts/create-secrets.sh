@@ -8,7 +8,8 @@
 # the Patroni PVCs, and then rerun this script.
 #
 # Usage (from anywhere inside the repo):
-#   infra/scripts/create-secrets.sh
+#   infra/scripts/create-secrets.sh            (kind)
+#   FYP_TARGET=eks infra/scripts/create-secrets.sh   (EKS; bootstrap-eks.sh does this)
 set -euo pipefail
 
 NAMESPACE="data"
@@ -20,10 +21,32 @@ NS_MANIFEST="${REPO_ROOT}/infra/manifests/namespace-data.yaml"
 command -v kubectl >/dev/null || { echo "kubectl not found" >&2; exit 1; }
 command -v openssl >/dev/null || { echo "openssl not found (sudo apt install openssl)" >&2; exit 1; }
 
-echo "Kubernetes context: $(kubectl config current-context)"
+# Platform switch (D225). FYP_TARGET=eks is set only by the EKS entry points
+# (bootstrap-eks.sh, eks-run.sh); any other value counts as unset (brief P5-S2
+# Section 8 correction 4). A script meant for one platform never writes to
+# the other: with eks the context must be an EKS cluster, without it the
+# context must not be one. On EKS the namespace goes through eks_apply
+# (server-side, no schema download, D226); this script has no create -f or
+# replace -f.
+CONTEXT="$(kubectl config current-context)" || CONTEXT=""
+echo "Kubernetes context: ${CONTEXT}"
+if [ "${FYP_TARGET:-}" = eks ]; then
+  # shellcheck source=SCRIPTDIR/lib/aws-lab.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/aws-lab.sh"
+  case "${CONTEXT}" in
+    arn:aws:eks:*) ;;
+    *) echo "FYP_TARGET=eks, but context '${CONTEXT}' is not an EKS cluster (arn:aws:eks:...). Nothing written." >&2; exit 1 ;;
+  esac
+  apply_ns() { eks_apply "$1"; }
+else
+  case "${CONTEXT}" in
+    arn:aws:eks:*) echo "Context '${CONTEXT}' is an EKS cluster, but FYP_TARGET is not eks. On EKS run this through bootstrap-eks.sh. Nothing written." >&2; exit 1 ;;
+  esac
+  apply_ns() { kubectl apply -f "$1"; }
+fi
 
 # 1. Namespace first (Option 2): declarative, from the committed manifest.
-kubectl apply -f "${NS_MANIFEST}"
+apply_ns "${NS_MANIFEST}"
 
 # 2. Leave an existing Secret alone.
 if kubectl -n "${NAMESPACE}" get secret "${SECRET}" >/dev/null 2>&1; then
