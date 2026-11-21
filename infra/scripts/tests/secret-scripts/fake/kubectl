@@ -6,6 +6,15 @@
 # prints). It never writes the store: every case starts from its own copy.
 set -u
 dir="${FAKE_DIR:?FAKE_DIR not set}"
+# In `create ... -o yaml | kubectl label --local -f -` both fakes run at once;
+# `label --local` logs only after reading all its input, so the log order is
+# the pipeline order on every run.
+if [[ "$1 ${2:-}" == "label --local" ]]; then
+  input="$(cat)"
+  printf '%s\n' "$*" >> "${dir}/kubectl.log"
+  printf '%s\n' "${input}"
+  exit 0
+fi
 printf '%s\n' "$*" >> "${dir}/kubectl.log"
 
 ns=default
@@ -36,7 +45,6 @@ case "$1 ${2:-}" in
       *"--dry-run=client -o go-template"*) from_files "$@" ;;
       *) : ;;
     esac ;;
-  "label --local") cat ;;
   *) : ;;   # apply, create -f, replace -f, label secret: accepted, nothing printed
 esac
 exit 0
