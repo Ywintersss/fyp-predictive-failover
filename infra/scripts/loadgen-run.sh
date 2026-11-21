@@ -208,6 +208,13 @@ service_counts() { # outfile
   done
 }
 
+# The services' pods: "name uid restarts" lines (also used by --finish).
+service_pods() {
+  kubectl -n wallet get pods -l app.kubernetes.io/component=services \
+    -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.uid}} {{range .status.containerStatuses}}{{.restartCount}}{{end}}{{"\n"}}{{end}}' \
+    | sort
+}
+
 # gate-snapshot.sh from the repo root (it writes docs/evidence/ relative to the
 # working directory); prints only the path it saved to.
 snapshot() { # label
@@ -247,11 +254,6 @@ service_counts "${EV}.services-before.txt" || die "service request counts failed
 echo "1e. requests before: $(tr '\n' ' ' < "${EV}.services-before.txt")"
 
 # ---------------------------------------------------------------- 2. meta and pods
-service_pods() {
-  kubectl -n wallet get pods -l app.kubernetes.io/component=services \
-    -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.uid}} {{range .status.containerStatuses}}{{.restartCount}}{{end}}{{"\n"}}{{end}}' \
-    | sort
-}
 service_pods > "${EV}.pods-before.txt"
 dirty=false
 [[ -z "$(git -C "${REPO_ROOT}" status --porcelain)" ]] || dirty=true
@@ -422,7 +424,9 @@ while :; do
 done
 echo "6. run ended at $(wall): ${END_REASON}"
 DEST="${EVIDENCE}/runs/${RUN_ID}"
-[[ ! -e "${DEST}" ]] || die "${DEST} already exists"
+# --finish may find the folder from an earlier --finish; fetch_run reuses it
+# only if every file matches the pod's size and sha256.
+[[ -n "${FINISH}" || ! -e "${DEST}" ]] || die "${DEST} already exists"
 # Copy-out in short chunks (correction 14, header). The copy counts only if
 # every file's size and sha256 and the acks.jsonl line count match the pod.
 # Otherwise: no verdicts, the files stay in the pod, and the command that
@@ -466,10 +470,19 @@ def tried(what, fn):
             time.sleep(1)
 
 t0 = time.monotonic()
+reuse = os.path.isdir(dest)
 listing = tried("list", lambda: kexec('cd "$1" && for f in *; do [ -f "$f" ] && printf "%s %s %s %s\n" "$f" "$(wc -c < "$f")" "$(sha256sum < "$f" | cut -d" " -f1)" "$(gzip -nc "$f" | wc -c)"; done', base))
 files = [l.split() for l in listing.splitlines() if l.strip()]
 if not files:
     sys.exit(f"no files in {base}")
+if reuse:  # --finish after an earlier copy: keep it only if it matches the pod
+    for name, size, sha, _ in files:
+        path = os.path.join(dest, name)
+        h = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.isfile(path) else "missing"
+        if h != sha or os.path.getsize(path) != int(size):
+            sys.exit(f"{dest} exists and {name} does not match the pod ({h[:16]} vs {sha[:16]})")
+        print(f"   {name}: already copied, {size} bytes, sha256 {sha[:16]} matches the pod", flush=True)
+    sys.exit(0)
 tmp = dest + ".fetching"
 os.makedirs(tmp)
 total_gz = 0
