@@ -35,7 +35,7 @@ Details are in `docs/implementation-notes.md`, under
 | 11 | Clocks before the runs | PASS. 5/5 nodes, leap `Normal`, Amazon Time Sync, offsets -0.95 to +1.17 us | `clock-pre-runs-20261121T172957Z.txt` |
 | 12 | Steady run, D133 test 1 | PASS, run `r-20261121T173343Z-d50b`, finished with `--finish` (section 4). Step 7's exit check 5 (host clockwatch) NOT JUDGED, as agreed | `20261121-173120-p5s2-loadgen-steady.*` |
 | 13 | Switchover run, D133 test 2 | PASS, run `r-20261121T181040Z-0e96` (section 5) | `20261121-180807-p5s2-loadgen-switchover.*` |
-| 14 | Grafana | Screenshot received: "Last 1 hour", both runs (section 6) | `c14-grafana-overview-last-hour.png` |
+| 14 | Grafana | PASS with a caveat: one screenshot over the last hour, covering both runs (`c14-grafana-overview-last-hour.png`). Switchover-window screenshots of panel 4 and the `Services during a run` row are retaken in step 3's first EKS session (section 6) | `c14-grafana-overview-last-hour.png` |
 | 15 | Clocks after the runs | PASS. 5/5 nodes, leap `Normal`. D224 error bound below 1 us | `clock-post-runs-20261121T182051Z.txt` |
 | 16 | Evidence | PASS. Both windows, 14/14 queries with series, 0 retries. Panel 5 negative points: steady 120, switchover 27. Both run folders in `docs/evidence/runs/` | `b-c16-prom-export-*.txt`, `steady/series/`, `switchover/series/` |
 | 17 | Down | PASS. 13 destroyed; apply 488.0 s wall clock (474.8 s monotonic); cluster gone 18:38:49Z (+490.9 s); `LEFTOVERS: NONE` (user's run at 18:39:07Z, Claude's at 18:40:16Z) | `p5-s1/destroy.txt`, user's output |
@@ -125,6 +125,22 @@ Run `r-20261121T181040Z-0e96`, exit 0. The run lasted 18:10:40.31Z to
 | Host issue time (cross-check only) | 126.075 s; cluster minus host 3190.5 ms (host stamp before `kubectl exec` starts, plus the WSL clock, which stepped 25 times during the run) |
 | Error bound: runner's node + instruments node | before 0.982 us, after 0.361 us |
 
+**Why the issue landed at 129.266 s, not about 120 s.** The switchover was
+issued at `t_s` 129.266 s, 9.27 s after the scheduled 120 s. From the host
+log:
+- `switchover.sh` began 120.016 s (host monotonic) after `loadgen start`
+  returned;
+- its pre-reads (the context, `/cluster` through the pod proxy, the runner's
+  node) took 3.52 s before the issue: started 18:12:42.963, issued
+  18:12:46.484 (host wall clock);
+- the remaining 5.73 s is split between `loadgen start`'s return trip (it
+  returns after `t_s` 0) and the patronictl `kubectl exec` setup.
+
+This link stretches each exec. The patronictl exec took 5.68 s on the host,
+against 2.74 s between the container's own two stamps, so about 2.9 s of
+exec overhead per call. This changes no verdict. Step 3's crash timing relies
+on the measured issue time, not the scheduled one.
+
 **Outage figures** (the first EKS numbers: one sample, with untuned Patroni
 settings, not the baseline):
 
@@ -149,6 +165,11 @@ copy-out took 38.7 s (929,349 B gzipped), with 0 retries.
 
 ## 6. Exit check 14: Grafana
 
+Verdict: PASS with a caveat. There is one screenshot, over the last hour,
+covering both runs (`c14-grafana-overview-last-hour.png`). Switchover-window
+screenshots of panel 4 and the `Services during a run` row are retaken in
+step 3's first EKS session.
+
 `c14-grafana-overview-last-hour.png` is the user's screenshot, saved by
 Claude from the chat. It covers "Last 1 hour" (about 01:22 to 02:22 +08), so
 both runs, not only the switchover window. It shows:
@@ -164,8 +185,7 @@ both runs, not only the switchover window. It shows:
 - **Replica replay lag (panel 5):** negative excursions during the steady
   run (about 01:43 +08).
 
-The user said more screenshots were saved. None are in
-`docs/evidence/p5-s2/`; please copy them there, named by check.
+No other screenshot is in `docs/evidence/p5-s2/`.
 
 ## 7. The link problem (correction 14)
 
@@ -182,8 +202,8 @@ switchover run in 38.7 s, with 0 retries.
 
 ## 8. Lab budget
 
-To be read: the user reads it from the AWS console on 22 Nov (the meter may
-lag).
+USD 2.10 of 50, read on the lab page at 02:43 on 22 Nov (+08). The meter
+lags, so this session may not be fully counted yet.
 
 ## 9. For step 3: things that surprised me
 
@@ -200,10 +220,20 @@ lag).
    outage width is close to kind's 3.08 s.
 4. **Panel 5 still goes negative on EKS:** 120 points in the steady window,
    27 in the switchover window (item 83). It is not a kind artefact.
-5. **The node labels carry the AMI**
-   (`eks.amazonaws.com/nodegroup-image`), and the run metadata takes it from
-   there. `cold-start.txt` has no AMI field, contrary to the brief's 4.8
-   item 3.
+5. **The AMI.** The run metadata takes `node_image` from the node label
+   `eks.amazonaws.com/nodegroup-image`. Both `d50b`'s and `0e96`'s
+   meta.json hold `"eks.amazonaws.com/nodegroup-image":
+   "ami-07a6267da22636833"` on every recorded node, with
+   `eks.amazonaws.com/nodegroup`, `capacityType`, `sourceLaunchTemplateId`
+   `lt-06df552afe61234a7` and `sourceLaunchTemplateVersion` `1`.
+   - The bootstrap's node record file has the image label for all five
+     nodes. Its terminal summary printed only `eks.amazonaws.com/nodegroup`,
+     because `bootstrap-eks.sh:229` greps `nodegroup=`.
+   - No label holds the node group's release version (`1.36.5-20261119`,
+     from `describe-nodegroup`), and `cold-start.txt` has no AMI field,
+     contrary to the brief's 4.8 item 3.
+   - For step 3: `eks-up.sh` records each node group's `releaseVersion`
+     from `describe-nodegroup` (read-only) with the cold start.
 6. **The bootstrap's node-record step took 54.7 s** (`describe nodes` over
    this link). The second bootstrap took 208 s with nothing to install,
    mostly rollout and snapshot round trips.
