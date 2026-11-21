@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake sleep for the eks_apply tests: logs the requested seconds to
+# $FAKE_DIR/sleeps and sleeps $FAKE_SLEEP_S instead (default 0.05), so three
+# failures do not take 20 s. The interrupt test sets a longer FAKE_SLEEP_S.
+set -u
+printf '%s\n' "$*" >> "${FAKE_DIR:?FAKE_DIR not set}/sleeps"
+exec /bin/sleep "${FAKE_SLEEP_S:-0.05}"

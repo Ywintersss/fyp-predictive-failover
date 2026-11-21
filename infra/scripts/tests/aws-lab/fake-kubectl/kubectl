@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake kubectl for the eks_apply tests (eks-apply.sh). Each call is logged to
+# $FAKE_DIR/kubectl-calls. The call's exit code is the next line of
+# $FAKE_DIR/kubectl-rcs (one line per call; 0 when the list is used up).
+set -u
+dir="${FAKE_DIR:?FAKE_DIR not set}"
+n=1; [[ -f "${dir}/kubectl-calls" ]] && n=$(( $(wc -l < "${dir}/kubectl-calls") + 1 ))
+printf '%s\n' "$*" >> "${dir}/kubectl-calls"
+rc="$(sed -n "${n}p" "${dir}/kubectl-rcs" 2>/dev/null)"
+exit "${rc:-0}"

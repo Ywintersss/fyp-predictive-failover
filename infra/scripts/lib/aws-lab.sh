@@ -156,31 +156,42 @@ tf_init() { # root
     -backend-config="key=$1/terraform.tfstate"
 }
 
-# kubectl apply for the step 1 EKS manifests (eks-up.sh storage, eks-smoke.sh),
-# after cycle 2 died on a client timeout downloading the OpenAPI schema:
-#   --server-side: the server computes the patch, so kubectl fetches no
-#     schema, for new or existing objects (kind dry runs, kubectl v1.36.2;
-#     client-side apply fetched /openapi/v3 for an existing object even with
-#     --validate=false);
-#   --validate=false: no client-side validation; kubeconform -strict is the
-#     validation (Phase A exit check 3);
-#   --force-conflicts with field manager fyp-eks: every object in these
-#     manifests is ours. Never copy this to kind or to shared objects.
+# kubectl apply for project-owned objects on EKS (D221, widened by D226): the
+# step 1 manifests (eks-up.sh storage, eks-smoke.sh) and, from step 2, the
+# namespace manifests. Step 1 cycle 2's eks-up died on a client timeout while
+# kubectl downloaded the OpenAPI schema. Measured on kind with kubectl v1.36.2
+# (P5-S2 context pass, Section T):
+#   --validate=false removes the schema download for a new object;
+#   on an object that exists, client-side apply still downloads it with
+#     --validate=false (v03, v04) and so does --server-side alone (s03);
+#     only --server-side --validate=false together request no /openapi/ path
+#     (s04);
+#   --validate=false makes the server ignore unknown fields
+#     (fieldValidation=Ignore), so kubeconform -strict is the validation;
+#   --force-conflicts with field manager fyp-eks: every object sent here is
+#     ours. Never on kind, never on shared objects.
 # Up to 3 attempts, 10 s apart, each logged. Input is read once into a
 # temporary file, so a retry resends the same text even from a pipe.
-eks_apply() { # file|-
-  local tmp attempt rc=0
-  tmp="$(mktemp)"
-  if [[ "$1" == - ]]; then cat > "${tmp}"; else cat -- "$1" > "${tmp}"; fi
+# The body runs in a subshell with its own EXIT trap, so the temporary file is
+# removed on every way out (success, failure, a set -e exit, Ctrl-C, TERM)
+# and the caller's own EXIT trap is never replaced.
+eks_apply() ( # file|-
+  tmp=""
+  trap 'if [[ -n "${tmp}" ]]; then rm -f -- "${tmp}"; fi' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # Explicit exits: set -e is off inside a function called as `eks_apply ... ||`.
+  tmp="$(mktemp)" || exit 1
+  if [[ "$1" == - ]]; then cat > "${tmp}" || exit 1; else cat -- "$1" > "${tmp}" || exit 1; fi
+  rc=0
   for attempt in 1 2 3; do
     echo "kubectl apply --server-side: attempt ${attempt} of 3"
     rc=0
     kubectl apply --server-side --field-manager=fyp-eks --force-conflicts --validate=false \
       -f "${tmp}" || rc=$?
-    if [[ "${rc}" -eq 0 ]]; then rm -f "${tmp}"; return 0; fi
+    if [[ "${rc}" -eq 0 ]]; then exit 0; fi
     echo "kubectl apply --server-side: attempt ${attempt} failed (exit ${rc})"
     if [[ "${attempt}" -lt 3 ]]; then sleep 10; fi
   done
-  rm -f "${tmp}"
-  return "${rc}"
-}
+  exit "${rc}"
+)
