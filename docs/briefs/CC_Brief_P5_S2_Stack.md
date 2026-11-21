@@ -307,3 +307,10 @@ Tag `p5-s2-a-code`. The user pushes.
 ### 21 Nov 2026, Phase B, after exit check 6
 
 13. `eks-up.sh` writes the kubeconfig with `--alias fyp-eks`, so the current context is `fyp-eks`, not an `arn:aws:eks:` name. Every EKS guard (4.2 item 2, 4.5 item 2.1, 4.6 item 1, and `node-clock-check.sh`) decides by the API server URL of the current context's cluster instead: EKS when it matches `^https://<host>.eks.amazonaws.com(:443)?/?$`, read with `kubectl config view --minify -o jsonpath={.clusters[0].cluster.server}` (kubeconfig only, no request). Each secret script's argument log with `FYP_TARGET` unset therefore gains that one `config view` line after its `config current-context` line (create-grafana-secret.sh: both lines before its first call), on top of correction 3.
+
+### 21 Nov 2026, Phase B, after the failed copy-out
+
+14. From this machine on 21 Nov, `kubectl exec` and `kubectl cp` streams to the EKS endpoint were slow (about 5 KB/s) and were cut after about 17 s, and `kubectl cp --retries=3` failed every time on a 12 MB run; plain GETs worked (1.6 MB in 8.2 s) and the WSL internet path was fast (25 MB in 1.0 s). Three changes:
+    - `loadgen-run.sh` copy-out: each file of `runs/<run_id>` is fetched gzipped in 32 KiB chunks, one short `kubectl exec` per chunk (`gzip -nc FILE | tail -c +OFFSET | head -c 32768`), 4 at a time, each chunk retried up to 5 times; then every file's size and sha256 and the `acks.jsonl` line count are checked against the pod. Replaces `kubectl cp --retries=3` (4.8 item 5). A failed copy prints the `--finish` command instead of a manual copy.
+    - `loadgen-run.sh --finish EV_PREFIX`: finishes a run whose driver stopped after the start (step 6 onwards), refusing unless loadgen-0 is idle with that run as its last run and no db-reset Job was created after the run started. Host clockwatch cannot be resumed: its exit check 5 is printed as NOT JUDGED.
+    - `routing-check.sh steady-finish FILE` (a file Section 4 did not name): the end of an interrupted `steady` check, read later on the same HAProxy pod, with lastchg required to cover the time since the window start.

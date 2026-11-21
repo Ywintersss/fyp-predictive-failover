@@ -54,8 +54,28 @@
 # Kubeconfig: uses KUBECONFIG if set, otherwise a private kubeconfig for kind
 # cluster `fyp`, so it never touches another context.
 #
+# --finish EV_PREFIX (brief P5-S2 Section 8 correction 14): finishes a run whose
+# driver stopped after step 4 (the run itself goes on in loadgen-0). EV_PREFIX
+# is that driver's evidence prefix, e.g. docs/evidence/20261121-173120-p5s2-
+# loadgen-steady. It reads the mode, run ID and step 1 results from
+# ${EV}.txt and the meta files, refuses unless loadgen-0 is idle with that run
+# as its last run and no db-reset Job was created after the run started, then
+# runs step 6 onwards: the copy-out, the after-reads, the post snapshot, the
+# routing check's end (steady: routing-check.sh steady-finish), the report and
+# the verdicts. Host clockwatch cannot be resumed: exit check 5 is printed as
+# NOT JUDGED and does not count.
+#
+# Copy-out (correction 14): each file of runs/<run_id> is fetched gzipped in
+# 32 KiB chunks, each chunk one short `kubectl exec` (gzip -nc FILE | tail -c
+# +OFFSET | head -c 32768: gzip -n gives the same bytes every time), 4 at a
+# time, each chunk retried up to 5 times; then the sha256 and size of every
+# file and the acks.jsonl line count are checked against the pod. Exec
+# streams to EKS from this machine were cut after about 17 s on 21 Nov, and
+# kubectl cp failed every time on a 12 MB run.
+#
 # Usage (from anywhere inside the repo):
 #   infra/scripts/loadgen-run.sh steady|switchover [SECONDS]
+#   infra/scripts/loadgen-run.sh --finish EV_PREFIX
 set -euo pipefail
 
 CLUSTER="fyp"
@@ -74,8 +94,18 @@ WALLET_SERVICES="account transaction query notification"
 END_MARGIN_S=120
 
 die()   { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: %s steady|switchover [SECONDS]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s steady|switchover [SECONDS]\n       %s --finish EV_PREFIX\n' "$0" "$0" >&2; exit 2; }
 
+FINISH=""
+if [[ "${1:-}" == --finish ]]; then
+  [[ $# -eq 2 ]] || usage
+  FINISH="$(cd "$(dirname "$2")" 2>/dev/null && pwd)/$(basename "$2")"
+  [[ -f "${FINISH}.txt" ]] || { echo "ERROR: --finish: no ${2}.txt" >&2; exit 2; }
+  MODE="$(sed -n 's/^# loadgen-run.sh \(steady\|switchover\) \([0-9]*\) s,.*/\1/p' "${FINISH}.txt" | head -n 1)"
+  SECONDS_ARG="$(sed -n 's/^# loadgen-run.sh \(steady\|switchover\) \([0-9]*\) s,.*/\2/p' "${FINISH}.txt" | head -n 1)"
+  [[ -n "${MODE}" && -n "${SECONDS_ARG}" ]] || { echo "ERROR: --finish: no '# loadgen-run.sh <mode> <seconds> s' line in ${2}.txt" >&2; exit 2; }
+  set -- "${MODE}" "${SECONDS_ARG}"
+fi
 MODE="${1:-}"
 case "${MODE}" in
   steady)     SECONDS_ARG="${2:-600}" ;;
@@ -97,6 +127,7 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
 EVIDENCE="${REPO_ROOT}/docs/evidence"
 EV="${EVIDENCE}/$(date -u +%Y%m%d-%H%M%S)-${EV_TAG}-loadgen-${MODE}"
+[[ -z "${FINISH}" ]] || EV="${FINISH}"
 mkdir -p "${EVIDENCE}/runs"
 
 WORK="$(umask 077 && mktemp -d)"
@@ -185,6 +216,7 @@ snapshot() { # label
   sed -n 's/^Saved to //p' <<< "${out}" | tail -n 1
 }
 
+if [[ -z "${FINISH}" ]]; then
 echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, ${ENVIRONMENT}, $(wall) (host timings are operational, not measurements)"
 echo "Kubernetes context: $(kubectl config current-context)"
 echo "evidence: ${EV#"${REPO_ROOT}"/}.*"
@@ -341,9 +373,42 @@ else
   sed 's/^/   /' "${EV}.switchover.txt"
   echo "   switchover.sh exit ${SIDE_RC}"
 fi
+else
+# ---------------------------------------------------------------- --finish (correction 14)
+echo
+echo "== loadgen-run.sh --finish ${EV#"${REPO_ROOT}"/}, $(wall), ${ENVIRONMENT} (host timings are operational, not measurements)"
+echo "Kubernetes context: $(kubectl config current-context)"
+RUN_ID="$(sed -n 's/^4\. run \(r-[0-9]\{8\}T[0-9]\{6\}Z-[0-9a-f]\{4\}\) started at.*/\1/p' "${EV}.txt" | head -n 1)"
+[[ -n "${RUN_ID}" ]] || die "--finish: no '4. run <id> started' line in ${EV#"${REPO_ROOT}"/}.txt: the run never started"
+for f in meta.json db-before.txt services-before.txt pods-before.txt; do
+  [[ -s "${EV}.${f}" ]] || die "--finish: ${EV#"${REPO_ROOT}"/}.${f} is missing"
+done
+RESET_JOB="$(jq -r '.reset_job // ""' "${EV}.meta.json")"
+GATE_PASS_S="$(jq -r '.gate_pass_s // ""' "${EV}.meta.json")"
+SNAP_PRE="$(jq -r '.snapshot_pre // ""' "${EV}.meta.json")"
+RUN_START_UTC="$(sed -n 's/^4\. run r-[^ ]* started at \(.*\)$/\1/p' "${EV}.txt" | head -n 1)"
+echo "run ${RUN_ID} (${MODE} ${SECONDS_ARG} s) started at ${RUN_START_UTC}; reset Job ${RESET_JOB}, gate PASS after ${GATE_PASS_S} s"
+# The after-reads are valid only if nothing has touched the database since:
+# no later run (loadgen-0's last run is this one) and no reset Job since.
+st="$(timeout 20 kubectl -n "${NS}" exec "${POD}" -- loadgen status)" || die "--finish: loadgen status failed"
+[[ "$(jq -r .state <<< "${st}")" == idle ]] || die "--finish: a run is active in ${POD}: ${st}"
+[[ "$(jq -r '.last_run_id // ""' <<< "${st}")" == "${RUN_ID}" ]] \
+  || die "--finish: ${POD}'s last run is $(jq -r '.last_run_id // "none"' <<< "${st}"), not ${RUN_ID}: a later run touched the database"
+later_resets="$(kubectl -n wallet get jobs -l app.kubernetes.io/name=db-reset -o json \
+  | jq -r --arg t "${RUN_START_UTC%.*}Z" '[.items[] | select(.metadata.creationTimestamp > $t) | .metadata.name] | join(" ")')"
+[[ -z "${later_resets}" ]] || die "--finish: db-reset Job(s) created after the run started: ${later_resets}"
+echo "checks: ${POD} idle, last run ${RUN_ID}; no db-reset Job since ${RUN_START_UTC}"
+SIDE_RC=0
+if [[ "${MODE}" == switchover ]]; then
+  SIDE_RC="$(sed -n 's/^   switchover.sh exit \([0-9]*\)$/\1/p' "${EV}.txt" | head -n 1)"
+  [[ -n "${SIDE_RC}" && -s "${EV}.switchover.txt" ]] || die "--finish: the switchover's output or exit code is missing; the run cannot be finished"
+fi
+T_START="$(mono_ns)"
+fi
 
 # ---------------------------------------------------------------- 6. wait and copy
 deadline=$(( T_START + (SECONDS_ARG + END_MARGIN_S) * 1000000000 ))
+[[ -z "${FINISH}" ]] || deadline=$(( T_START + 60 * 1000000000 ))
 while :; do
   # timeout 20: a hanging poll counts as a failed one and cannot run past the
   # deadline (U.b; Section 8 correction 10).
@@ -358,39 +423,109 @@ done
 echo "6. run ended at $(wall): ${END_REASON}"
 DEST="${EVIDENCE}/runs/${RUN_ID}"
 [[ ! -e "${DEST}" ]] || die "${DEST} already exists"
-# kubectl cp has --retries (kubectl v1.36.2): up to 3 retries within one copy
-# (4.8 item 5). The copy counts only if acks.jsonl has as many lines as in
-# the pod. Otherwise: no verdicts, the files stay in the pod, and the manual
-# command is printed.
+# Copy-out in short chunks (correction 14, header). The copy counts only if
+# every file's size and sha256 and the acks.jsonl line count match the pod.
+# Otherwise: no verdicts, the files stay in the pod, and the command that
+# finishes the run later is printed.
 copy_failed() { # reason
   local keep=""
   if [[ -e "${DEST}" ]]; then keep="${DEST}.partial-$(date -u +%Y%m%dT%H%M%SZ)"; mv "${DEST}" "${keep}"; fi
   echo "ERROR: copy-out failed: $1" >&2
-  echo "The run's files are still in ${NS}/${POD} at /runs/${RUN_ID}. Copy them by hand with:" >&2
-  echo "  kubectl -n ${NS} cp -c loadgen --retries=3 ${POD}:/runs/${RUN_ID} ${DEST#"${REPO_ROOT}"/}" >&2
+  echo "The run's files are still in ${NS}/${POD} at /runs/${RUN_ID}. Finish the run later with:" >&2
+  echo "  $([[ "${ENVIRONMENT}" == eks ]] && echo "infra/scripts/eks-run.sh ")loadgen-run.sh --finish ${EV#"${REPO_ROOT}"/}" >&2
   [[ -z "${keep}" ]] || echo "The partial copy was moved to ${keep#"${REPO_ROOT}"/}." >&2
   echo "No verdicts were computed." >&2
   exit 1
 }
+fetch_run() { # run_id dest
+  python3 -I - "${NS}" "${POD}" "$1" "$2" <<'PY'
+import concurrent.futures, gzip, hashlib, os, subprocess, sys, time
+
+ns, pod, run_id, dest = sys.argv[1:5]
+CHUNK, WORKERS, TRIES, TIMEOUT_S = 32768, 4, 5, 25
+base = f"/runs/{run_id}"
+retries = 0
+
+def kexec(script, *args, binary=False):
+    cmd = ["kubectl", "-n", ns, "exec", "-c", "loadgen", pod, "--", "sh", "-c", script, "sh", *args]
+    r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"exit {r.returncode}: {r.stderr.decode(errors='replace').strip()[-200:]}")
+    return r.stdout if binary else r.stdout.decode()
+
+def tried(what, fn):
+    global retries
+    for n in range(1, TRIES + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if n == TRIES:
+                raise RuntimeError(f"{what}: {TRIES} attempts failed, last: {e}")
+            retries += 1
+            print(f"   retry {n}/{TRIES - 1} {what}: {str(e)[:160]}", flush=True)
+            time.sleep(1)
+
+t0 = time.monotonic()
+listing = tried("list", lambda: kexec('cd "$1" && for f in *; do [ -f "$f" ] && printf "%s %s %s %s\n" "$f" "$(wc -c < "$f")" "$(sha256sum < "$f" | cut -d" " -f1)" "$(gzip -nc "$f" | wc -c)"; done', base))
+files = [l.split() for l in listing.splitlines() if l.strip()]
+if not files:
+    sys.exit(f"no files in {base}")
+tmp = dest + ".fetching"
+os.makedirs(tmp)
+total_gz = 0
+for name, size, sha, gzsize in files:
+    size, gzsize = int(size), int(gzsize)
+    n = (gzsize + CHUNK - 1) // CHUNK
+    def chunk(i, name=name, gzsize=gzsize):
+        want = min(CHUNK, gzsize - i * CHUNK)
+        def get():
+            b = kexec('gzip -nc "$1" | tail -c +"$2" | head -c "$3"', f"{base}/{name}", str(i * CHUNK + 1), str(CHUNK), binary=True)
+            if len(b) != want:
+                raise RuntimeError(f"short chunk: {len(b)} of {want} bytes")
+            return b
+        return tried(f"{name} chunk {i + 1}/{n}", get)
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as ex:
+        parts = list(ex.map(chunk, range(n)))
+    raw = gzip.decompress(b"".join(parts))
+    got = hashlib.sha256(raw).hexdigest()
+    if len(raw) != size or got != sha:
+        sys.exit(f"{name}: {len(raw)} bytes sha256 {got[:16]}, pod has {size} bytes sha256 {sha[:16]}")
+    with open(os.path.join(tmp, name), "wb") as fh:
+        fh.write(raw)
+    total_gz += gzsize
+    print(f"   {name}: {size} bytes ({gzsize} gzipped, {n} chunks), sha256 {sha[:16]} matches the pod", flush=True)
+os.rename(tmp, dest)
+print(f"   fetched {len(files)} files, {total_gz} bytes gzipped, in {time.monotonic() - t0:.1f} s, {retries} chunk retries", flush=True)
+PY
+}
 set +e
-kubectl -n "${NS}" cp -c loadgen --retries=3 "${POD}:/runs/${RUN_ID}" "${DEST}" > /dev/null
+fetch_run "${RUN_ID}" "${DEST}"
 CP_RC=$?
 set -e
-[[ "${CP_RC}" -eq 0 ]] || copy_failed "kubectl cp exit ${CP_RC}"
+rm -rf "${DEST}.fetching"
+[[ "${CP_RC}" -eq 0 ]] || copy_failed "chunked fetch exit ${CP_RC}"
 POD_LINES="$(timeout 20 kubectl -n "${NS}" exec -c loadgen "${POD}" -- wc -l "/runs/${RUN_ID}/acks.jsonl" 2>/dev/null | awk '{print $1}')" || POD_LINES=""
 LOCAL_LINES="$(wc -l < "${DEST}/acks.jsonl" 2>/dev/null)" || LOCAL_LINES=""
 [[ -n "${POD_LINES}" && "${POD_LINES}" == "${LOCAL_LINES}" ]] \
   || copy_failed "acks.jsonl has ${POD_LINES:-?} lines in the pod and ${LOCAL_LINES:-?} in the copy"
 echo "   copied to ${DEST#"${REPO_ROOT}"/}: $(find "${DEST}" -type f -printf '%f ' | sort); acks.jsonl ${LOCAL_LINES} lines, as in the pod"
 
-if [[ "${MODE}" == steady ]]; then
+if [[ "${MODE}" == steady && -z "${FINISH}" ]]; then
   set +e
   wait "${SIDE_PID}"
   SIDE_RC=$?
   set -e
   echo "   routing-check.sh steady exit ${SIDE_RC}; $(grep -E '^RESULT' "${EV}.steady.txt" || echo 'no RESULT line')"
+elif [[ "${MODE}" == steady ]]; then
+  # The routing check stopped with the driver: its end is read now
+  # (routing-check.sh steady-finish, correction 14).
+  set +e
+  "${SCRIPTS}/routing-check.sh" steady-finish "${EV}.steady.txt" > "${EV}.steady-finish.txt" 2>&1
+  SIDE_RC=$?
+  set -e
+  echo "   routing-check.sh steady-finish exit ${SIDE_RC}; $(grep -E '^RESULT' "${EV}.steady-finish.txt" || echo 'no RESULT line')"
 fi
-wait "${CLOCK_PID}" 2>/dev/null || true
+if [[ -z "${FINISH}" ]]; then wait "${CLOCK_PID}" 2>/dev/null || true; fi
 cp "${EV}.clock.txt" "${DEST}/clockwatch.txt" 2>/dev/null || true
 
 # ---------------------------------------------------------------- 6. issue time on t_s (D224)
@@ -559,10 +694,15 @@ fi
 verdict 3 "${copy_ok}" "end_reason ${END_REASON}, rows $(jq -r .rows "${R}") vs manifest $(jq -r .manifest_rows_written "${R}"), validation errors $(jq '.validation_errors | length' "${R}")"
 if [[ "${MODE}" == steady ]]; then
   ok=false; [[ "${SIDE_RC}" -eq 0 ]] && ok=true
-  verdict 4 "${ok}" "routing-check.sh steady ${SECONDS_ARG}: exit ${SIDE_RC} ($(grep -cE ' FAIL' "${EV}.steady.txt" || true) server FAIL lines)"
+  SIDE_FILE="${EV}.steady.txt"; [[ -z "${FINISH}" ]] || SIDE_FILE="${EV}.steady-finish.txt"
+  verdict 4 "${ok}" "routing-check.sh steady$([[ -z "${FINISH}" ]] || echo '-finish') ${SECONDS_ARG}: exit ${SIDE_RC} ($(grep -cE ' FAIL' "${SIDE_FILE}" || true) server FAIL lines)"
 fi
 ok=false; [[ -s "${EV}.clock.txt" ]] && grep -q '^summary:' "${EV}.clock.txt" && ok=true
+if [[ -n "${FINISH}" && "${ok}" == false ]]; then
+  echo "exit check 5: NOT JUDGED  host clockwatch ended with the interrupted driver ($(grep -cE 'wall clock stepped' "${EV}.clock.txt" || true) steps logged before that); loadgen-0's own clock: largest jump $(jq -r .largest_offset_jump_ms "${EV}.report.json") ms, offset change $(jq -r .clock_offset_change_ms "${EV}.report.json") ms"
+else
 verdict 5 "${ok}" "clockwatch steps ${CLOCK_STEPS}; step inside the run: ${STEP_IN_RUN} (largest jump $(jq -r .largest_offset_jump_ms "${R}") ms, offset change $(jq -r .clock_offset_change_ms "${R}") ms)"
+fi
 echo "services' pods unchanged: ${PODS_OK}"
 [[ "${PODS_OK}" == true ]] || verdicts=1
 

@@ -26,6 +26,16 @@
 #                      `stats show-legends`), so a DNS change (new IP or a
 #                      resolution failure) is detected from the log and also
 #                      fails the check.
+#   steady-finish FILE   the end of a `steady` check whose process stopped
+#                      before its window ended (brief P5-S2 Section 8
+#                      correction 14). FILE is that check's output: the HAProxy
+#                      pod, window start and start tables are read from it. The
+#                      end is read now, on the same HAProxy pod (by name), with
+#                      the same rules, except that lastchg must be at least the
+#                      time since the window start (now later than the planned
+#                      end), so no state change since the start can hide. chkdown
+#                      and wretr are counters, so "unchanged now" also covers
+#                      the window. The log lines are read from the window start.
 #
 # Pod IPs are printed with the pod name, from `kubectl get pods`.
 #
@@ -38,6 +48,7 @@
 #
 # Usage (from anywhere):
 #   infra/scripts/routing-check.sh write|read|watch|pgbouncer|stats|steady [SECONDS]
+#   infra/scripts/routing-check.sh steady-finish FILE
 set -euo pipefail
 
 CLUSTER="fyp"
@@ -49,7 +60,7 @@ QUERY="SELECT inet_server_addr(), pg_is_in_recovery()"
 BACKENDS="patroni_primary patroni_replicas"
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-usage() { die "usage: $0 write|read|watch [SECONDS]|pgbouncer|stats|steady [SECONDS]"; }
+usage() { die "usage: $0 write|read|watch [SECONDS]|pgbouncer|stats|steady [SECONDS]|steady-finish FILE"; }
 
 MODE="${1:-}"
 SECONDS_ARG="${2:-}"
@@ -57,6 +68,8 @@ case "${MODE}" in
   write|read|pgbouncer|stats) ;;
   watch)  SECONDS_ARG="${SECONDS_ARG:-300}" ;;
   steady) SECONDS_ARG="${SECONDS_ARG:-600}" ;;
+  steady-finish) FINISH_FILE="${SECONDS_ARG}"; SECONDS_ARG=""
+                 [[ -f "${FINISH_FILE}" ]] || die "steady-finish: no file '${FINISH_FILE}'" ;;
   *) usage ;;
 esac
 if [[ -n "${SECONDS_ARG}" && ! "${SECONDS_ARG}" =~ ^[1-9][0-9]*$ ]]; then
@@ -174,6 +187,58 @@ wretr_table() { # csvfile outfile
   [[ -s "$2" ]] || die "no Patroni server rows with wretr in $1"
 }
 
+# steady and steady-finish: the end read, the verdict per server and the log.
+# lastchg must be >= WIN seconds (the window, or the time since its start).
+steady_end() { # haproxy-pod start-utc win
+  local hp="$1" start="$2" win="$3" end verdict dns
+  end="$(date -u +%FT%TZ)"
+  stats_table "${hp}" "${WORK}/end"
+  wretr_table "${WORK}/end.csv" "${WORK}/end.wretr"
+  echo "-- end ${end}"; print_table "${WORK}/end"
+  echo "-- end wretr"; column -t "${WORK}/end.wretr"
+
+  echo "-- verdict per server"
+  set +e
+  # wretr is a counter since HAProxy started, so it is compared between the two
+  # ends of this window, on the same pod (brief Section 6, mistake 10).
+  awk -v win="${win}" -v ws="${WORK}/start.wretr" -v we="${WORK}/end.wretr" '
+    BEGIN {
+      while ((getline l < ws) > 0) { split(l, f, " "); w0[f[1] " " f[2]] = f[3] }
+      while ((getline l < we) > 0) { split(l, f, " "); w1[f[1] " " f[2]] = f[3] }
+    }
+    NR == FNR { s[$1 " " $2] = $0; next }
+    {
+      key = $1 " " $2
+      if (!(key in s)) { printf "%-34s FAIL (missing at start)\n", key; bad++; next }
+      split(s[key], a, " ")
+      why = ""
+      if ($6 < win)               why = why sprintf(" lastchg=%s<%s", $6, win)
+      if ($5 != a[5])             why = why sprintf(" chkdown %s->%s", a[5], $5)
+      if ($3 != a[3])             why = why sprintf(" status %s->%s", a[3], $3)
+      if ($3 ~ /MAINT/ || a[3] ~ /MAINT/) why = why " MAINT"
+      if (!(key in w0) || !(key in w1)) why = why " wretr missing"
+      else if (w1[key] != w0[key]) why = why sprintf(" wretr %s->%s", w0[key], w1[key])
+      note = ($4 != a[4]) ? sprintf("  (note: %d failed check(s) below fall, chkfail %s->%s)", $4 - a[4], a[4], $4) : ""
+      if (why == "") printf "%-34s ok   %s lastchg=%ss chkdown=%s wretr=%s%s\n", key, $3, $6, $5, w1[key], note
+      else         { printf "%-34s FAIL%s%s\n", key, why, note; bad++ }
+    }
+    END { exit (bad > 0) }' "${WORK}/start" "${WORK}/end"
+  verdict=$?
+  set -e
+
+  echo "-- HAProxy log lines since ${start} (unprefixed stream; supporting evidence)"
+  kubectl -n "${NS}" logs "${hp}" --since-time="${start}" --timestamps \
+    | awk '{ line = $0; sub(/^[^ ]+ /, "", line) } line !~ /^\[/' > "${WORK}/log"
+  if [[ -s "${WORK}/log" ]]; then cat "${WORK}/log"; else echo "(none)"; fi
+  echo "log lines: $(wc -l < "${WORK}/log")"
+  # DNS changes are visible only in the log (see the header).
+  dns="$(grep -c -i -E 'changed its IP|resolution|DNS|maintenance' "${WORK}/log" || true)"
+  echo "DNS or maintenance log lines: ${dns}"
+  [[ "${dns}" -eq 0 ]] || verdict=1
+
+  if [[ "${verdict}" -eq 0 ]]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; exit 1; fi
+}
+
 # ---------------------------------------------------------------- modes
 case "${MODE}" in
 write)
@@ -243,52 +308,25 @@ steady)
   echo "-- start wretr"; column -t "${WORK}/start.wretr"
   sleep "${SECONDS_ARG}"
   read -r hp1 uid1 <<< "$(haproxy_pod)"
-  end="$(date -u +%FT%TZ)"
   [[ "${uid1}" == "${uid0}" ]] || die "HAProxy pod changed during the window (${hp} -> ${hp1}): FAIL"
-  stats_table "${hp}" "${WORK}/end"
-  wretr_table "${WORK}/end.csv" "${WORK}/end.wretr"
-  echo "-- end ${end}"; print_table "${WORK}/end"
-  echo "-- end wretr"; column -t "${WORK}/end.wretr"
+  steady_end "${hp}" "${start}" "${SECONDS_ARG}"
+  ;;
 
-  echo "-- verdict per server"
-  set +e
-  # wretr is a counter since HAProxy started, so it is compared between the two
-  # ends of this window, on the same pod (brief Section 6, mistake 10).
-  awk -v win="${SECONDS_ARG}" -v ws="${WORK}/start.wretr" -v we="${WORK}/end.wretr" '
-    BEGIN {
-      while ((getline l < ws) > 0) { split(l, f, " "); w0[f[1] " " f[2]] = f[3] }
-      while ((getline l < we) > 0) { split(l, f, " "); w1[f[1] " " f[2]] = f[3] }
-    }
-    NR == FNR { s[$1 " " $2] = $0; next }
-    {
-      key = $1 " " $2
-      if (!(key in s)) { printf "%-34s FAIL (missing at start)\n", key; bad++; next }
-      split(s[key], a, " ")
-      why = ""
-      if ($6 < win)               why = why sprintf(" lastchg=%s<%s", $6, win)
-      if ($5 != a[5])             why = why sprintf(" chkdown %s->%s", a[5], $5)
-      if ($3 != a[3])             why = why sprintf(" status %s->%s", a[3], $3)
-      if ($3 ~ /MAINT/ || a[3] ~ /MAINT/) why = why " MAINT"
-      if (!(key in w0) || !(key in w1)) why = why " wretr missing"
-      else if (w1[key] != w0[key]) why = why sprintf(" wretr %s->%s", w0[key], w1[key])
-      note = ($4 != a[4]) ? sprintf("  (note: %d failed check(s) below fall, chkfail %s->%s)", $4 - a[4], a[4], $4) : ""
-      if (why == "") printf "%-34s ok   %s lastchg=%ss chkdown=%s wretr=%s%s\n", key, $3, $6, $5, w1[key], note
-      else         { printf "%-34s FAIL%s%s\n", key, why, note; bad++ }
-    }
-    END { exit (bad > 0) }' "${WORK}/start" "${WORK}/end"
-  verdict=$?
-  set -e
-
-  echo "-- HAProxy log lines since ${start} (unprefixed stream; supporting evidence)"
-  kubectl -n "${NS}" logs "${hp}" --since-time="${start}" --timestamps \
-    | awk '{ line = $0; sub(/^[^ ]+ /, "", line) } line !~ /^\[/' > "${WORK}/log"
-  if [[ -s "${WORK}/log" ]]; then cat "${WORK}/log"; else echo "(none)"; fi
-  echo "log lines: $(wc -l < "${WORK}/log")"
-  # DNS changes are visible only in the log (see the header).
-  dns="$(grep -c -i -E 'changed its IP|resolution|DNS|maintenance' "${WORK}/log" || true)"
-  echo "DNS or maintenance log lines: ${dns}"
-  [[ "${dns}" -eq 0 ]] || verdict=1
-
-  if [[ "${verdict}" -eq 0 ]]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; exit 1; fi
+steady-finish)
+  # The start of an earlier `steady` check, from its output (correction 14).
+  read -r hp start win < <(sed -n 's/^steady: HAProxy pod \([^;]*\); window \([0-9]*\) s from \(.*\)$/\1 \3 \2/p' "${FINISH_FILE}")
+  [[ -n "${hp}" && -n "${start}" && -n "${win}" ]] || die "steady-finish: no 'steady: HAProxy pod ...' line in ${FINISH_FILE}"
+  awk '/^-- start$/ {f = 1; next} /^-- start wretr$/ {exit} f && $1 != "BACKEND" && NF >= 6' "${FINISH_FILE}" > "${WORK}/start"
+  awk '/^-- start wretr$/ {f = 1; next} f && /^(--|Terminated)/ {exit} f && NF == 3' "${FINISH_FILE}" > "${WORK}/start.wretr"
+  [[ -s "${WORK}/start" && -s "${WORK}/start.wretr" ]] || die "steady-finish: no start tables in ${FINISH_FILE}"
+  read -r hp1 _ <<< "$(haproxy_pod)"
+  [[ "${hp1}" == "${hp}" ]] || die "HAProxy pod is ${hp1:-none} now, not ${hp} as at the window start: FAIL"
+  now_s="$(date -u +%s)"; start_s="$(date -u -d "${start}" +%s)"
+  need=$(( now_s - start_s ))
+  (( need >= win )) || die "steady-finish: the planned window (${win} s from ${start}) has not ended yet"
+  echo "steady-finish: HAProxy pod ${hp}; window ${win} s from ${start} (from ${FINISH_FILE##*/}); end read now, ${need} s after the start"
+  echo "-- start (from the file)"; print_table "${WORK}/start"
+  echo "-- start wretr (from the file)"; column -t "${WORK}/start.wretr"
+  steady_end "${hp}" "${start}" "${need}"
   ;;
 esac
