@@ -713,3 +713,16 @@ The same rule applies to the Phase B first install. Its results: 3, 1, 1 and 100
 - Lab budget after cycle 3: placeholder in `p5-s1-c.md` 9.8; the user reads it from the AWS console on 21 Nov.
 - Carried to step 2 (no code now): `eks_apply` in `lib/aws-lab.sh` needs a trap so its temporary file is removed on exit (today an interrupt or `set -e` exit inside the loop leaves it in `$TMPDIR`).
 - OQ55: wall and monotonic clocks agreed within 0.7 s on every span in cycles 2 and 3; cycle 1's loss is treated as a one-off VM pause.
+
+## 2026-11-21 · P5-S2 · Phase A
+
+Brief: `docs/briefs/CC_Brief_P5_S2_Stack.md`, Section 8 corrections 1 to 11 (21 Nov, after the conflict list).
+
+**Context pass summary** (`docs/checkpoints/p5-s2-context.md`, commits `4875b24`, `b98ddb7`):
+- `bootstrap-local.sh` installs six releases with `-f values-local.yaml` only; no `--wait`, `--atomic` or `--disable-openapi-validation`; it always overwrites `KUBECONFIG`. Its path makes five client-side `kubectl apply` calls, the call type that timed out in step 1 cycle 2.
+- Helm 4.2.2 applies server-side with `fieldValidation=Strict`; `install` and `upgrade` download `/openapi/v3` (about 2.3 MB); `--disable-openapi-validation` removes that and nothing else (Section S).
+- Of 42 kubectl combinations in the scripts, only `apply -f`, `create -f` and `replace -f` download the schema (1,601,784 B cold). `--validate=false` stops it for `create`, `replace` and a new-object `apply`; for an existing object only `apply --server-side --validate=false` (s04) avoids it (Section T).
+- A later values file cannot remove a map key with `null`, so `values-local.yaml` cannot sit under an EKS file (F.3).
+- etcd and Patroni have no placement keys; every other chart object takes `placement.*` from values (C). `dbReset.replicas` must be 2 (E). `standard` exists only on kind; EKS's default class is `local-path`.
+- `t_s` is `loadgen-0`'s monotonic clock; `switchover.sh` uses host clocks; step 7's issue-time conversion relied on kind's shared kernel (I).
+- Run path: a hanging status poll or one failed `kubectl cp` can lose the copy-out (U.b). The two Ingress templates have no off switch (U.a).
