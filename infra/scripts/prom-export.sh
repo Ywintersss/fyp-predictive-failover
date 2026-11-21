@@ -66,7 +66,7 @@ echo "# prom-export.sh ${LABEL} ${START}..${END}, step ${STEP}, context $(kubect
 # and prints every retry (P5-S2 Phase B, user instruction for item 5).
 mkdir -p "${OUT}"
 python3 -I - "${DASH}" "${OUT}" "${START}" "${END}" "${STEP}" "${LABEL}" "${WORK}/pf.log" <<'PY'
-import json, re, signal, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, re, signal, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 dash, out, start, end, step, label, pf_log = sys.argv[1:8]
 MAX_RETRIES = 3
@@ -129,19 +129,46 @@ for p in walk(d.get("panels", [])):
 for name in ("patroni_xlog_location", "patroni_xlog_replayed_location", "patroni_replica"):
     queries.append((f"raw-{name}.json", "-", "-", f"raw {name}", name))
 
+PROXY_PATH = "/api/v1/namespaces/monitoring/pods/prometheus-0:9090/proxy/api/v1/query_range"
+
+def via_proxy(q):
+    """The query as a plain GET through the API server's pod proxy (correction 15)."""
+    for n in range(1, MAX_RETRIES + 2):
+        r = subprocess.run(["kubectl", "get", "--raw", f"{PROXY_PATH}?{q}", "--request-timeout=60s"],
+                           capture_output=True, timeout=90)
+        if r.returncode == 0:
+            try:
+                return json.loads(r.stdout), n - 1
+            except json.JSONDecodeError as e:
+                err = f"unreadable answer: {e}"
+        else:
+            err = r.stderr.decode(errors="replace").strip()[-300:]
+        if n <= MAX_RETRIES:
+            print(f"RETRY {n}/{MAX_RETRIES} (pod proxy): {err}", flush=True)
+    return {"status": "error", "error": f"pod proxy: no answer after {MAX_RETRIES} retries: {err}"}, MAX_RETRIES
+
 fwd = Forward()
 failed = 0
 retries_total = 0
 neg_panel5 = None
 rows = []
+# Correction 15: if the port-forward fails twice before the first query is
+# answered (two failed starts, or the first query failing twice), every query
+# goes as a plain GET through the API server's pod proxy instead. PROM_EXPORT_VIA=proxy in
+# the environment starts there.
+via = "pod-proxy" if os.environ.get("PROM_EXPORT_VIA") == "proxy" else "port-forward"
 try:
-    if not fwd.start():
-        print(open(pf_log).read(), file=sys.stderr)
-        sys.exit(1)
-    for fname, panel, ref, title, expr in queries:
+    if via == "port-forward" and not fwd.start() and not fwd.start():
+        print("port-forward failed twice before the first query: switching to the pod proxy (correction 15)", flush=True)
+        via = "pod-proxy"
+    for qi, (fname, panel, ref, title, expr) in enumerate(queries):
         q = urllib.parse.urlencode({"query": expr, "start": start, "end": end, "step": step})
         attempt = 0
-        while True:
+        while via == "pod-proxy":
+            ans, n = via_proxy(q)
+            retries_total += n
+            break
+        while via == "port-forward":
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{fwd.port}/api/v1/query_range?{q}", timeout=60) as r:
                     ans = json.loads(r.read())
@@ -159,6 +186,14 @@ try:
                     break
                 attempt += 1
                 retries_total += 1
+                if qi == 0 and attempt >= 2:
+                    print(f"RETRY {attempt}/{MAX_RETRIES} for {fname}: {e!r}; the first query failed twice through the "
+                          "port-forward: switching to the pod proxy (correction 15)", flush=True)
+                    fwd.stop()
+                    via = "pod-proxy"
+                    ans, n = via_proxy(q)
+                    retries_total += n
+                    break
                 print(f"RETRY {attempt}/{MAX_RETRIES} for {fname}: {e!r}; port-forward "
                       f"{'alive' if fwd.alive() else 'exited'}; restarting it", flush=True)
                 fwd.start()
@@ -181,13 +216,13 @@ finally:
 with open(f"{out}/index.tsv", "w", encoding="utf-8") as fh:
     fh.write(f"# prom-export.sh {label}: every panel query of failover-overview.json and three raw Patroni series\n")
     fh.write(f"# Prometheus /api/v1/query_range, step {step}, {start}..{end}, through a port-forward to monitoring/prometheus-0"
-             f" (started {fwd.starts} time(s), {retries_total} query retries)\n")
+             f" (started {fwd.starts} time(s), {retries_total} query retries; final path: {via})\n")
     fh.write("file\tpanel\trefId\ttitle\texpression\tstatus\tseries\tpoints\n")
     for r in rows:
         fh.write("\t".join(str(x) for x in r) + "\n")
 none = [r[0] for r in rows if r[6] == 0]
 print(f"queries {len(rows)}, failed {failed}, with no series {len(none)}" + (f" ({', '.join(none)})" if none else ""))
-print(f"port-forward starts {fwd.starts}, query retries {retries_total}")
+print(f"port-forward starts {fwd.starts}, query retries {retries_total}, final path {via}")
 print(f"panel 5 (replica replay lag) negative points: {neg_panel5 if neg_panel5 is not None else 'panel 5 not found'}")
 sys.exit(1 if failed else 0)
 PY

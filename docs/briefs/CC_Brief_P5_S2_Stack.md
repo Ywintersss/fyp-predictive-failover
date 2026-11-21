@@ -314,3 +314,7 @@ Tag `p5-s2-a-code`. The user pushes.
     - `loadgen-run.sh` copy-out: each file of `runs/<run_id>` is fetched gzipped in 32 KiB chunks, one short `kubectl exec` per chunk (`gzip -nc FILE | tail -c +OFFSET | head -c 32768`), 4 at a time, each chunk retried up to 5 times; then every file's size and sha256 and the `acks.jsonl` line count are checked against the pod. Replaces `kubectl cp --retries=3` (4.8 item 5). A failed copy prints the `--finish` command instead of a manual copy.
     - `loadgen-run.sh --finish EV_PREFIX`: finishes a run whose driver stopped after the start (step 6 onwards), refusing unless loadgen-0 is idle with that run as its last run and no db-reset Job was created after the run started. Host clockwatch cannot be resumed: its exit check 5 is printed as NOT JUDGED.
     - `routing-check.sh steady-finish FILE` (a file Section 4 did not name): the end of an interrupted `steady` check, read later on the same HAProxy pod, with lastchg required to cover the time since the window start.
+
+### 21 Nov 2026, Phase B, before the switchover run
+
+15. `prom-export.sh`: if the port-forward fails twice before the first query is answered (two failed starts, or the first query failing twice), every query goes as a plain GET through the API server's pod proxy (`/api/v1/namespaces/monitoring/pods/prometheus-0:9090/proxy/api/v1/query_range`), which survives this link; up to 3 retries per query there too, each printed. `PROM_EXPORT_VIA=proxy` starts on the pod proxy. The final path is recorded in the summary and in `index.tsv`.
