@@ -1,0 +1,33 @@
+# EKS values for the observability chart (P5-S2 4.3).
+# Standalone: used with this chart's values.yaml and nothing else (D223); never
+# layered over values-local.yaml (a later file cannot remove its kind
+# nodeSelector key). Installed by infra/scripts/bootstrap-eks.sh.
+#
+# Images: copied from values-local.yaml, the source (pin-image.sh writes only
+# there, D131). check-eks-values.sh refuses an install when the two files
+# render different images.
+# Storage: no storageClassName, so the claim takes the default class,
+# local-path on EKS (D220). Resources: chart defaults, as on kind (P1).
+
+prometheus:
+  image:
+    # Same as values-local.yaml prometheus.image.digest (prometheus:v3.13.2 index).
+    digest: sha256:508729e0e2d18e11fd742a5a5ca70e557b940a93948c3c95fd0123a6fd538b69
+
+grafana:
+  image:
+    # Same as values-local.yaml grafana.image.digest (grafana:13.2.4 index).
+    digest: sha256:dbbc38ea21103cefb50396340cd88afec779c7e070b0a7bf5a75b4ce46651d3f
+  # Grafana is a ClusterIP Service, reached only through kubectl port-forward (P2).
+  anonymousViewer: true
+
+# The instruments node (tainted fyp.io/role=instruments:NoSchedule) hosts no
+# Patroni or etcd pod (D216).
+placement:
+  nodeSelector:
+    fyp.io/role: instruments
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: instruments
+      effect: NoSchedule

@@ -1,0 +1,25 @@
+# EKS values for the data-layer chart (P5-S2 4.3).
+# Standalone: used with this chart's values.yaml and nothing else (D223); never
+# layered over values-local.yaml (a later file cannot remove its kind
+# nodeSelector key). Installed by infra/scripts/bootstrap-eks.sh.
+#
+# Images: copied from values-local.yaml, the source (pin-image.sh writes only
+# there, D131). check-eks-values.sh refuses an install when the two files
+# render different images.
+# Storage: no storageClassName, so the claim takes the default class,
+# local-path on EKS (D220). Resources: chart defaults, as on kind (P1).
+#
+# No placement key: etcd and Patroni have none in the templates and land on
+# the three untainted db nodes, one per zone (D216). The chart is never
+# changed or upgraded (D83).
+
+etcd:
+  image:
+    # Same as values-local.yaml etcd.image.digest (gcr.io/etcd-development/etcd:v3.6.14 index).
+    digest: "sha256:a491baeaa0cb0c9cd89c0062ac44ece53886e3e5bddad18d2daf36678ce665b6"
+
+patroni:
+  image:
+    # Same as values-local.yaml patroni.image.tag and .digest (index digest, D90).
+    tag: 17-4.1.5-e9ed956
+    digest: "sha256:f72885b5a2c87edd9ba4c2b8d9c14f8b1568dda6551350c5b021168cc63a3455"

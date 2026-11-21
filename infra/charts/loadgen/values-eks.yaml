@@ -1,0 +1,26 @@
+# EKS values for the loadgen chart (P5-S2 4.3).
+# Standalone: used with this chart's values.yaml and nothing else (D223); never
+# layered over values-local.yaml (a later file cannot remove its kind
+# nodeSelector key). Installed by infra/scripts/bootstrap-eks.sh.
+#
+# Images: copied from values-local.yaml, the source (pin-image.sh writes only
+# there, D131). check-eks-values.sh refuses an install when the two files
+# render different images.
+# Storage: no storageClassName, so the claim takes the default class,
+# local-path on EKS (D220). Resources: chart defaults, as on kind (P1).
+
+loadgen:
+  image:
+    # Same as values-local.yaml loadgen.image.digest (loadgen:0.2.0-78bfa5a index).
+    digest: sha256:3f0bf206f9e13a381be8c9c25a4e9c79ad93fde793630c3ceeaf3ab6f68ed3ce
+
+# The instruments node (tainted fyp.io/role=instruments:NoSchedule) hosts no
+# Patroni or etcd pod (D216).
+placement:
+  nodeSelector:
+    fyp.io/role: instruments
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: instruments
+      effect: NoSchedule

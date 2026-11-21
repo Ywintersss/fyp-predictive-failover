@@ -1,0 +1,31 @@
+# EKS values for the db-routing chart (P5-S2 4.3).
+# Standalone: used with this chart's values.yaml and nothing else (D223); never
+# layered over values-local.yaml (a later file cannot remove its kind
+# nodeSelector key). Installed by infra/scripts/bootstrap-eks.sh.
+#
+# Images: copied from values-local.yaml, the source (pin-image.sh writes only
+# there, D131). check-eks-values.sh refuses an install when the two files
+# render different images.
+# Storage: no storageClassName, so the claim takes the default class,
+# local-path on EKS (D220). Resources: chart defaults, as on kind (P1).
+
+haproxy:
+  image:
+    # Same as values-local.yaml haproxy.image.digest (haproxy:3.4.7 index).
+    digest: sha256:c36e0dc11940da71f6b6c4fb264d6d4c56f28823ad339c05c9447fe90619bc74
+
+pgbouncer:
+  image:
+    # Same as values-local.yaml pgbouncer.image.digest (pgbouncer:1.26.1-d421fb6 index).
+    digest: sha256:de1e3306a5817dac1ef16786a427d44d87411a5e03ed065fb6bb9c61e12d246d
+
+# The workload node (tainted fyp.io/role=workload:NoSchedule) hosts no Patroni
+# or etcd pod (D216).
+placement:
+  nodeSelector:
+    fyp.io/role: workload
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: workload
+      effect: NoSchedule

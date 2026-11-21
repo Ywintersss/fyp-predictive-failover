@@ -737,3 +737,15 @@ Brief: `docs/briefs/CC_Brief_P5_S2_Stack.md`, Section 8 corrections 1 to 11 (21 
 - `create-grafana-secret.sh` did not read the context before; it now prints it like the other two, which adds the one `config current-context` call that correction 3 allows.
 - Test `infra/scripts/tests/secret-scripts/run.sh` (fake `kubectl` with a store of Secrets, fake `mktemp` with deterministic names, scripts run in a scratch repository so paths match): unset mode, three stores (empty, complete, differ) per script against the `ad7db94` copy: create-secrets and create-wallet-secrets byte-identical, create-grafana-secret identical plus one leading `config current-context`; eks mode: every `apply` is `--server-side ... --validate=false`, every `create -f`/`replace -f` has `--validate=false`; 9 refusal cases. All pass (`docs/evidence/p5-s2/a-4.2-secret-scripts-tests.txt`).
 - `kubeconform -strict` (schema 1.36.0) on the five `namespace-*.yaml`: 5/5 valid (`a-4.2-kubeconform-namespaces.txt`).
+
+**4.3, `values-eks.yaml` (D223, P1, P2):** five standalone files, used with each chart's `values.yaml` only. Keys `values-local.yaml` sets, and what each EKS file does with them:
+
+| Chart | Carried with the same value | Replaced | Dropped (kind-specific, F.2 K) |
+|---|---|---|---|
+| data-layer | `etcd.image.digest`, `patroni.image.tag`, `patroni.image.digest` | - | `etcd.storage.storageClassName: standard` |
+| db-routing | `haproxy.image.digest`, `pgbouncer.image.digest` | `placement` -> `fyp.io/role: workload` + toleration | control-plane `placement` |
+| observability | `prometheus.image.digest`, `grafana.image.digest`, `grafana.anonymousViewer: true` (P2, K in F.2 but set by 4.3 item 4) | `placement` -> `instruments` | `prometheus.storage.storageClassName: standard`, control-plane `placement` |
+| wallet | `services.image.digest`, `dbReset.replicas: 2` | `placement` -> `workload` | control-plane `placement` |
+| loadgen | `loadgen.image.digest` | `placement` -> `instruments` | `storage.storageClassName: standard`, control-plane `placement` |
+
+- `values-local.yaml` sets no image repository, so the repositories come from each `values.yaml`, the same for both files. No `resources` and no `storageClassName` are set; every template omits `storageClassName` when it is `""` (`{{- with ... }}`), so the claims take the default class (`local-path` on EKS). data-layer has no placement key (D216); no chart file other than the new `values-eks.yaml` changed (D83).
