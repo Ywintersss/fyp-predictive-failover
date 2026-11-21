@@ -827,3 +827,8 @@ Brief: `docs/briefs/CC_Brief_P5_S2_Stack.md`, Section 8 corrections 1 to 11 (21 
 **Exit check 15, clocks after the runs (`clock-post-runs-20261121T182051Z.txt`):** all five nodes report, leap Normal, Amazon Time Sync. D224 error bound, runner node (db-c) plus instruments node: before the runs |+0.668| + |+0.314| = 0.982 us; after |+0.361| + |0.000| = 0.361 us.
 
 **Exit check 14:** Grafana port-forward on 127.0.0.1:3001 (restarting loop), dashboard `fyp-failover-overview`, window 18:10:30Z..18:16:00Z (02:10:30..02:16:00 +08:00), for the user's screenshots.
+
+**Exit checks 14 and 17, Stop 2 (21 Nov 2026):**
+- Exit check 14: the user's Grafana screenshot ("Last 1 hour", both runs) saved from the chat as `docs/evidence/p5-s2/c14-grafana-overview-last-hour.png`; role change `patroni-1` -> `patroni-0` at about 02:12:50 +08; failed requests: transaction 503 = 107, account 503 = 214 (the exported panel 9 series agrees).
+- Exit check 17 (user ran `eks-down.sh`): 13 destroyed, apply 488.0 s wall clock (474.8 s monotonic), cluster gone 18:38:49Z (+490.9 s); LEFTOVERS: NONE at 18:39:07Z (user) and 18:40:16Z (Claude, `eks-leftovers.sh`). The Grafana port-forward loop was ended (no kubectl port-forward left).
+- Stop 2 report `docs/checkpoints/p5-s2-b.md`; lab budget to be read on 22 Nov; tag `p5-s2-stack` waits for the user.
