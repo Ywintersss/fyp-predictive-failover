@@ -1433,3 +1433,472 @@ Rules:
 10. **Session plan.** About 146 min for two candidates (needs a session of at
     least 162 min with the 25-minute rule). Decide whether the Grafana
     switchover-window screenshots need a real switchover run (+10.8 min).
+
+---
+
+## Addendum: Docker (22 Nov 2026, after the first commit)
+
+The Docker incident in Sections G.1 and G.3 is resolved:
+- the user deleted `p5s3-sandbox` from the native engine;
+- the user then disabled the native `dockerd` (`docker.socket` and
+  `docker.service`). `systemctl is-active` showed both `inactive` at the start
+  of Section V;
+- Docker Desktop is now the only engine;
+- the kind cluster `fyp` is Docker Desktop's: `kind-fyp` in `~/.kube/config`,
+  server `https://127.0.0.1:37191`.
+
+---
+
+## V. Second sandbox pass: freeze-then-kill and a network partition
+
+Same rules as the context pass, plus the Docker rule.
+- Kind timings, not measurements (D59).
+- Each case was run once (except where noted).
+- Times are seconds on the case's stamp scale (`+` after, `-` before). Wall
+  stamps from all sources (one kernel clock on kind) were converted to the
+  host's monotonic clock through wall/monotonic pairs taken every 0.5 s. WSL
+  wall steps of 0.1 to 3.8 s landed in every case.
+- A point within 0.5 s after a step can be off by up to the step. Where that
+  mattered I checked the raw stamps (stated).
+
+### V.0 Sandbox
+
+**Docker rule, at the start (16:24 +08):**
+- `pgrep -f docker-desktop-user-distro` found PID 147921:
+  `/mnt/wsl/docker-desktop/docker-desktop-user-distro proxy --distro-name Ubuntu ...`,
+  started 16:16:02 +08. A second PID was my own shell; I confirmed with
+  `ps ... | grep '[d]ocker-desktop-user-distro'`.
+- `docker info --format '{{.Name}} | {{.OperatingSystem}}'` printed
+  `docker-desktop | Docker Desktop`.
+- `kind get clusters` listed `fyp`.
+- kind-fyp server: `https://127.0.0.1:37191`.
+- `~/.kube/config` md5 `a04a1bea1d1777c66b96e4ff743e0fc8`.
+
+The same checks before creating the sandbox gave the same PID and engine.
+`free -m` showed 10,725 MiB free, so I went ahead.
+
+**Sandbox:**
+- `p5s3-sandbox` as in G.1: one control plane and 3 workers on
+  `kindest/node:v1.36.4@sha256:099e0493...`, kubeconfig in the session
+  scratchpad. The workers were labelled `topology.kubernetes.io/zone`
+  `sb-1a/1b/1c` and `fyp.io/role: db`.
+- `~/.kube/config` was unchanged afterwards (same md5).
+- **Kind's kubelet uses the systemd cgroup driver** (`cgroupDriver: systemd` in
+  `/var/lib/kubelet/config.yaml`) on cgroup v2 (`cgroup2fs`).
+
+**Installs:**
+- namespaces `chaos-mesh` with `kubectl create ns` and `data` through
+  `create-secrets.sh` (`kubectl apply`); no `--create-namespace`;
+- `data-layer` as in F.1;
+- Chaos Mesh 2.8.8 from the tarball, sha256 `35f3cade...3676bdf` (matches
+  C.1), with:
+  - the candidate values;
+  - `controllerManager.replicaCount=1`;
+  - `chaosDaemon.nodeSelector={fyp.io/role: db}`, so one daemon on each
+    worker and none on the control plane;
+  - both images pinned as `v2.8.8@sha256:...` through the `image.tag` fields
+    (C.3).
+- All pods were Ready. Patroni: one leader and two replicas streaming on TL1.
+- C3 was applied with `patronictl edit-config --force -q -s ttl=20 -s loop_wait=1 -s retry_timeout=3`
+  (REST `/config`: `ttl 20, loop_wait 1, retry_timeout 3`).
+- **C0** was set as `-s ttl=30 -s loop_wait=10 -s retry_timeout=10`. These
+  are explicit values equal to the defaults; the DCS was not emptied.
+
+**db-routing was skipped.** It needs more than `create-secrets.sh` creates:
+- PgBouncer mounts Secret `pgbouncer-auth` (`authSecretName`,
+  `db-routing/values.yaml:41`; `pgbouncer-deployment.yaml:86-87`), which only
+  `create-wallet-secrets.sh` makes;
+- its `[databases]` point at database `wallet` (`files/pgbouncer.ini`),
+  whose roles only the wallet chart's db-init creates.
+
+V.3 is answered from the templates.
+
+**Writers.** One pod, `data/writer`, on the control-plane node (not a Patroni
+node, and never partitioned), with the Patroni image (psql, GNU date) and the
+superuser password from the Secret. Two loops, each attempting one
+`insert ... returning id, inet_server_addr(), pg_is_in_recovery()` every
+0.2 s with `connect_timeout=1` and `statement_timeout=1000`:
+- **A** connects to the current leader's pod DNS name, set before each case.
+  This is the "straight to the leader" writer.
+- **B** connects with libpq multi-host `host=patroni-0,patroni-1,patroni-2
+  target_session_attrs=read-write`. It is not the HAProxy path (which could
+  not be installed). It is a leader-following client added so the first
+  new-leader acknowledgement could be seen at all.
+
+Each line records the writer, case, seq, send and end wall ns, and the result.
+Every row carries `(cas, w, seq, sent_ns)` and `srv` (the default
+`inet_server_addr()`).
+
+**A trap I hit:** after a failover the new leader's `bigserial` reused ids
+the old leader had already acknowledged. The sequence advanced in WAL-logged
+steps of 32, so new rows took ids 2327 onward that the old leader had
+returned in V.2a. Matching by `id` first reported only 14 of 85 lost acks.
+All results below match by `(cas, w, seq)`. Matching by id is invalid across
+a failover; the run scripts must match by `request_id`.
+
+### V.1 Freeze-then-kill, issued from `chaos-daemon` on the leader's node
+
+**1. Finding the target.** I took the container ID from the pod status, then
+did the rest inside `chaos-daemon`:
+- scan `/proc/*/cgroup` for the container ID;
+- PID 1 is the `patroni` process whose parent's `comm` is `containerd-shim`
+  (Section H.6's two `patroni` processes are PID 1 and its child; the child's
+  parent is `patroni`);
+- the cgroup directory is `/host-sys/fs/cgroup` + the `0::` path from that
+  PID's `/proc/<pid>/cgroup`.
+
+Example, leader `patroni-1` on worker2:
+
+```
+pid=1690 comm=patroni ppid=1262 parent_comm=containerd-shim
+cgroup=0::/kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-burstable.slice/
+       kubelet-kubepods-burstable-pod6fe90cb2_....slice/cri-containerd-92c90b56....scope
+pid=1706 comm=patroni ppid=1690 parent_comm=patroni
+self cgroup: 0::/kubelet.slice/.../cri-containerd-df93976c....scope   (the daemon's own: a full path)
+```
+
+**Is this independent of the cgroup layout?** Yes, with two conditions:
+- **It matches on the container ID**, which appears in the leaf name under
+  both the systemd driver (`cri-containerd-<id>.scope`) and cgroupfs
+  (`.../pod<uid>/<id>`). The directory comes from the process's own
+  `/proc/<pid>/cgroup`, so no layout is assumed. EKS AL2023 also uses the
+  systemd driver; its tree starts at `kubepods.slice`, not
+  `kubelet.slice/kubelet-kubepods.slice` as on kind. The method does not care
+  about that difference.
+- **Condition 1: the reader must be in the host cgroup namespace.**
+  `chaos-daemon` (privileged) is: its own `/proc/self/cgroup` shows the full
+  path from the root. A reader in a private cgroup namespace would see a
+  relative path.
+- **Condition 2: cgroup v2** (`0::` line and `cgroup.freeze`).
+
+AL2023 itself is not tested here.
+
+**2 and 3. Method.**
+- One exec into the daemon:
+  `s=$(date +%s%N); echo 1 > <dir>/cgroup.freeze; echo "freeze_wall_ns=$s pid=<pid> dir=<dir>"`.
+  Then `cgroup.events` showed `populated 1 frozen 1`.
+- Then `etcdctl get /service/fyp-pg/leader --print-value-only` in short
+  execs every 0.5 s, until it named another member.
+- Then one exec: `s=$(date +%s%N); kill -KILL <pid>; echo "kill_wall_ns=$s rc=$?"`.
+- Never thawed.
+
+**4. The kill works on a frozen cgroup v2 container** (every case):
+- `kill` rc 0;
+- one second later PID 1 is gone (`/proc/<pid>` absent) and the `.scope`
+  directory is gone;
+- lastState.terminated exitCode **137**, reason Error;
+- restartCount +1;
+- afterwards `grep -l '^frozen 1'` over every `cgroup.events` on the node
+  found **none**, and no directory with the old container ID remained.
+
+**5 and 6. Cases.** The cases ran C3 on `patroni-1`, then C3 on `patroni-2`,
+then C3 on `patroni-1` again, then C0 on `patroni-2`.
+- The second C3 case (b) failed over to `patroni-1`. The third (c) therefore
+  hit `patroni-1`'s container, which had restarted at 08:30:42, 4 min 55 s
+  earlier.
+- The kubelet's back-off is per container, so **b (a fresh container) showed
+  no back-off, and c is the back-off case** I added for that.
+- d (C0) also hit a container that had restarted within 10 minutes
+  (`patroni-2`, 08:33:40), so it also shows back-off.
+
+| | a: C3 patroni-1 | b: C3 patroni-2 | c: C3 patroni-1 again | d: C0 patroni-2 again |
+|---|---|---|---|---|
+| last keepalive (old leader's last `no action ... the leader with the lock`) | -0.41 | -0.90 | -0.71 | -1.17 |
+| **key DELETE (lease expiry)** | **+19.57** | **+20.19** | **+19.32** | **+29.24** |
+| expiry minus last keepalive | 19.98 | 21.09 | 20.03 | 30.41 |
+| replicas: `Request failed to <old>: GET .../patroni` | +21.58 | +22.19 | +21.33 | +31.24 |
+| **key PUT (new leader)** | +21.67 patroni-2 | +22.29 patroni-1 | +21.42 patroni-2 | +31.33 patroni-1 |
+| `promoted self to leader by acquiring session lock`; ready | +21.72; +21.78 | +22.34; +22.42 | +21.47; +21.52 | +31.38; +31.44 |
+| **wait on the frozen member's REST** (DELETE to PUT) | 2.10 | 2.10 | 2.10 | 2.09 |
+| `kill_wall_ns` | +22.27 | +22.52 | +22.22 | +31.95 |
+| restart delay after the kill (first log line of the new container) | 0.44 s | 1.22 s | **13.33 s** (BackOff event) | **13.56 s** (BackOff event) |
+| old member back | `pg_rewind` +23.94 to +25.05 (diverged at 0/5098EF0 on TL1), `starting as a secondary` +25.09 | `pg_rewind` +24.87 to +25.90, secondary +25.94 | `pg_rewind` +36.66 to +37.70, secondary +37.75 | `pg_rewind` +46.55 to +47.51, secondary +47.56 |
+| liveness failures during the freeze (`context deadline exceeded`) | 2 | 2 | 2 | 3 |
+| new timeline | 2 | 3 | 4 | 5 |
+
+- **The restart delay changed nothing but timing.** With or without back-off
+  the old member found another leader in the key, so it ran `pg_rewind`
+  (never a reinit) and came back as a replica. Back-off only delayed the
+  rejoin by about 13 s.
+- The REST wait is the replicas' leader race. They ask every member's
+  `/patroni` before taking the key, and the frozen member's port accepts but
+  never answers. About 2.0 s from DELETE to `Request failed`, then about 0.1 s
+  to the PUT.
+
+**Probe settings** (`patroni-statefulset.yaml:101-108`, liveness): `httpGet
+/liveness :8008`, `initialDelaySeconds 10`, `periodSeconds 10`,
+`timeoutSeconds 5`, `failureThreshold 6`.
+- The kubelet restarts the container at the 6th consecutive failure. The
+  first failing probe starts 0 to 10 s after the freeze and each one fails at
+  its 5 s timeout, so the 6th failure lands 55 to 65 s after the freeze
+  starts.
+- **A freeze shorter than about 55 s never triggers it; one of 65 s or more
+  always does.** The 22 s freezes saw 2 failures and the 32 s freeze 3.
+- With C0, a freeze-then-kill needs about 32 s, inside that window.
+
+**Writers** (on the freeze scale; acks matched by `(cas, w, seq)`):
+
+| | a | b | c | d |
+|---|---|---|---|---|
+| A (to the old leader): acks before the stamp | 19 | 19 | 20 | 18 |
+| A after the stamp | 36 connect timeouts to +26.10, then `read-only transaction` | 38 timeouts to +26.84, then read-only | 92 timeouts to +38.58, then read-only | 100 timeouts to +48.32, then read-only |
+| B (leader-following): errors | +0.16 to +19.88 (17) | +0.18 to +21.14 (18) | +0.20 to +21.27 (18) | +0.17 to +31.11 (26) |
+| B first new-leader ack (sent / done) | +21.11 / +22.15 | +22.37 / +22.42 | +22.43 / +22.46 | +32.16 / +32.21 |
+| **acks by the old leader sent after the freeze stamp** | **0** | **0** | **0** | **0** |
+| acknowledged writes sent after the stamp, all on the new leader? | yes, 464 | yes, 296 | yes, 305 | yes, 309 |
+| **rows for the case on the new leader vs acknowledged attempts** | **606 = 606** | **334 = 334** | **345 = 345** | **345 = 345** |
+| acked but missing; committed without an ack | 0; 0 | 0; 0 | 0; 0 | 0; 0 |
+
+- B's first new-leader ack can be *sent* before the PUT (a: +21.11 vs
+  +21.67): the send stamp is taken before libpq tries the hosts, including
+  1 s on the frozen one. Its *done* time is after the promotion.
+- In case a my first fetch showed 2 committed-but-unacknowledged rows. That
+  was my error: the writer log was read before the rows. After the fix
+  (writer relabelled before every fetch), 606 = 606.
+- Every case needed `pg_rewind`. The old leader had WAL the replicas never
+  received, but **no acknowledged row was in it**.
+
+### V.2 Network partition with Chaos Mesh NetworkChaos
+
+**1. Spec.** `action: partition`, `mode: all`, `direction: both`.
+- Selector: the leader pod by name.
+- Target, `mode: all`: `etcd-0`, `etcd-1`, `etcd-2` and the other two Patroni
+  pods by name.
+- Duration: `ttl + 30` (50 s at C3, 60 s at C0).
+- Applied with `eks_apply`'s flags.
+- The writer pod is in neither set.
+- Status after the run: every record shows `Apply Succeeded` and `Recover
+  Succeeded`. `AllInjected: False` and `phase: Not Injected` are the
+  post-recovery state, not a failure.
+
+**2. Results.** Stamp = the `chaos-daemon` log line for the first
+`iptables -w -A INPUT/... -j DROP` on the leader's node (V.2.4).
+
+| | a: C3, leader patroni-1 | b: C0, leader patroni-0 |
+|---|---|---|
+| host `kubectl apply` issued | -0.40 | -0.24 |
+| old leader's last completed keepalive | -0.94 | -9.85 (08:44:09.757; C0 loops every 10 s) |
+| first sign: old leader `ERROR: Request to server http://etcd-2...:2379 failed: ReadTimeoutError` | +0.97 | +3.34 |
+| old leader still logs `no action. I am (patroni-1), the leader with the lock` | +6.99 | - |
+| **old leader: `Exceeded retry deadline`, `Error communicating with DCS`, `demoting self because DCS is not accessible and I was a leader`, `Demoting self (offline)`** | **+9.99** | **+11.69** |
+| old Postgres `received fast shutdown request` | +10.01 | +11.71 |
+| **key DELETE (expiry)** | **+20.19** (21.1 after the keepalive) | **+20.13** (29.98 after the keepalive) |
+| demoted before expiry? | **yes, by 10.2 s** | **yes, by 8.4 s** |
+| replicas: `Request failed to <old>` (the only earlier sign on the replicas) | +22.19 | +22.13 |
+| key PUT, promotion | +22.29 patroni-0, `promoted` +22.34 | +22.23 patroni-2, `promoted` +22.28 |
+| partition removed (daemon `flush ipset`) | +51.91 | +59.50 |
+| old Postgres back read-only | +53.52 | +57.86 (still partitioned; `demoted self because DCS is not accessible` +57.88) |
+| old member after the heal | `pg_rewind` +53.73 to +55.97 (diverged at 0/5183040 on TL5), `starting as a secondary` +56.02 | `pg_rewind` +59.95 to +62.08 (diverged at 0/51EB188 on TL6), secondary +62.18 |
+| liveness | 3 failures, `HTTP probe failed with statuscode: 503`; restartCount unchanged | 3 failures, 503; restartCount 0 |
+
+**Writes the old leader acknowledged after the partition started:**
+
+| | a: C3 | b: C0 |
+|---|---|---|
+| A acks by the old leader after the stamp (last sent) | 43 (+9.78) | 50 (+11.54, checked on raw stamps: last at wall ...073.531 = 13.922 s after the stamp minus a +2.382 s step) |
+| B acks by the old leader after the stamp | 42 | 50 |
+| **of those, present on the new leader after recovery** | **0 of 85** | **0 of 100** |
+| rows for the case vs acknowledged attempts | **557 vs 642 (85 missing)** | **405 vs 505 (100 missing)** |
+| old-leader rows on the new leader | all with `t` before the partition (latest 08:40:24.43) | the same |
+| A after demotion | connection errors to the heal, then `read-only transaction` | the same |
+| B after demotion | errors to +22.36, then acks by `patroni-0` (first done +22.62) | errors to +22.28, then acks by `patroni-2` (first done +22.56) |
+
+- **`pg_rewind` discarded every write the old leader acknowledged during the
+  partition.** That is 9.8 s (C3) and 11.5 s (C0) of normal-looking
+  acknowledgements, from both writers.
+- The writers stayed connected to the old leader because they were not
+  partitioned from it, as HAProxy would not be.
+- When the partition was removed, the old member (already demoted and
+  stopped or read-only) saw the new leader, ran `pg_rewind` and joined as a
+  replica. No restart, no reinit.
+
+**3. How partition works, Chaos Mesh 2.8.8.**
+
+`controllers/chaosimpl/networkchaos/partition/impl.go`:
+- `:147-171`: for `direction: to|both`, `SetDrop` on the **source** pods for
+  `Output`, and for `from|both` for `Input`, with the target IP set;
+- `:194-218`: the mirror image on the **target** pods with the source IP set;
+- `SetDrop` (`:324-383`) builds hash:net and hash:net,port sets and a
+  `list:set` (`ipset.BuildIPSets`, `BuildSetIPSet`, `:363-364`), and a
+  `RawIptables` chain referencing it (`:372-380`).
+
+So with `both`, rules go into the leader's netns and into every target pod's
+netns, each by the daemon on that pod's node. The events show the targets on
+other nodes applied up to 1 s later (`Applied ... patroni-0` at 08:40:25 vs
+08:40:24).
+
+`chaos-daemon`:
+- `pkg/chaosdaemon/ipset_server.go:122-124` runs `ipset create <name> <type>`
+  with `SetNS(pid, bpm.NetNS)`; `:157-159` `ipset add`; `:177-179` `rename`;
+  `:194-196` `swap`;
+- `pkg/chaosdaemon/iptables_server.go:32` (`iptablesCmd = "iptables"`) and
+  `:147-148` build `-A <chain> <iface> -m set --match-set <set> <src|dst> -j
+  DROP -w 5`; `:195-197` `iptables -w -N <chain>` with `SetNS(..., NetNS)`.
+
+The daemon log shows them run as `/usr/local/bin/nsexec -n /proc/<pid>/ns/net
+-- ipset ...` and `iptables -w -A INPUT/v2a-c_..._ -i eth0 -m set
+--match-set v2a-c_..._set_tgt src,dst -j DROP -w 5`. No `tc`.
+
+**Kernel features:**
+- network namespaces (entered with nsexec);
+- netfilter `x_tables` with the filter table. The daemon image's `iptables`
+  is **v1.8.9 (legacy)** (`iptables --version` in the daemon), so `ip_tables`
+  and `iptable_filter`, not nf_tables;
+- `ip_set` with `hash:net`, `hash:net,port` and `list:set`; the `xt_set`
+  match. The daemon has `ipset v7.17, protocol version: 7`.
+
+**It worked on the kind node** (WSL2 kernel 6.18.33.2). The kind node's own
+`iptables` is v1.8.11 (nf_tables). The legacy rules live only in the pod's
+netns, and the two did not conflict. **AL2023 itself is not tested here**
+(kernel 6.18.62, whose `iptables` backend and module availability were not
+checked).
+
+**4. Stamp for the partition's start.**
+- The `chaos-daemon` log on the source pod's node has millisecond lines from
+  `iptables_server.go` `build command`; the first `... -j DROP` was at
+  08:40:24.538 (a) and 08:44:19.609 (b).
+- That is 0.40 s and 0.24 s after the host issued `kubectl apply`. The first
+  `flush ipset` came 0.13 s earlier, and the DROP rules finished 0.13 s later.
+- The first sign of the partition was the old leader's first etcd
+  `ReadTimeoutError`: **+0.97 s (C3) and +3.34 s (C0)**. That offset is the
+  old leader's next etcd request plus its read timeout, so it depends on the
+  loop phase and on `retry_timeout`.
+- **The replicas show nothing** until the leader race after the expiry
+  (+22 s): no WAL-stream error. The walreceiver sees no TCP close in a
+  partition.
+- The other nodes' daemons apply the target side up to about 1 s later, so
+  for a both-direction partition the stamp is the start of an about 1 s
+  ramp, not a single instant.
+
+### V.3 What clients see (read-only, from `infra/charts/db-routing/files/`)
+
+**HAProxy** (`haproxy.cfg`), write backend `patroni_primary`:
+- `option httpchk`, `http-check send meth GET uri /primary`,
+  `http-check expect status 200`;
+- `default-server check port 8008 inter 1s fall 2 rise 1 on-marked-down shutdown-sessions resolvers k8s ...`;
+- in `defaults`: `timeout check 1s`, `timeout connect 2s`, `retries 0`, no
+  `option redispatch`, `timeout client/server 30m`;
+- resolvers: `hold nx/refused/timeout/other 5s`;
+- **`on-marked-down shutdown-sessions` and no `on-marked-up` option.** The
+  read backend has the same check on `/replica`.
+
+**PgBouncer** (`pgbouncer.ini`):
+- `server_connect_timeout = 2`, `server_login_retry = 1`,
+  `query_wait_timeout = 2`;
+- **`query_timeout` is not set** (default 0, no limit);
+- `pool_mode = transaction`; `min_pool_size = 0` and `reserve_pool_size = 0`;
+  `server_check_delay` and `server_check_query` not set (defaults).
+
+PgBouncer does not see HAProxy's backend state. It only sees the TCP close
+that `shutdown-sessions` causes, and drops that server connection. A client
+whose transaction was on it gets an error. Later clients need a new server
+connection through HAProxy, which fails while no backend is UP.
+
+**Frozen leader (from the config, not measured):**
+- Its REST port accepts but does not answer, so each `/primary` check times
+  out at 1 s. With `inter 1s, fall 2` it is marked DOWN about 2 to 3 s after
+  the freeze, and `shutdown-sessions` closes every session to it.
+- Until then, queries in flight on it **hang** (PgBouncer has no
+  `query_timeout`). After that they get errors.
+- New requests find no UP server until the new leader passes `/primary`
+  (`rise 1`, within about 1 s of the promotion). HAProxy closes the
+  connection; PgBouncer's server connect fails and the client waiting for a
+  server gets an error after at most `query_wait_timeout` 2 s.
+- So: **hangs of up to about 3 s, then errors for about 19 s at C3 and 29 s
+  at C0** (V.1: promotion at +21.5 to +22.3 and +31.4), then success.
+- Writer B (no HAProxy) saw the same shape: errors from +0.2 s to the
+  promotion. It never hung longer than its 1 s connect timeout.
+
+**Partitioned leader (from the config):**
+- HAProxy is not partitioned from it, and Patroni answers `/primary` 200
+  until it demotes (+10.0 s C3, +11.7 s C0). So HAProxy keeps routing writes
+  to it, and **clients get normal acknowledgements that are later discarded**
+  (V.2: all 85 and 100).
+- After the demotion `/primary` stops answering 200; DOWN about 2 s later;
+  `shutdown-sessions`.
+- Then errors (each at most about 2 s) until the new leader at about +22.3 s.
+- So: about 10 to 12 s of doomed acks, about 10 s of errors, then success on
+  the new leader. Writers A and B both showed exactly that.
+
+**What each fault breaks in exit check 2 and "failures explained"** (H.2,
+`loadgen-run.sh:687-706`, `:807-836`):
+
+| Assumption | Freeze-then-kill | Partition |
+|---|---|---|
+| `SIDE_RC` from `switchover.sh` | there is no `switchover.sh`; it needs the issuer's exit code (the daemon execs and the key poll) | the same (the `kubectl apply` and a status check) |
+| shape: acked, non-ack, acked | holds | holds, but the first "acked" stretch includes about 10 s of acks that are later lost |
+| 503-only window, first to last 503 +/-10 s (`WINDOW_MARGIN_NS`) | the window is about 20 s (C3) or 30 s (C0), not about 3 s. In-flight requests may end as timeouts or connection errors at the start of the freeze; they fall inside the 10 s margin because the first 503s should follow within about 2 to 3 s | non-acks start only at the demotion (+10 to +12 s) and end at the promotion (+22 s), well inside. The trouble is not the window |
+| transfer rows match acknowledgements | holds (0 lost in V.1) | **fails**: rows < acked by the discarded acks. Money is still conserved (each transfer is atomic) |
+| recovered (last 60 s all ack) | holds if the run continues long enough after the rewind | the same |
+
+### V.4 Clean-up
+
+- **Docker rule before deleting:** the same PID 147921, `docker-desktop |
+  Docker Desktop`, `kind get clusters` = `fyp`, `p5s3-sandbox`.
+- `kind delete cluster --name p5s3-sandbox --kubeconfig <tmp>` printed
+  `Deleted nodes: ["p5s3-sandbox-worker3" "p5s3-sandbox-control-plane"
+  "p5s3-sandbox-worker2" "p5s3-sandbox-worker"]`.
+- **At the end:**
+  - engine `docker-desktop | Docker Desktop`;
+  - `kind get clusters` = `fyp`, matching the start;
+  - no `p5s3` container (`docker ps -a`);
+  - kind-fyp server `https://127.0.0.1:37191`;
+  - `~/.kube/config` md5 unchanged (`a04a1bea...`).
+- My background log streams, the etcd watches and the clock loggers ended
+  with their cases (checked: no `kubectl logs -f` or `watch` left).
+- The scratch directories (chart tarball, sandbox kubeconfig, case logs,
+  scripts) were removed after this report was written.
+- `fyp` was not touched. No Docker service was started, stopped or
+  restarted, and no `sudo` was used.
+
+### V.5 Per fault
+
+**Freeze-then-kill.**
+- **It exercises lease expiry.** The key expired 20 to 21 s (C3) and 30.4 s
+  (C0) after the last keepalive, the old leader neither released nor
+  reclaimed it, and a replica led about 2.1 s later. Those 2.1 s are spent
+  on the frozen member's REST.
+- **It did not lose acknowledged writes** in four cases. The old leader
+  acknowledged nothing after the freeze stamp, and every acknowledged write
+  was on the new leader. The kill came before any thaw, so F3's post-thaw
+  write cannot happen. `pg_rewind` was still needed every time.
+- **The first new-leader acknowledgement** is the first ack with
+  `sent_mono_ns` after the freeze stamp on `t_s`: the old leader is frozen
+  from the stamp, so no later ack can be its. Matched by `request_id`, never
+  by serial id.
+- **What the brief needs from the run scripts:**
+  - an issuer that execs into the leader node's `chaos-daemon` and finds PID
+    1 and the cgroup by container ID;
+  - `freeze_wall_ns` (the stamp for D224's conversion, H.7) and
+    `kill_wall_ns`;
+  - a short-exec key poll between them;
+  - an exit code to replace `SIDE_RC`;
+  - a non-ack window of about `ttl` + 2 s instead of about 3 s;
+  - a kill well before the liveness limit (about 55 s);
+  - restart back-off now changes only the rejoin time, not the outcome.
+
+**Network partition.**
+- **It exercises lease expiry for the replicas**: the key expired at +20 s,
+  and a replica led about 2.1 s later, again waiting on the unreachable
+  member's REST.
+- But **the old leader demotes itself first** (+10 s at C3, +11.7 s at C0),
+  from `retry_timeout` and its etcd timeouts. The envelope then has two
+  parts, both set by the C settings:
+  - a stretch of acknowledgements on a doomed leader;
+  - an error stretch from the demotion to the expiry plus promotion.
+- **It loses acknowledged writes, systematically:** every write the old
+  leader acknowledged during the partition (85 and 100 here). "Transfer rows
+  match acknowledgements" will fail by design.
+- **The first new-leader acknowledgement** cannot be found by time alone,
+  because the old leader keeps acknowledging after the stamp. It needs the
+  promotion time on `t_s` (from Patroni's log or the etcd PUT), or a
+  per-row server identity (H.5).
+- **What the brief needs:**
+  - the NetworkChaos object and its `duration`;
+  - the stamp from the source node's `chaos-daemon` DROP line (ms), aware of
+    the about 1 s ramp on the target side;
+  - a verdict that expects and counts the discarded acknowledgements rather
+    than failing on them;
+  - a decision on whether that loss is a result to report;
+  - a check that `ipset` and legacy `iptables` work on AL2023 before any EKS
+    session.
