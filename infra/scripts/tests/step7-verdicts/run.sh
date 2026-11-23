@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Reruns loadgen-run.sh's step 7 verdicts on the recorded runs and compares them with what those runs printed (brief
-# P5-S3 4.5 item 7, Section 10 correction 2). No cluster: the python block
-# is extracted from loadgen-run.sh as committed and run on the evidence
-# files (acks.jsonl, manifest.json, db-before/after, services-before/after).
+# Reruns loadgen-run.sh's step 7 verdicts, and the steady-run STABLE verdict,
+# on the recorded runs and compares them with what those runs printed (brief
+# P5-S3 4.5 item 7, Section 10 correction 2). No cluster: both python blocks
+# are extracted from loadgen-run.sh as committed and run on the evidence
+# files (acks.jsonl, manifest.json, db-before/after, services-before/after,
+# the pre and post snapshots).
 #
 # The step 2 runs (P5-S2: kind 81a3 steady and daec switchover, EKS d50b
 # steady and 0e96 switchover) must reproduce every recorded step 7 line
@@ -12,6 +14,9 @@
 # One known difference, printed as such: run 4d95's "services served requests"
 # is FAIL with the current code although it printed PASS, because its service
 # files predate the ready column (P5-S2 4.8 item 6, notes 21 Nov 2026).
+# STABLE (P5-S3 4.7): every steady run with both snapshots must give
+# STABLE: PASS; every switchover run must give STABLE: FAIL (its leader
+# changed), which tests the comparison itself.
 #
 # The run folders are git-ignored. When any of the four step 2 runs is
 # missing, the test prints "SKIP: evidence not present" and exits 0; it
@@ -46,7 +51,8 @@ done
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 awk '/step7.tsv" <<.PY./ {f = 1; next} f && /^PY$/ {exit} f' "${LR}" > "${TMP}/step7.py"
-[[ -s "${TMP}/step7.py" ]] || { echo "could not extract the step 7 block from loadgen-run.sh" >&2; exit 1; }
+awk '/STABLE_LINE=.*<<.PY./ {f = 1; next} f && /^PY$/ {exit} f' "${LR}" > "${TMP}/stable.py"
+[[ -s "${TMP}/step7.py" && -s "${TMP}/stable.py" ]] || { echo "could not extract the step 7 or STABLE block from loadgen-run.sh" >&2; exit 1; }
 
 fail=0
 for ev in ${REQUIRED} ${OLDER}; do
@@ -93,6 +99,16 @@ for name in sorted(set(got) & set(rec)):
             print(f"      computed: {gd}\n      recorded: {rd}")
 sys.exit(bad)
 PY
+  # STABLE on the run's own snapshots (steady: PASS; switchover: FAIL, the leader changed).
+  pre="$(jq -r '.snapshot_pre // ""' "${e}.meta.json" 2>/dev/null || true)"
+  post="$(sed -n 's/^6c\. snapshot (post): \(.*\)$/\1/p' "${e}.txt" | tail -n 1)"
+  if [[ -n "${pre}" && -s "${REPO}/${pre}" && -n "${post}" && -s "${REPO}/${post}" ]]; then
+    line="$(python3 -I "${TMP}/stable.py" "${REPO}/${pre}" "${REPO}/${post}")"
+    want="STABLE: PASS"; [[ "${mode}" == switchover ]] && want="STABLE: FAIL"
+    if [[ "${line}" == "${want}"* ]]; then echo "   PASS stable check: ${line}"; else echo "   FAIL stable check: ${line} (want ${want})"; fail=1; fi
+  else
+    echo "   stable check: no pre/post snapshot pair, not run"
+  fi
 done
 if [[ "${fail}" -eq 0 ]]; then echo "STEP7-VERDICT TESTS: ALL PASS"; else echo "STEP7-VERDICT TESTS: FAIL"; fi
 exit "${fail}"

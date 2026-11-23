@@ -59,7 +59,9 @@
 #      and prints one verdict line per exit check, then the step 7 verdicts:
 #      every service served requests; money is conserved; transfer rows match
 #      acknowledgements (item 84.2); and, for switchover and crash runs, failures
-#      are explained and the run recovered (last 60 s all ack). A crash run
+#      are explained and the run recovered (last 60 s all ack). A steady run
+#      also judges STABLE: the Patroni leader and its timeline in the post
+#      snapshot equal those in the pre snapshot (brief P5-S3 4.7). A crash run
 #      also judges "failover happened" (the leader after the run is not the one
 #      frozen, and patronictl history shows the new leader's promotion before
 #      kill_wall_ns_before) and "old member back" (a streaming replica on the
@@ -892,6 +894,48 @@ verdict 5 "${ok}" "clockwatch steps ${CLOCK_STEPS}; step inside the run: ${STEP_
 fi
 echo "services' pods unchanged: ${PODS_OK}"
 [[ "${PODS_OK}" == true ]] || verdicts=1
+
+# ---------------------------------------------------------------- 7. steady: STABLE (brief P5-S3 4.7)
+# The Patroni leader and its timeline in the post-run snapshot equal those in
+# the pre-run snapshot (gate-snapshot.sh's "Patroni /cluster" section).
+if [[ "${MODE}" == steady ]]; then
+  STABLE_LINE="$(python3 -I - "${REPO_ROOT}/${SNAP_PRE}" "${REPO_ROOT}/${SNAP_POST}" <<'PY'
+import json, sys
+
+def leader(path):
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return None, "snapshot unreadable"
+    i = text.find("## Patroni /cluster (API proxy)")
+    if i < 0:
+        return None, "no /cluster section"
+    body = text[i:].split("\n## ", 1)[0]
+    j = body.find("{")
+    if j < 0:
+        return None, "no /cluster JSON"
+    try:
+        cl = json.JSONDecoder().raw_decode(body[j:])[0]
+    except ValueError:
+        return None, "unparsable /cluster JSON"
+    ls = [m for m in cl.get("members", []) if m.get("role") == "leader"]
+    if len(ls) != 1:
+        return None, f"{len(ls)} leaders"
+    return (ls[0]["name"], ls[0].get("timeline")), ""
+
+a, ea = leader(sys.argv[1])
+b, eb = leader(sys.argv[2])
+if a is None or b is None:
+    print(f"STABLE: FAIL (cannot compare: pre {ea or a}, post {eb or b})")
+elif a == b:
+    print(f"STABLE: PASS (leader {a[0]}, timeline {a[1]}, before and after)")
+else:
+    print(f"STABLE: FAIL (leader {a[0]} timeline {a[1]} before, leader {b[0]} timeline {b[1]} after)")
+PY
+)"
+  echo "${STABLE_LINE}"
+  [[ "${STABLE_LINE}" == "STABLE: PASS"* ]] || verdicts=1
+fi
 
 # ---------------------------------------------------------------- 7. crash: failover and rejoin (brief P5-S3 4.5 item 6)
 if [[ "${MODE}" == crash ]]; then
