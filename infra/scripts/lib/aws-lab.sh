@@ -11,7 +11,11 @@
 #   - exports AWS_PROFILE and AWS_REGION from them, whatever the shell had, and
 #     unsets AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN so
 #     credentials in the environment cannot win over the profile;
-#   - exports EKS_KUBECONFIG=$HOME/.kube/fyp-eks.
+#   - exports EKS_KUBECONFIG=$HOME/.kube/fyp-eks;
+#   - sets EV_DIR_NAME (docs/evidence/<name>/) and EV_TAG (the run-file
+#     prefix) from FYP_EV_STEP, default p5-s3: p5-s3 and p5s3 (brief P5-S3
+#     Section 10 correction 12). eks-run.sh and bootstrap-eks.sh export both.
+#     A later step changes the one default line below.
 #
 # Functions: step, die, need_tools, lab_get, lab_guard, use_eks_kubeconfig,
 # kube_server, require_eks_context, mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init, eks_apply.
@@ -63,6 +67,16 @@ export AWS_PROFILE="${LAB_PROFILE}"
 export AWS_REGION="${LAB_REGION}"
 export AWS_DEFAULT_REGION="${LAB_REGION}"
 export EKS_KUBECONFIG="${HOME}/.kube/fyp-eks"
+
+# The step's evidence folder and run-file prefix, from one place (P5-S3
+# correction 12). Not exported here: eks-run.sh and bootstrap-eks.sh export
+# them; scripts run without those keep their own defaults.
+: "${FYP_EV_STEP:=p5-s3}"
+[[ "${FYP_EV_STEP}" =~ ^p[0-9]+-s[0-9]+$ ]] || die "FYP_EV_STEP must look like p5-s3, got '${FYP_EV_STEP}'"
+# shellcheck disable=SC2034  # for the scripts that source this
+EV_DIR_NAME="${FYP_EV_STEP}"
+# shellcheck disable=SC2034
+EV_TAG="${FYP_EV_STEP//-/}"
 
 mono_ns()   { python3 -I -c 'import time; print(time.monotonic_ns())'; }
 secs()      { python3 -I -c 'import sys; print(f"{(int(sys.argv[2]) - int(sys.argv[1])) / 1e9:.1f}")' "$1" "$2"; }

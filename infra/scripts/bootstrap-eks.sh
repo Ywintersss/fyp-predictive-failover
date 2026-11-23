@@ -15,9 +15,15 @@
 #    9. namespace wallet + wallet Secrets, Helm release db-routing
 #   10. Helm release wallet (db-init hook), --timeout 10m
 #   11. Helm release loadgen, --timeout 10m
-#   12. evidence snapshot                           (gate-snapshot.sh bootstrap-eks)
-#   13. node record: docs/evidence/p5-s2/nodes-<utc>.txt
-#   14. total time and the port-forward commands
+#   12. Chaos Mesh 2.8.8                            (chaos-mesh-install.sh, D240:
+#       sha256-checked chart, render check, namespace through eks_apply,
+#       install once, webhook check with a PodChaos that selects no pod)
+#   13. freeze-kill.sh --check, then --drill, on one streaming Patroni replica
+#       (brief P5-S3 P1, Section 10 correction 6): a real freeze and kill on
+#       this cluster's nodes before any run; the replica restarts once
+#   14. evidence snapshot                           (gate-snapshot.sh bootstrap-eks)
+#   15. node record: docs/evidence/${EV_DIR_NAME}/nodes-<utc>.txt
+#   16. total time and the port-forward commands
 #
 # No Traefik and no ingress namespace on EKS. Every helm install passes
 # --disable-openapi-validation (D222): helm would otherwise download the API
@@ -28,7 +34,9 @@
 #
 # Every step header carries the elapsed time on the wall clock and on the
 # monotonic clock. The whole output, headers included, is also written to
-# docs/evidence/p5-s2/bootstrap-<utc>.txt.
+# docs/evidence/${EV_DIR_NAME}/bootstrap-<utc>.txt. EV_DIR_NAME and EV_TAG
+# come from FYP_EV_STEP in lib/aws-lab.sh (p5-s3, p5s3) and are exported to
+# every child script (brief P5-S3 Section 10 corrections 4 and 12).
 #
 # Usage: infra/scripts/bootstrap-eks.sh
 set -euo pipefail
@@ -43,7 +51,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/helm-release.sh"
 CHARTS="${REPO_ROOT}/infra/charts"
 MANIFESTS="${REPO_ROOT}/infra/manifests"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
-EV_DIR="${REPO_ROOT}/docs/evidence/p5-s2"
+export EV_DIR_NAME EV_TAG
+EV_DIR="${REPO_ROOT}/docs/evidence/${EV_DIR_NAME:-p5-s2}"
 PATRONI_WAIT_SECONDS=600
 STAMP="$(utc_stamp)"
 mkdir -p "${EV_DIR}"
@@ -67,7 +76,7 @@ estep() { # title
 }
 
 # ---------------------------------------------------------------- 1. checks
-estep "1/14 Checks"
+estep "1/16 Checks"
 need_tools aws kubectl helm jq python3 openssl git
 lab_guard
 use_eks_kubeconfig
@@ -76,13 +85,13 @@ require_eks_context
 echo "Evidence: ${LOG#"${REPO_ROOT}/"}"
 
 # ---------------------------------------------------------------- 2. values
-estep "2/14 check-eks-values.sh"
+estep "2/16 check-eks-values.sh"
 "${SCRIPTS}/check-eks-values.sh" > "${EV_DIR}/check-eks-values-${STAMP}.txt" \
   || { cat "${EV_DIR}/check-eks-values-${STAMP}.txt"; die "check-eks-values.sh failed; nothing installed"; }
 grep -E '^(== |IMAGES:|CHART:|CHECK-EKS-VALUES:)' "${EV_DIR}/check-eks-values-${STAMP}.txt"
 
 # ---------------------------------------------------------------- 3. nodes
-estep "3/14 Waiting up to 180 s for 5 Ready nodes"
+estep "3/16 Waiting up to 180 s for 5 Ready nodes"
 deadline=$(( $(mono_ns) + 180 * 1000000000 ))
 while :; do
   ready="$(kubectl get nodes -o json | jq '[.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length')" || ready=0
@@ -94,11 +103,11 @@ done
 kubectl get nodes -L fyp.io/role -L topology.kubernetes.io/zone
 
 # ---------------------------------------------------------------- 4. data secret
-estep "4/14 Namespace 'data' and Patroni Secret"
+estep "4/16 Namespace 'data' and Patroni Secret"
 "${SCRIPTS}/create-secrets.sh"
 
 # ---------------------------------------------------------------- 5. data-layer
-estep "5/14 Helm release 'data-layer'"
+estep "5/16 Helm release 'data-layer'"
 # Never upgraded: any data-layer upgrade rolls the Patroni pods (D83).
 if needs_install data-layer data; then
   helm install data-layer "${CHARTS}/data-layer" -n data \
@@ -106,7 +115,7 @@ if needs_install data-layer data; then
 fi
 
 # ---------------------------------------------------------------- 6. Patroni
-estep "6/14 Waiting for etcd and Patroni"
+estep "6/16 Waiting for etcd and Patroni"
 kubectl -n data rollout status statefulset/etcd --timeout=300s
 kubectl -n data rollout status statefulset/patroni --timeout="${PATRONI_WAIT_SECONDS}s"
 # As bootstrap-local.sh:127-148: ask Patroni (REST /cluster through the API
@@ -131,7 +140,7 @@ while :; do
 done
 
 # ---------------------------------------------------------------- 7. observability
-estep "7/14 Namespace 'monitoring', Grafana Secret, Helm release 'observability'"
+estep "7/16 Namespace 'monitoring', Grafana Secret, Helm release 'observability'"
 "${SCRIPTS}/create-grafana-secret.sh"
 if needs_install observability monitoring; then
   helm install observability "${CHARTS}/observability" -n monitoring \
@@ -141,11 +150,11 @@ kubectl -n monitoring rollout status statefulset/prometheus --timeout=300s
 kubectl -n monitoring rollout status deployment/grafana --timeout=300s
 
 # ---------------------------------------------------------------- 8. experiment
-estep "8/14 Namespace 'experiment'"
+estep "8/16 Namespace 'experiment'"
 eks_apply "${MANIFESTS}/namespace-experiment.yaml"
 
 # ---------------------------------------------------------------- 9. db-routing
-estep "9/14 Namespace 'wallet', wallet Secrets, Helm release 'db-routing'"
+estep "9/16 Namespace 'wallet', wallet Secrets, Helm release 'db-routing'"
 "${SCRIPTS}/create-wallet-secrets.sh"
 if needs_install db-routing data; then
   helm install db-routing "${CHARTS}/db-routing" -n data \
@@ -155,7 +164,7 @@ kubectl -n data rollout status deployment/haproxy --timeout=300s
 kubectl -n data rollout status deployment/pgbouncer --timeout=300s
 
 # ---------------------------------------------------------------- 10. wallet
-estep "10/14 Helm release 'wallet'"
+estep "10/16 Helm release 'wallet'"
 # The pre-install hook runs db-init first (D172); Helm waits for it up to
 # --timeout. 10m: the first pull of the wallet image goes through the NAT
 # gateway, and db-init has to finish inside the timeout.
@@ -168,7 +177,7 @@ for deploy in account transaction query notification; do
 done
 
 # ---------------------------------------------------------------- 11. loadgen
-estep "11/14 Helm release 'loadgen'"
+estep "11/16 Helm release 'loadgen'"
 # Never upgraded here: an upgrade restarts loadgen-0 and would end a run.
 if needs_install loadgen experiment; then
   helm install loadgen "${CHARTS}/loadgen" -n experiment \
@@ -176,12 +185,33 @@ if needs_install loadgen experiment; then
 fi
 kubectl -n experiment rollout status statefulset/loadgen --timeout=600s
 
-# ---------------------------------------------------------------- 12. snapshot
-estep "12/14 Evidence snapshot"
+# ---------------------------------------------------------------- 12. Chaos Mesh
+estep "12/16 Chaos Mesh (chaos-mesh-install.sh)"
+FYP_TARGET=eks "${SCRIPTS}/chaos-mesh-install.sh"
+
+# ---------------------------------------------------------------- 13. freeze-kill check and drill
+estep "13/16 freeze-kill.sh --check and --drill on one Patroni replica"
+# A streaming replica from Patroni /cluster (any member answers). The drill
+# freezes it, kills it 5 s later and waits until it streams again; never the
+# leader (freeze-kill.sh refuses it).
+REPLICA=""
+for pod in patroni-0 patroni-1 patroni-2; do
+  if json="$(kubectl get --raw "/api/v1/namespaces/data/pods/${pod}:8008/proxy/cluster" 2>/dev/null)"; then
+    REPLICA="$(jq -r '[.members[] | select(.role != "leader" and .state == "streaming") | .name][0] // ""' <<< "${json}")"
+    break
+  fi
+done
+[[ -n "${REPLICA}" ]] || die "no streaming Patroni replica for the freeze-kill check"
+echo "replica: ${REPLICA}"
+"${SCRIPTS}/freeze-kill.sh" --check "${REPLICA}" || die "freeze-kill.sh --check ${REPLICA} failed: no fault can be issued on this cluster"
+"${SCRIPTS}/freeze-kill.sh" --drill "${REPLICA}" || die "freeze-kill.sh --drill ${REPLICA} failed (if a container is left frozen: freeze-kill.sh --kill-frozen ${REPLICA}, never a thaw)"
+
+# ---------------------------------------------------------------- 14. snapshot
+estep "14/16 Evidence snapshot"
 "${SCRIPTS}/gate-snapshot.sh" bootstrap-eks
 
-# ---------------------------------------------------------------- 13. node record
-estep "13/14 Node record"
+# ---------------------------------------------------------------- 15. node record
+estep "15/16 Node record"
 NODES_OUT="${EV_DIR}/nodes-${STAMP}.txt"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
@@ -229,8 +259,8 @@ PY
 grep -E '^(== |role |label eks.amazonaws.com/nodegroup=)' "${NODES_OUT}" | grep -v '^== pods\|^== kubectl' || true
 echo "Node record: ${NODES_OUT#"${REPO_ROOT}/"}"
 
-# ---------------------------------------------------------------- 14. done
-estep "14/14 Done"
+# ---------------------------------------------------------------- 16. done
+estep "16/16 Done"
 echo "Total: $(wsecs "${W0}" "$(wall_s)") s wall, $(secs "${T0}" "$(mono_ns)") s monotonic"
 helm list -A
 cat <<'EOF'
@@ -241,4 +271,6 @@ To open the dashboards (each in its own terminal):
 Grafana admin password:
   KUBECONFIG=$HOME/.kube/fyp-eks kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
 Run the phase 4 scripts against EKS only through infra/scripts/eks-run.sh.
+Patroni starts at its default timing (C0, nothing in the DCS): apply a
+candidate with eks-run.sh patroni-config.sh <C0|C1|C2|C3> before any run.
 EOF

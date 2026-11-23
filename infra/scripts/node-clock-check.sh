@@ -18,7 +18,8 @@
 #
 # Prints one line per node: name, role, zone, reference ID, system time offset
 # (signed, + = node clock fast), RMS offset, leap status. The full output goes
-# to docs/evidence/p5-s2/clock-<label>-<utc>.txt.
+# to docs/evidence/${EV_DIR_NAME:-p5-s2}/clock-<label>-<utc>.txt (eks-run.sh
+# sets EV_DIR_NAME, brief P5-S3 Section 10 corrections 4 and 12).
 #
 # On kind (FYP_TARGET not eks) the nodes have no chronyc: each prints
 # "chronyc: not available on <node>" and the script exits 0. On EKS
@@ -53,7 +54,7 @@ done
 EKS=false; [[ "${FYP_TARGET:-}" == eks ]] && EKS=true
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-EV_DIR="${REPO_ROOT}/docs/evidence/p5-s2"
+EV_DIR="${REPO_ROOT}/docs/evidence/${EV_DIR_NAME:-p5-s2}"
 mkdir -p "${EV_DIR}"
 OUT="${EV_DIR}/clock-${TAG}-$(date -u +%Y%m%dT%H%M%SZ).txt"
 
