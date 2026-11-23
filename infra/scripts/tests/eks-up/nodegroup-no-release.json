@@ -1,0 +1,11 @@
+{
+  "nodegroup": {
+    "nodegroupName": "workload",
+    "createdAt": "2026-11-21T16:58:02.123000+00:00",
+    "modifiedAt": "2026-11-21T17:00:01.456000+00:00",
+    "status": "ACTIVE",
+    "amiType": "AL2023_ARM_64_STANDARD",
+    "version": "1.36",
+    "instanceTypes": ["m6g.large"]
+  }
+}

@@ -208,8 +208,8 @@ if [[ "${CLUSTER_APPLIED}" -eq 1 ]]; then
     echo "cluster ${LAB_CLUSTER} createdAt=$(aws eks describe-cluster --name "${LAB_CLUSTER}" --query cluster.createdAt --output text)"
     for ng in $(aws eks list-nodegroups --cluster-name "${LAB_CLUSTER}" --query 'nodegroups[]' --output text); do
       aws eks describe-nodegroup --cluster-name "${LAB_CLUSTER}" --nodegroup-name "${ng}" \
-        --query 'nodegroup.[nodegroupName,createdAt,modifiedAt,status]' --output text \
-        | awk '{printf "nodegroup %s createdAt=%s modifiedAt=%s status=%s\n", $1, $2, $3, $4}'
+        --query 'nodegroup.[nodegroupName,createdAt,modifiedAt,status,releaseVersion,amiType]' --output text \
+        | awk '{for (i = 5; i <= 6; i++) if ($i == "" || $i == "None") $i = "-"; printf "nodegroup %s createdAt=%s modifiedAt=%s status=%s releaseVersion=%s amiType=%s\n", $1, $2, $3, $4, $5, $6}'
     done
   } | tee "${aws_times}"
 else
