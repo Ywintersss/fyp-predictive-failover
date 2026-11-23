@@ -380,3 +380,30 @@ ghcr.io/chaos-mesh/chaos-daemon:v2.8.8@sha256:adbc4fb417ff425a449e904de582acaf72
     7. Tests in infra/scripts/tests/row-identity/: equal sets; one acked id missing (FAIL); one committed id never acked (PASS); one DB id the run never sent (FAIL); a chunked fetch across a chunk boundary.
 20. Bootstrap budget is 10 min. Two candidates come to about 149 min; the 165-minute rule stands. C0 stays in the EKS session.
 21. Phase B is approved in advance: exit checks 4 to 9 on fyp, in order, stopping at the first failure, after the item 19 commit and its tests pass. ROWS BY ID: PASS is required on the steady, switchover and crash runs. Correction 15's unattended rule applies to Phase B too. Then Stop 2 as written.
+
+### 23 Nov 2026, Phase C (EKS session)
+
+22. For this session only, Claude Code runs bootstrap-eks.sh itself (exit checks 11 and 12). eks-up.sh and eks-down.sh stay the user's.
+23. Approved in advance, in order: bootstrap-eks.sh; then through eks-run.sh: node-clock-check.sh pre-runs; for C3: patroni-config.sh C3, loadgen-run.sh steady 600, loadgen-run.sh crash 300 three times, candidate-summary.sh C3 <start>, prom-export.sh p5-s3/c3 <start> <end>; the same for C0 if the timer rule allows; node-clock-check.sh post-runs. Read-only kubectl, helm and aws calls and the Grafana port-forward need no approval.
+24. Time comes from the lab end time. eks-down.sh must start by end minus 25 minutes. C0 starts only if at least 90 minutes remain when C3's block ends. Tell the user in plain words when to run eks-down.sh, at the latest 35 minutes before the end.
+25. Failures, while the user is away:
+    1. Stop every run, export what exists (exit check 17) and report for: a failed bootstrap, check or drill; data loss above 0; "failover happened" or "old member back" failing; SPURIOUS above 0; a frozen container that --kill-frozen cannot end.
+    2. One replacement crash run per candidate (at most four crash runs for that candidate) is allowed when a run fails only on ENVELOPE not OK, on the copy-out, or on a pre-run gate that passes on a second try. Report the failed run in Stop 3.
+    3. If the user has not answered a stop within 15 minutes and the eks-down deadline is less than 45 minutes away, finish the exports and tell the user to run eks-down.sh.
+26. The Grafana screenshots (exit check 14.4) do not block the session. Start the port-forward, give the user the URL and the first C3 crash run's exact window in UTC and +08, and remind them before telling them to run eks-down.sh. If none are taken, Stop 3 records them as still owed.
+27. Stop 3 also explains the balance-read 503s of kind run 0b32 and the EKS crash runs: where balance reads are routed (service, PgBouncer pool, HAProxy backend), read-only, and why a frozen leader makes them fail.
+
+### 23 Nov 2026, after Phase C session 1 (aborted at bootstrap step 10)
+
+eks-down.sh finished: 13 destroyed, apply 579.7 s wall clock, output ends with LEFTOVERS: NONE. Correction 15's unattended rule applies: stop only for the Docker rule failing, a change outside the files named below, or the stop report. No AWS calls except read-only ones. Do not touch fyp.
+
+28. Abort record. Write docs/checkpoints/p5-s3-c1.md: the timeline (eks-up, bootstrap steps 1 to 9 with times, the step 10 failure, the destroy), evidence paths, cluster time used, and OQ61: quote the releaseVersion and amiType lines from tonight's aws-times-up-*.txt. If all five node groups have both fields, say "OQ61 closed".
+29. The hook gap, in order:
+    a. Confirm from Helm 4.2.2's source (file:line) that hooks are built with schema validation forced on, whatever --disable-openapi-validation says, and that wallet's db-init is the only hook in any chart bootstrap-eks.sh installs.
+    b. The fix in bootstrap-eks.sh only (no chart, values or bootstrap-local.sh change): render only the hook (helm template ... --show-only templates/db-init-job.yaml with values-eks.yaml, same release name and namespace), apply it through eks_apply, wait for the Job to complete (timeout 10 min, the first wallet image pull goes through NAT), then helm install wallet --no-hooks --disable-openapi-validation. First list every object the hook uses and show none comes from the wallet release's main manifest; if one does, stop and report. Rerun behaviour: release deployed, skip both; release absent and a completed db-init Job from the same render present, skip the Job and install; a failed Job, stop with the recovery commands. Clean up the Job after success the way the hook's delete policy did, and say how.
+    c. Kind sandbox (Docker rule first; p5s3-sandbox with the five charts' dependencies as needed, behind the logging forwarder of step 2's Section S): the whole wallet step makes 0 /openapi/ requests; db-init's work is done; the four services are Ready; a second run installs nothing. Delete the sandbox at the end, Docker rule again.
+    d. Pre-approved: if a, b and c all pass, commit the change (one commit, "bootstrap-eks: wallet hook through eks_apply (OQ64)") with a fake-kubectl/fake-helm argument test under infra/scripts/tests/. If any fails, commit nothing and report.
+30. Link probe, pre-approved, read-only: as bootstrap-eks.sh's first step after the context check, one timed `kubectl get --raw` of about 1 to 2 MB (your choice of path, request timeout 120 s). Print the size, the seconds and KB/s, and write them to the bootstrap log. Advisory only: it never fails the bootstrap. Below 100 KB/s, print a warning that copy-outs and exports will be slow. Same commit as 29d or its own.
+31. In the same report, your view on the slow link: tonight's 30 to 70 KB/s against 195 KB/s on 22 Nov. Which Phase C steps read a lot over it (copy-outs, exports, logs), and does any need a longer timeout or smaller chunks? Propose; change nothing for this item.
+
+Corrections 22 to 27 still stand for the next EKS session, which starts from a fresh eks-up and a full bootstrap. Report 28 to 31 in p5-s3-c1.md, commit it, and wait.
