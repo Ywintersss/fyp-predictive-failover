@@ -840,3 +840,16 @@ Brief: `docs/briefs/CC_Brief_P5_S2_Stack.md`, Section 8 corrections 1 to 11 (21 
 - Lab budget: USD 2.10 of 50, read on the lab page at 02:43 on 22 Nov (+08); the meter lags, so this session may not be fully counted yet.
 - Register IDs: the brief's D222 to D226 keep their numbers; P1 to P4 are D227 to D230; correction 14 (chunked copy-out and `--finish`, with d50b accepted as D133 test 1) is D231.
 - Tag `p5-s2-stack` on this commit. The user pushes `main` and the p5-s2 tags; step 3 starts with a new context pass in the next chat.
+
+## 2026-11-23 · P5-S3 · Phase A
+
+**Context pass (`docs/checkpoints/p5-s3-context.md`, commits `5ec2434` and `c38955a`), summary:**
+- Pod-kill with `gracePeriod: 0` is a forced delete: SIGTERM, Patroni deletes its leader key, a replica leads about 1.7 s later at C0 and C3 alike, so `ttl` plays no part (F1, F4). Container-kill (SIGKILL) restarts the same container in about 1 s; it finds its own name in the key and promotes itself, no failover (F2, F5).
+- Only a stall that outlives the lease exercises `ttl`. A freeze then thaw lost one acknowledged write in `pg_rewind` (F3). Freeze-then-kill, never thawed, from `chaos-daemon` on the leader's node (PID 1 and cgroup found by container ID through `/proc/*/cgroup`): lease expiry 19.98 to 21.09 s (C3) and 30.41 s (C0) after the last keepalive, new leader 2.1 s later, old member back through `pg_rewind`, 0 acknowledged writes lost in four cases (V.1).
+- A network partition made the old leader demote itself at +10 to +12 s and `pg_rewind` discarded every write it acknowledged meanwhile (85 and 100, V.2): moved to phase 7.
+- Chaos Mesh 2.8.8 (chart sha256 `35f3cade...3676bdf`), images pinned as `v2.8.8@sha256:...` through `image.tag`; certificates regenerated on every render (install once, never upgrade); `--create-namespace` brings back the 1.6 MB schema download; every PodChaos is refused until a controller pod serves the webhook.
+- A fresh `data-layer` bootstraps with `ttl`, `loop_wait`, `retry_timeout` absent (Patroni defaults 30/10/10); `patronictl edit-config --force` applies live, the lease TTL follows.
+- `loadgen` accepts only scenarios `steady` and `switchover`; `acks.jsonl` has no committing-member field; row ids are reused across a failover, so matching is by `request_id`.
+- Docker: Docker Desktop is the only engine since 22 Nov (addendum); `fyp` is Docker Desktop's, kind-fyp server `https://127.0.0.1:37191`.
+
+**Brief:** `docs/briefs/CC_Brief_P5_S3_Tuning.md`, saved with Section 10 (corrections 1 to 15) as the user gave it. Phase A runs without the user present (correction 15).

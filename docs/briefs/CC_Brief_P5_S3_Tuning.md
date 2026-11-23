@@ -1,0 +1,366 @@
+# Claude Code brief: AWS phase step 3, reactive baseline tuning on EKS
+
+Save as `docs/briefs/CC_Brief_P5_S3_Tuning.md` in `fyp-predictive-failover` (WSL). Written 23 Nov 2026 (Chat 31) from the AWS phase plan v1.3 (Section 5, step 3), the decision register (Volume 3 v1.4 plus the Chat 30 and Chat 31 decisions in Section 2), and your context pass `docs/checkpoints/p5-s3-context.md` (Sections A to L, Section V and the Docker addendum). The plan and the register live in the project's knowledge base, not in this repository, so everything you need from them is in this brief. Where this brief and the register differ, the register wins. Where this brief and the repository differ, stop and report.
+
+---
+
+## 0. How to work through this brief
+
+1. Read the whole brief before changing anything. List every point where it conflicts with the repository, with your context pass or with itself, and wait for an answer before Phase A. Section 8 lists five things to confirm in that list. If there are no conflicts, say so and start.
+2. Work in the three phases of Section 6, in order. Each phase ends at a stop: write the checkpoint report, commit it, and wait. Tags are named in Section 6.
+3. Commits follow this repository's style (`<area>: <what> (Dxxx)`), one per numbered section of Section 4, named paths only (never `git add -A` or `.`). Annotated tags. Notes go in `docs/implementation-notes.md` under headings `## YYYY-MM-DD · P5-S3 · <phase>`. Evidence goes in the git-ignored `docs/evidence/p5-s3/`.
+4. **AWS changes are the user's.** The user runs `eks-up.sh`, `bootstrap-eks.sh` and `eks-down.sh` in their own terminal. You may run, without asking: `terraform fmt` and `validate`; `eks-leftovers.sh`; read-only `aws ... describe-*`, `list-*` and `get-*` calls with the `fyp-lab` profile; read-only `kubectl` and `helm` calls against EKS. You run any script against EKS only through `eks-run.sh` (D229), and only after the user approves that run by name. You never run `terraform apply` or `destroy`, never pass `-auto-approve`, never push, and never change GitHub.
+5. **Docker.** Docker Desktop is the only Docker engine on this machine (D236). Before any `docker` or `kind` command, follow the Docker rule in Section 9, every time.
+6. **The kind cluster `fyp` exists** and is needed for the meeting 2 reruns. Phase B uses it only for the runs Section 5 names, after the user approves them. Do not delete or rebuild it. The only cluster you may create is the sandbox in Phase A.
+7. **`CLAUDE.md` in the repository root is the user's.** It holds the Docker Desktop guardrail. Leave it untracked: never edit it, never `git add` it.
+8. Do not change: any template under `infra/charts/*/templates/`; any file under `infra/charts/*/files/`; any chart's `values.yaml`, `values-local.yaml` or `values-eks.yaml`; `infra/loadgen/`; `infra/local/kind-fyp.yaml`; `bootstrap-local.sh`; the `network` or `cluster` Terraform roots; `lab.tfvars.json`. Section 4 names every file you may change or add.
+9. Files keep LF endings and plain ASCII punctuation: straight quotes, no em or en dashes. The one exception is the `·` in notes headings.
+10. When you are unsure between two readings, pick none: ask, or record both in the stop report.
+11. Tool behaviour that a step depends on, and that neither this brief nor your context pass has measured, is checked in the sandbox before you rely on it (Section 5, exit check 2). Report each check.
+12. After every script the user runs, ask for its last 5 lines and `echo $?`. A non-zero exit stops the sequence. The one exception: after a failed `eks-up.sh`, the user still runs `eks-down.sh`.
+13. **Never thaw a frozen container.** No code path, test or manual step in this brief writes `0` to any `cgroup.freeze`. A frozen container is ended only by SIGKILL (Section 4.4).
+
+## 1. Where things stand
+
+From your context pass, HEAD `af10f4b` on 22 Nov 2026:
+
+1. `main` is at `af10f4b` (annotated tag `p5-s2-stack`). `main`, `p5-s2-a-code` and `p5-s2-stack` are on origin. The context-pass commits (`p5-s3/0: context pass`, `c38955a p5-s3/0b: context pass, Section V`) are local, not pushed, not tagged.
+2. Tools unchanged since step 2: helm 4.2.2, kubectl 1.36.2, kind 0.33.0, docker 29.1.3, jq 1.7, python3 3.12.3. No `crane`, `skopeo`, `regctl`, `oras` or `yq`.
+3. **The fault.** Section F and Section V settled it:
+   - Chaos Mesh `pod-kill` with `gracePeriod: 0` is a forced delete. The kubelet sends SIGTERM with a 2 s minimum, Patroni deletes its leader key, and a replica leads 1.7 s later with no `ttl` involvement (F1, F4). Rejected.
+   - `container-kill` is a SIGKILL. The same container restarts in about 1 s, finds its own name in the key, takes it back and promotes itself: no failover (F2, F5). Rejected.
+   - A freeze that is later thawed lets the old leader commit one acknowledged write that `pg_rewind` then discards (F3). Rejected.
+   - A network partition makes the old leader demote itself at +10 to +12 s, and `pg_rewind` discards every write it acknowledged meanwhile (V.2: 85 and 100). Moved to phase 7.
+   - **Freeze-then-kill** (V.1) is the step 3 fault: freeze the leader container's cgroup, never thaw, SIGKILL its PID 1 after another member leads. In four kind cases the lease expired 19.98 to 21.09 s (C3) and 30.41 s (C0) after the last keepalive, the new leader took the key 2.1 s after expiry, the old member always rejoined through `pg_rewind`, and 0 acknowledged writes were lost.
+4. **The issuer.** `chaos-daemon` (privileged, `hostPID: true`) can find a container's PID 1 and cgroup through `/proc/*/cgroup` by container ID, freeze it through `/host-sys/fs/cgroup/<path>/cgroup.freeze`, and SIGKILL it (V.1 items 1 to 4). This works under any cgroup path layout, on two conditions: the reader is in the host cgroup namespace, and the node uses cgroup v2. Each Patroni container has two `patroni` processes; PID 1 is the one whose parent's `comm` is `containerd-shim`.
+5. **AL2023 is untested.** The step 2 nodes run containerd 2.3.7, kernel 6.18.62 and the systemd cgroup driver (tree under `kubepods.slice`). Nothing records the cgroup version.
+6. **Patroni settings.** A fresh `data-layer` bootstraps with `ttl`, `loop_wait`, `retry_timeout` and `maximum_lag_on_failover` absent from the DCS; Patroni applies 30, 10, 10 and 1 MiB (G.2). `patronictl edit-config --force -q -s ttl=.. -s loop_wait=.. -s retry_timeout=..` applies live in about 0.1 s with no restart, and the leader lease's TTL follows. Patroni silently adjusts a set that breaks `loop_wait + 2*retry_timeout <= ttl`.
+7. **Chaos Mesh 2.8.8** (6 Nov 2026). Chart tarball sha256 `35f3caded3d33428d0864eb6d6ece97a5d859a1c0a6e49020fb4d07dd3676bdf` (index and download agree). Images on `ghcr.io`, both amd64 and arm64, pinned through the `image.tag` fields as `v2.8.8@sha256:...` (C.3). The chart regenerates its CA and certificates on every render (no `lookup`), so install once per cluster and never upgrade. Webhooks use `failurePolicy: Fail`, timeout 5 s, Service 443 to pod port 10250; every PodChaos create is refused until a controller pod serves them (D.4).
+8. **Helm and the schema download.** `--disable-openapi-validation` removes every `/openapi/` request only without `--create-namespace`; with it, helm reads 1.6 MB (D.1, D.1b). Create the namespace first. The `crds/` files (23, 3.1 MB) are server-side applied before anything else, never client-validated, and stay behind after a failed install. The release Secret is about 600 KB and is read by every `helm status` and `helm list -A` (D.3).
+9. **`loadgen` accepts only scenarios `steady` and `switchover`** (`cli.py:145`, `server.py:44`, `run.py:65`). `acks.jsonl` has no field naming the member that committed a row (H.5).
+10. **Verdicts.** Exit check 2 and "failures explained" assume `switchover.sh` (`SIDE_RC`) and a 503 window with a +/-10 s margin (`WINDOW_MARGIN_NS`, `loadgen-run.sh:736`); "recovered" is gated on `mode == "switchover"` (`:807`). H.2 lists each.
+11. **Steady-run stability** is recorded, not judged: `gate-snapshot.sh` records the Patroni timeline before and after, and nothing compares them (H.4).
+12. **The link to `us-east-1`** (item 97): `exec`, `cp` and `port-forward` streams are cut after about 17 s, and each `exec` costs about 2.9 s. Any long read is chunked; any long action runs detached inside the cluster.
+13. **OQ61.** `eks-up.sh:209-213` already calls `describe-nodegroup`, without `releaseVersion` or `amiType` (B.2, B.3).
+14. **Session time** (K): one candidate is about 51 min (a 10-minute steady run at about 976 s end to end, three crash runs at about 650 s each, the config step and an export). Two candidates with overheads come to about 146 min.
+
+## 2. Decisions this brief rests on
+
+Earlier entries: D59 (kind timings are not measurements), D68 (record what Patroni reports, not what was requested), D83 (`data-layer` never changed or upgraded), D133 and D208 (acceptance tests and verdicts), D143 (context pass first), D176 (install only, no `helm upgrade`), D209 (screenshots for dashboards), D216 (node layout), D220 (local-path storage; no change to `lab.tfvars.json` or the launch template between `eks-up` and `eks-down`), D221 and D226 (`eks_apply`), D222 (`--disable-openapi-validation`), D223 (standalone `values-eks.yaml`), D224 (fault times from cluster wall clocks, placed on `t_s`), D229 (`eks-run.sh`), D231 (chunked copy-out).
+
+Chosen by the user on 22 Nov 2026 (Chat 30):
+
+| ID | Decision |
+|---|---|
+| D232 | The step 3 fault is freeze-then-kill: write 1 to the leader container's `cgroup.freeze`, wait until another member holds the leader key, then SIGKILL the frozen PID 1. Never thaw. The partition and its lost acknowledgements are recorded as a finding and move to phase 7. Amends the plan's "pod kill, grace 0" |
+| D233 | The issuer is a `kubectl exec` into the `chaos-daemon` pod on the leader's node. It finds PID 1 and the cgroup by container ID through `/proc/*/cgroup` |
+| D234 | Candidate order: C3 first (one steady run and three crash runs), C0 as the reference; C2 and then C1 only if C3 is unstable. Amends the plan's "C0 towards C3" search |
+| D235 | The fault change is recorded for the write-up only |
+| D236 | Docker Desktop is the only Docker engine; the Docker rule goes into every context pass and brief |
+
+Chosen by the user on 23 Nov 2026 (Chat 31):
+
+| ID | Decision |
+|---|---|
+| D237 | The issuer kills after a fixed delay of `ttl + 10 s` from the freeze (30 s at C3, 40 s at C0), not on a poll. It runs as a detached process inside `chaos-daemon`, so the laptop link cannot delay or stop the kill. After the run, Patroni's history proves that another member led before the kill. This is how D232's "wait until another member holds the leader key" is met |
+| D238 | `loadgen-run.sh` gets a script mode `crash`. It passes scenario `switchover` to `loadgen` (no image rebuild) and records `fault_mode: freeze-kill` in the run metadata |
+| D239 | The envelope starts at the freeze stamp and ends at the *done* time of the first transfer acknowledgement whose request was *sent* after the freeze was confirmed (`cgroup.events` shows `frozen 1`), all on `t_s`, rows matched by `request_id`. Each crash run also records the thesis MTTR (Table 3.3: from the first rejected write to the first new-leader acknowledgement) and step 2's "first ack after the last non-ack" as a cross-check |
+| D240 | Chaos Mesh 2.8.8 from the tarball with sha256 checked; both images as `tag@digest` through `image.tag`; one controller replica on `instruments`; `chaos-daemon` on `db` nodes only; namespace through `eks_apply`; wait for the controller rollout; then one PodChaos that selects no pod, created and deleted, to prove the EKS control plane reaches the webhook on pod port 10250 |
+
+Proposed in this brief by Claude, open to the user's veto at the conflict list:
+
+| Item | Proposal |
+|---|---|
+| P1 | **Preflight.** `freeze-kill.sh --check` runs on a replica as the last step of `bootstrap-eks.sh`, before any run, and every crash run repeats the same checks before it freezes (4.4) |
+| P2 | **Stability over the whole candidate.** The steady run gains a judged verdict (leader and timeline unchanged). `candidate-summary.sh` then reads `patronictl history` over the whole time a candidate was applied and counts any leader change that no issued fault explains as a spurious promotion (4.7). One 10-minute run alone is thin evidence for "stable" |
+| P3 | **MTTR start point.** The done time of the first transfer whose request was sent at or after the freeze stamp and that ended without an acknowledgement. The sent time of that request is recorded beside it (4.6 item 5) |
+| P4 | **Kind testing.** The issuer and the Chaos Mesh values are checked in a sandbox first. The end-to-end crash rehearsal runs on `fyp`, which keeps Chaos Mesh installed afterwards (phases 6 and 7 need it on kind). `fyp` is set back to C0 at the end, so the meeting 2 reruns run Patroni's default timing |
+| P5 | **Grafana screenshots** owed from step 2 are taken over the window of the first C3 crash run. No dedicated switchover run |
+| P6 | **Explicit settings.** `patroni-config.sh` always writes all three values, C0 included (30/10/10, recorded as "explicit, equal to the defaults"). `maximum_lag_on_failover` is not set and is recorded as the default, 1,048,576 bytes |
+| P7 | **Chaos Mesh render check** lives in `chaos-mesh-install.sh` itself. `check-eks-values.sh` stays as it is: its "exactly nodeSelector and one toleration" rule does not fit a `db`-only DaemonSet (I.3) |
+
+## 3. Scope
+
+**In:** the OQ61 fix in `eks-up.sh`; `patroni-config.sh`; `chaos-mesh-install.sh`, its two values files and namespace manifest; the Chaos Mesh steps in `bootstrap-eks.sh`; `freeze-kill.sh`; the crash mode in `loadgen-run.sh` with its timing module; the judged steady-run stability verdict; `candidate-summary.sh`; `eks-run.sh`'s list and `EV_TAG`; the stale header comment in `loadgen-run.sh` (L.11); a sandbox check, a kind rehearsal on `fyp`, and one EKS session with C3 and C0.
+
+**Out:** any chart template, `values.yaml`, `values-local.yaml`, `values-eks.yaml` or `files/` change (item 94, the checksum of `files/patroni.yml`, stays recorded and unfixed); a new `loadgen` image; Chaos Mesh experiments of any kind other than the one no-op PodChaos (no `pod-kill`, `container-kill`, NetworkChaos or StressChaos); phase 6 and phase 7 work; the application repository; the personal AWS account.
+
+## 4. Specification
+
+### 4.1 `infra/scripts/eks-up.sh` (OQ61)
+
+1. Widen the existing `describe-nodegroup` loop at `:209-213`: add `releaseVersion` and `amiType` to `--query` and `releaseVersion=%s amiType=%s` to the awk format at `:212`. The values land in `aws-times-up-<stamp>.txt`, written with the cold start, after the Ready wait and before storage (D221's order).
+2. No other change to `eks-up.sh`. `cold-start.txt` keeps its format.
+3. `shellcheck` clean. Test the awk line offline against a saved `describe-nodegroup` JSON with both fields set and with one missing (prints `-`, never empty).
+
+### 4.2 `infra/scripts/patroni-config.sh` (P6)
+
+`patroni-config.sh <C0|C1|C2|C3>`.
+
+1. Named sets, in the script:
+
+   | Name | `ttl` | `loop_wait` | `retry_timeout` |
+   |---|---|---|---|
+   | C0 | 30 | 10 | 10 |
+   | C1 | 20 | 5 | 5 |
+   | C2 | 20 | 2 | 3 |
+   | C3 | 20 | 1 | 3 |
+
+   Before applying, refuse unless `ttl >= 20`, `loop_wait >= 1`, `retry_timeout >= 3` and `loop_wait + 2*retry_timeout <= ttl`.
+2. Refuse while a run is in progress (`loadgen status` on `loadgen-0` is not idle). Check this with one short exec, wrapped in `timeout 20`.
+3. Apply with one short exec into the current Patroni leader's container: `patronictl edit-config --force -q -s ttl=<t> -s loop_wait=<l> -s retry_timeout=<r>`.
+4. Then poll, every 2 s for up to 40 s (a C0 loop is 10 s), until all three agree with the set:
+   - Patroni's REST `/config` on every member, through the pod proxy (as `bootstrap-eks.sh` reads `/cluster`);
+   - the etcd key `/service/fyp-pg/config` (`etcdctl get ... --print-value-only`, short exec into an etcd pod; the image has no shell);
+   - the leader lease: `etcdctl get /service/fyp-pg/leader -w json` gives the lease ID, `etcdctl lease timetolive <hex id>` gives its granted TTL, which must equal `ttl`.
+5. Record to `docs/evidence/p5-s3/patroni-config-<name>-<utc>.txt`: the set requested, `patronictl show-config`, the three readings above, the leader name, and `maximum_lag_on_failover` as read from `/config`, or `default (1048576)` when absent. The recorded values are what Patroni reports, not what was requested (D68).
+6. Exit non-zero if any reading disagrees after 40 s. `shellcheck` clean.
+
+### 4.3 Chaos Mesh (D240, P7)
+
+Files: `infra/chaos-mesh/values-eks.yaml`, `infra/chaos-mesh/values-local.yaml`, `infra/manifests/namespace-chaos-mesh.yaml`, `infra/scripts/chaos-mesh-install.sh`. The chart tarball is cached under a git-ignored `infra/chaos-mesh/cache/` (add the path to `.gitignore`).
+
+1. **Values.** Each file is standalone (D223). Both set `dashboard.create: false`, `dnsServer.create: false`, `chaosDaemon.runtime: containerd`, `chaosDaemon.socketPath: /run/containerd/containerd.sock`, `controllerManager.replicaCount: 1`, and the two image tags from Section 9 (`v2.8.8@sha256:...`). `values-eks.yaml` adds:
+   - `controllerManager.nodeSelector: {fyp.io/role: instruments}` and one toleration `{key: fyp.io/role, operator: Equal, value: instruments, effect: NoSchedule}`;
+   - `chaosDaemon.nodeSelector: {fyp.io/role: db}`, no toleration.
+
+   `values-local.yaml` sets no placement. Everything else stays at the chart default; list in the stop report any default you considered changing and why you did not.
+2. **`chaos-mesh-install.sh`**, with the `FYP_TARGET` switch of D225 (`eks`, or anything else meaning kind, with the same context refusals as the secret scripts):
+   1. Fetch `https://charts.chaos-mesh.org/chaos-mesh-2.8.8.tgz` into the cache if it is not there. Check its sha256 against Section 9 every time, cached or not. Refuse on any difference.
+   2. Render with `helm template` and the platform's values file. Refuse unless: the only images are the two pinned references; no Service has type `NodePort` or `LoadBalancer`; on EKS, the controller Deployment has exactly the placement of item 1 and the DaemonSet has exactly `nodeSelector {fyp.io/role: db}` and no toleration. Print `RENDER: OK` or the difference.
+   3. Create the namespace from `namespace-chaos-mesh.yaml`: through `eks_apply` on EKS (D221, D226); with `kubectl apply -f` on kind. Never `--create-namespace`.
+   4. If `needs_install` (`lib/helm-release.sh`) says so, `helm install chaos-mesh <tgz> -n chaos-mesh -f <values> --disable-openapi-validation`. No `helm upgrade` anywhere (D176): the chart regenerates its certificates on every render.
+   5. `kubectl -n chaos-mesh rollout status deploy/chaos-controller-manager --timeout 300s`, then `rollout status ds/chaos-daemon`.
+   6. **Webhook check.** Create one PodChaos (`action: pod-kill`, `mode: one`) in namespace `experiment` whose label selector matches no pod (for example `fyp.io/none: none`), through `eks_apply` on EKS and `kubectl apply --server-side` on kind. Success means the API server reached the webhook (a failure reads like D.4's `failed calling webhook`). Then delete it and print `WEBHOOK: OK`. Retry the create up to 3 times, 10 s apart, before failing.
+   7. Record the release revision, the running image digests, and each Chaos Mesh pod with its node to `docs/evidence/p5-s3/chaos-mesh-<platform>-<utc>.txt`.
+3. A second run with the release `deployed` installs nothing and still runs the webhook check. `shellcheck` clean.
+
+### 4.4 `infra/scripts/freeze-kill.sh` (D232, D233, D237, P1)
+
+The issuer. Every call is a short `kubectl exec` into the `chaos-daemon` pod on the target's node (`-c chaos-daemon`), with the in-container script passed through `sh -c`. Nothing is copied into the pod. Find the daemon pod by its label and `--field-selector spec.nodeName=<node>`; confirm the label and container name from the render.
+
+Target checks, common to every mode: the pod is in namespace `data` and named `patroni-<n>`; take its node and container ID (`containerd://` stripped) from its status. Inside the daemon, find the process whose `/proc/<pid>/cgroup` contains the container ID and whose parent's `comm` is `containerd-shim`. Its cgroup directory is `/host-sys/fs/cgroup` plus the `0::` path from that file.
+
+1. **`--check <pod>`** (preflight, freezes nothing). Prints and asserts:
+   - `stat -fc %T /host-sys/fs/cgroup` is `cgroup2fs`;
+   - exactly one PID 1 found, with `comm` `patroni`;
+   - the daemon's own `/proc/self/cgroup` is a full path from the root (the host cgroup namespace, condition 1 of V.1);
+   - `cgroup.freeze` and `cgroup.events` exist in the target directory, and `cgroup.events` shows `frozen 0`;
+   - no `cgroup.events` on the node shows `frozen 1` (`grep -rl '^frozen 1'` over every `cgroup.events` under `/host-sys/fs/cgroup`; the tree's top differs between kind and AL2023, V.1);
+   - the tools the detached script needs exist: `date +%s%N` (19 digits), `setsid`, `nohup`, a fractional `sleep`, and a writable `/tmp`.
+
+   Prints `CHECK: PASS` or the first failure, and exits accordingly. On EKS it also records the node's cgroup facts (kernel, cgroup driver path prefix, the `0::` path) for the write-up.
+2. **`--run <pod> --delay <s> --label <id>`.** Refuses unless the target is the current leader (Patroni `/cluster` through the pod proxy) and `--check`'s assertions pass in the same exec. Then it starts a detached process (`setsid nohup sh -c '...' </dev/null >/tmp/fyp-fk-<id>.out 2>&1 &`) and returns at once. The detached process, in order:
+   1. re-reads the PID's cgroup line and refuses if it no longer holds the container ID;
+   2. `freeze_wall_ns_before=$(date +%s%N)`, then `echo 1 > <dir>/cgroup.freeze`;
+   3. polls `cgroup.events` every 10 ms for up to 2 s; on `frozen 1`, `freeze_confirmed_wall_ns=$(date +%s%N)`. If it never confirms, writes `freeze_confirmed=no` and continues: it still kills at the deadline and never thaws, and the run is invalid;
+   4. `sleep <delay>` from the confirmed stamp (from the first stamp if unconfirmed);
+   5. `kill_wall_ns_before=$(date +%s%N)`, `kill -KILL <pid>`, `kill_rc=$?`, `kill_wall_ns_after=$(date +%s%N)`;
+   6. waits up to 5 s for `/proc/<pid>` and the cgroup directory to disappear, and prints `pid_gone_wall_ns=`;
+   7. prints `exit_code=<n>` last (0 only if every step succeeded).
+
+   Every line is `key=value`. The output also carries `target_pod=`, `target_node=`, `daemon_pod=`, `container_id=`, `pid=`, `cgroup_dir=` and `delay_s=`.
+3. **`--result <label> <pod>`.** One short exec that prints the output file. `loadgen-run.sh` calls it every 5 s until `exit_code=` appears, up to `delay + 60 s`, and then stops waiting and fails the run.
+4. **`--kill-frozen <pod>`.** Recovery only: if the target's cgroup shows `frozen 1` and no issuer is running for it, SIGKILL its PID 1 and print the same kill lines. This is the only way to end a frozen container that an interrupted issuer left behind. Never write 0 to `cgroup.freeze` instead.
+5. The delay comes from the caller. `loadgen-run.sh` passes `ttl + 10` with `ttl` read from `/config` at the start of the run (D237). The delay must be below 50 s (the liveness probe can restart a frozen container from about 55 s, V.1); the script refuses anything larger.
+6. Test without a cluster where you can: a fake `kubectl` that logs its arguments checks the exec targets and refusals; `grep` shows no `> *cgroup.freeze` write other than `echo 1`. `shellcheck` clean.
+
+### 4.5 `loadgen-run.sh`: crash mode (D238)
+
+1. New mode `crash`: `loadgen-run.sh crash [SECONDS]`, default 300. `--finish` re-reads it from the evidence file, as for the other modes.
+2. Passes `--scenario switchover` to `loadgen start`. The run metadata records `script_mode: crash`, `fault_mode: freeze-kill`, `loadgen_scenario: switchover`, and the Patroni settings in force (`ttl`, `loop_wait`, `retry_timeout`, `maximum_lag_on_failover`) read from `/config` at the start of the run. Refuse if `/config` lacks `ttl`: run `patroni-config.sh` first.
+3. At `FAULT_AFTER_S=120` (same guard as `SWITCHOVER_AFTER_S`), read the current leader, run `freeze-kill.sh --run <leader> --delay <ttl+10> --label <run id>`, then poll `--result`. Write every line to `${EV}.fault.txt`. `SIDE_RC` takes the issuer's `exit_code`.
+4. **Fault times on `t_s` (D224).** Turn the conversion block at `:544-630` into a function that takes a file and a list of keys, unchanged in its method. Switchover runs pass `${EV}.switchover.txt` with `cluster_wall_ns_before` and `cluster_wall_ns_after`. Crash runs pass `${EV}.fault.txt` with `freeze_wall_ns_before`, `freeze_confirmed_wall_ns`, `kill_wall_ns_before` and `kill_wall_ns_after`. Both write `${EV}.issue-time.txt`. The switchover output must stay identical: rerun the function on the step 2 switchover run's evidence (0e96) and show the same numbers.
+5. **Patroni's side, after the copy-out** (short reads only): `patronictl history` and `/cluster`; `kubectl logs --previous --since-time=<freeze - 60 s>` of the old leader's container (its lines up to the freeze); `kubectl logs --since-time` for the other two members, windowed from 60 s before the freeze to the end of the run. Write them to `${EV}.patroni/`. The new-leader row of `patronictl history` gives the promotion time; convert it to `t_s` with the same function. Confirm the timestamp's format and precision first.
+6. **Verdicts for crash runs**, replacing the switchover-specific ones of H.2:
+   - exit check 2: acknowledged before the fault, non-acks after it, acknowledged again; `SIDE_RC` 0; `freeze_confirmed_wall_ns` present; the services' pods unchanged;
+   - **failover happened:** the leader after the run differs from the leader at the freeze, and the promotion time (item 5) is earlier than `kill_wall_ns_before`. If not, the old member may have reclaimed its key: FAIL;
+   - **old member back:** by the end of the run it is a streaming replica on the new timeline;
+   - failures explained: as for switchover runs, with the same allowed codes and the +/-10 s margin; report the window it found;
+   - transfer rows match acknowledgements: unchanged, and a hard FAIL. A lost acknowledged write means the never-thaw guarantee broke;
+   - money conserved, services served, recovered (last 60 s all ack): unchanged; "recovered" applies to `crash` as well as `switchover`.
+7. The step 2 verdict tests still pass on the step 2 run folders.
+
+### 4.6 `infra/scripts/lib/fault_timing.py` (D239, P3)
+
+The envelope computation, in its own file so it can be tested. `loadgen-run.sh` calls it with `python3 -I` after the conversion. Input: `acks.jsonl`, the run manifest, `${EV}.issue-time.txt`. Output: `${EV}.envelope.txt` and a JSON copy.
+
+1. Transfers only (`op` is the transfer op; confirm the field values).
+2. **Selection:** the first transfer acknowledgement whose `sent` time on `t_s` is later than `freeze_confirmed` on `t_s`. The old leader is frozen from that point, so no later acknowledgement can be its (V.5).
+3. **Envelope** = that acknowledgement's `done` time minus `freeze_before`, both on `t_s`. Print the `request_id`, the sent time and the done time.
+4. **Sanity:** the selected acknowledgement's done time is later than the promotion time on `t_s` (4.5 item 5). If not, print `ENVELOPE: INVALID` and why.
+5. **MTTR (Table 3.3, P3):** start = the done time of the first transfer whose sent time is at or after `freeze_before` and that ended without an acknowledgement; end = the envelope's end. Print the start request's sent time beside it.
+6. **Cross-check:** step 2's method, the first transfer acknowledgement after the last transfer non-ack (`report.py:113-129`). Print it and its difference from item 3.
+7. **Estimate:** print `ttl - loop_wait + 3.1` to `ttl + 3.1` seconds, labelled "estimate from Section V.1, not a measurement".
+8. Also print the freeze-to-kill time, the freeze-confirmation gap (`freeze_confirmed - freeze_before`, expected well under a second) and the count of transfer non-acks by error code.
+9. Tests in `infra/scripts/tests/fault-timing/`: synthetic acks with known answers, including (a) an acknowledgement sent between `freeze_before` and `freeze_confirmed` (must not be selected), (b) a request sent before the freeze and acknowledged after it (must not be selected), and (c) no new-leader acknowledgement at all (must report it, not crash).
+
+### 4.7 Stability evidence (P2)
+
+1. **Steady runs:** a judged verdict in `loadgen-run.sh steady`: the Patroni leader and timeline in the post-run snapshot equal those in the pre-run snapshot (`gate-snapshot.sh` already records both, H.4). Print `STABLE: PASS` or the change.
+2. **`infra/scripts/candidate-summary.sh <name> <from-utc>`**: reads `patronictl history` (one short exec) and every `${EV}.fault.txt` from `<from-utc>` onward. For each timeline change since `<from-utc>`, prints its time, the new leader, and whether a crash run's freeze explains it (the change comes within `ttl + 15 s` after a freeze stamp). Any unexplained change is a spurious promotion. Prints `SPURIOUS: 0` or the list. Writes to `docs/evidence/p5-s3/candidate-<name>-<utc>.txt`.
+3. A candidate is **stable** when its steady run passes every step 2 verdict, `STABLE: PASS` and `routing-check.sh steady`, and `candidate-summary.sh` reports `SPURIOUS: 0` over the whole time the candidate was applied.
+
+### 4.8 `eks-run.sh`, `bootstrap-eks.sh` and the comment
+
+1. `eks-run.sh`: add `patroni-config.sh`, `freeze-kill.sh` and `candidate-summary.sh` to the allowed list; `EV_TAG` becomes `p5s3`.
+2. `bootstrap-eks.sh`, after the `loadgen` install and before the snapshot:
+   1. `chaos-mesh-install.sh` with `FYP_TARGET=eks`;
+   2. `freeze-kill.sh --check` on one Patroni replica (P1). Refuse on failure.
+
+   Every other step stays as it is. A second run installs nothing and passes both new steps again.
+3. `loadgen-run.sh` header lines 30-34: describe the chunked copy-out as the code and lines 68-74 do (L.11).
+
+## 5. Exit checks
+
+Save every output under `docs/evidence/p5-s3/`. The user's screenshots go there too, named by check.
+
+### Phase A: code and sandbox, no AWS
+
+1. **Static.** `shellcheck` and `bash -n` on every new and changed script. Every test of 4.1, 4.4, 4.5 item 4 and item 7, and 4.6 passes.
+2. **Sandbox** (Docker rule first; `p5s3-sandbox` as in V.0: one control plane and three workers labelled with zones `sb-1a/1b/1c` and `fyp.io/role: db`; its own kubeconfig; `data-layer` and Chaos Mesh only; deleted at the end with the Docker rule repeated). Report each:
+   1. `chaos-mesh-install.sh` with `values-local.yaml`: `RENDER: OK`, sha256 matched, `WEBHOOK: OK`; a second run installs nothing;
+   2. the same render with `values-eks.yaml` (`helm template` only): the placement of 4.3 item 1;
+   3. `patroni-config.sh C3`, then `C0`: every reading agrees, and the lease TTL follows (20, then 30);
+   4. `freeze-kill.sh --check` on a replica: `CHECK: PASS`, with every tool present;
+   5. `freeze-kill.sh --run` on the leader with C3 and `--delay 30`, with no exec open on the laptop side after the start: the detached process completes, `exit_code=0`, the confirmation gap is printed, another member leads, the old member rejoins through `pg_rewind`, and no `frozen 1` is left on the node;
+   6. `--kill-frozen` on a replica you froze by hand for the test with `echo 1` (never thawed): the container is killed and restarts.
+3. **Scope.** `git diff --stat af10f4b` lists only the files Section 4 names, the brief, the notes, `.gitignore` and the stop reports.
+
+### Phase B: kind rehearsal on `fyp` (each run approved by the user; Docker rule first)
+
+4. `chaos-mesh-install.sh` on `fyp`: `RENDER: OK`, `WEBHOOK: OK`. `freeze-kill.sh --check` on a replica: `CHECK: PASS`.
+5. `EV_TAG=p5s3kind loadgen-run.sh steady 60` with `fyp` at its bootstrapped settings: every verdict passes, `STABLE: PASS`.
+6. `EV_TAG=p5s3kind loadgen-run.sh switchover 300`: every verdict passes, and `${EV}.issue-time.txt` has the same form as step 2's.
+7. `patroni-config.sh C3`, then `EV_TAG=p5s3kind loadgen-run.sh crash 300`: every crash verdict of 4.5 item 6 passes, and `${EV}.envelope.txt` is complete. Kind timings are not measurements (D59), and the WSL clock steps, so the envelope is printed and not judged.
+8. `candidate-summary.sh C3 <from>`: one explained change, `SPURIOUS: 0`.
+9. `patroni-config.sh C0` on `fyp`, so the meeting 2 reruns use the default timing. Record it.
+
+### Phase C: one EKS session (user present)
+
+**Before `eks-up.sh`,** the user reads the lab timer. Two candidates need at least 165 minutes; with 112 to 164 minutes, run C3 only; with less, do not start a run session. Every phase 4 script runs through `eks-run.sh`, each run approved by name.
+
+10. **Up.** The user runs `eks-up.sh`. Record the cold start and the node table. `aws-times-up-*.txt` carries `releaseVersion` and `amiType` for all five node groups: OQ61 closed.
+11. **Bootstrap.** The user runs `bootstrap-eks.sh`. Exit 0. Six releases at revision 1. Record each step's time; name the Chaos Mesh install's time.
+12. **Chaos Mesh on EKS.** The controller on `instruments`, one `chaos-daemon` on each `db` node and none elsewhere, the running digests equal to Section 9, `WEBHOOK: OK`, `CHECK: PASS`. Record the AL2023 cgroup facts from the check. This is the first test of cgroup v2 freezing on AL2023.
+13. **Clocks before.** `node-clock-check.sh pre-runs`. Every node reports, every leap status `Normal`.
+14. **C3.**
+    1. `patroni-config.sh C3`; record the start time of the candidate.
+    2. `loadgen-run.sh steady 600`: every step 2 verdict, `STABLE: PASS`, `routing-check.sh steady` `RESULT: PASS`.
+    3. `loadgen-run.sh crash 300`, three times. Each: every crash verdict passes, and `${EV}.envelope.txt` gives the envelope, MTTR, cross-check and estimate.
+    4. **Grafana (D209, P5):** during the first crash run, a port-forward and the URL for the user. The user sends screenshots of the role panel (panel 4) and the `Services during a run` row over that run's window.
+    5. `candidate-summary.sh C3 <start>`: `SPURIOUS: 0`.
+    6. `prom-export.sh p5-s3/c3 <start> <end>`.
+15. **C0**, only if the timer allows (the rule below): the same as check 14 with `C0`, without the screenshots.
+16. **Clocks after.** `node-clock-check.sh post-runs`. Report the error bound of the fault times: the sum of the absolute offsets of the `db` node that ran the issuer and the `instruments` node, before and after.
+17. **Evidence.** Every run folder under `docs/evidence/runs/`, every `${EV}.*` file, the Patroni logs and the exports are local before the user goes on.
+18. **Down.** With at least 25 minutes on the timer, the user runs `eks-down.sh`: `LEFTOVERS: NONE`. Record the destroy time.
+
+**Results to report at Stop 3,** per candidate: the `show-config` evidence; the steady run's verdicts; for each crash run, the envelope, MTTR, cross-check, freeze-to-kill time, promotion time, rejoin time and non-ack counts; the spurious count. Then: whether C3 is stable; if it is, its largest envelope and the provisional observation window (largest envelope + 60 s). If C3 is unstable, say so and stop: C2, then C1, go to a later session (D234).
+
+**Session plan.** About 18 min up, 7 min bootstrap with Chaos Mesh, 2 min clocks, 51 min per candidate, 5 min screenshots, 9 min down: about 146 min for two candidates. If, when C3's block ends, less than 90 minutes remain, skip C0, go to checks 16 and 17, and destroy. At any point, if 25 minutes remain before check 18, stop what is running, export what you can, and destroy.
+
+## 6. Phases and stops
+
+### Phase A: code and sandbox
+
+1. Commit this brief; start the P5-S3 notes with a summary of the context pass.
+2. Commits in this order: 4.1 and 4.2 first (the OQ61 fix and `patroni-config.sh`, together or as two commits), then 4.3, 4.4, 4.5 with 4.6, 4.7, 4.8.
+3. Exit checks 1 to 3.
+
+**Stop 1:** `docs/checkpoints/p5-s3-a.md`: each sandbox check with its output; the detached-process method and how you confirmed it survived the exec; the Chaos Mesh defaults you kept; the five confirmations of Section 8. No tag.
+
+### Phase B: kind rehearsal
+
+1. Exit checks 4 to 9, each run approved by the user, stopping at the first failure.
+
+**Stop 2:** `docs/checkpoints/p5-s3-b.md`: every check, its evidence path and verdict; the kind envelope figures labelled as kind timings. Tag `p5-s3-a-code`. The user pushes.
+
+### Phase C: the EKS session
+
+1. Exit checks 10 to 18, in order. Stop at the first failure, report it with its evidence, and wait. If it cannot be fixed inside the session, the user runs `eks-down.sh`. A cluster is never left up at session end.
+
+**Stop 3:** `docs/checkpoints/p5-s3-c.md` with every check, its evidence path and verdict, the results above, the lab budget figure the user reads the next day ("to be read" until then), and a "for phase 6 and 7" list of anything that surprised you. Tag `p5-s3-baseline` once the user confirms.
+
+## 7. Common mistakes
+
+1. **Thawing a frozen container.** It commits acknowledged writes that `pg_rewind` then discards (F3). End a frozen container only with SIGKILL.
+2. **Using `pod-kill` or `container-kill` for the envelope.** The first never involves `ttl`; the second never fails over.
+3. **Killing before another member leads.** The restarted container finds its own name in the key and takes it back (F2). The delay is `ttl + 10 s`, and the "failover happened" verdict checks it.
+4. **Freezing for 50 s or more.** The liveness probe restarts a frozen container from about 55 s, which turns the run into a different fault.
+5. **Starting the envelope from the kill, or ending it at an acknowledgement's sent time.** It runs from the freeze to the done time.
+6. **Matching rows by serial id.** After a failover the new leader reuses ids the old one acknowledged (V.0). Match by `request_id`.
+7. **Reading a timeline change as a failover.** F2 and F5 changed the timeline with the same leader. Use the leader's name.
+8. **`helm install --create-namespace`.** It brings back the 1.6 MB schema download.
+9. **`helm upgrade` on Chaos Mesh.** It rotates every certificate.
+10. **A long exec, watch or log stream from the laptop to EKS.** It is cut after about 17 s. Short reads, windowed with `--since-time`, or work done detached in the cluster.
+11. **Assuming `ttl` from the candidate's name.** Read it from `/config` at the start of each run.
+12. **Leaving `fyp` on C3.** The meeting 2 reruns expect Patroni's default timing.
+13. **Any `docker` or `kind` command without the Docker rule.**
+14. **Changing `lab.tfvars.json` or the launch template between `eks-up.sh` and `eks-down.sh`** (D220).
+15. **Committing `CLAUDE.md`, or using `git add -A`.**
+
+## 8. Confirm in your conflict list
+
+1. `loadgen`'s scenario is only a label: `switchover` and `steady` produce the same load and the same report, apart from the name. If not, say what differs.
+2. No verdict or report code assumes an outage of about 3 s (a constant, a window size, a gap limit). The 503 window is found from the data.
+3. The `chaos-daemon` pod's label, container name and image: `setsid`, `nohup`, fractional `sleep`, a writable `/tmp`. If any is missing, propose the replacement before Phase A.
+4. The `image.tag` keys for both images in the 2.8.8 `values.yaml`, and the PodChaos fields for a selector that matches nothing.
+5. The `acks.jsonl` values for a transfer and for an acknowledgement, and the format of `patronictl history`'s timestamp.
+
+## 9. Verbatim
+
+```
+DOCKER RULE (check before any docker or kind command)
+1. Run `pgrep -f docker-desktop-user-distro` first. Do not touch the socket
+   until it shows Docker Desktop is running. If it finds nothing, stop and ask
+   the user to start Docker Desktop. Wait for the reply, then check again.
+2. `docker info --format '{{.Name}} | {{.OperatingSystem}}'` must print
+   "docker-desktop | Docker Desktop". Anything else: stop and report.
+3. Repeat 1 and 2 before creating the sandbox and before deleting it. If the
+   engine changed between checks, stop.
+4. Never start, stop or restart Docker Desktop or any docker service. Never
+   use sudo.
+5. Record at the start and at the end: the engine name, `kind get clusters`,
+   and the server address of kind-fyp in ~/.kube/config.
+
+public.ecr.aws/i6w7o2q3/fyp/loadgen@sha256:3f0bf206f9e13a381be8c9c25a4e9c79ad93fde793630c3ceeaf3ab6f68ed3ce
+public.ecr.aws/i6w7o2q3/fyp/wallet-services@sha256:80f575a8ac253d14fe970ac21e8e274c9ec0a44add6357b991dd234234a6dee2
+public.ecr.aws/docker/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+Chaos Mesh 2.8.8 chart tarball https://charts.chaos-mesh.org/chaos-mesh-2.8.8.tgz sha256 35f3caded3d33428d0864eb6d6ece97a5d859a1c0a6e49020fb4d07dd3676bdf
+ghcr.io/chaos-mesh/chaos-mesh:v2.8.8@sha256:8d0cbda45236a51f8c1b572dd9abce990a086f3267ecd767a55b93ea57eb1595
+ghcr.io/chaos-mesh/chaos-daemon:v2.8.8@sha256:adbc4fb417ff425a449e904de582acaf72a7add0b465ee1e0545f9be94564443
+```
+
+## 10. Brief corrections
+
+### 23 Nov 2026, after your conflict list
+
+1. 4.5 item 4: move the D224 conversion into `infra/scripts/lib/issue_time.py`, called by both run modes. You may edit `infra/scripts/tests/issue-time/run.sh` to point at it. The test must still reproduce the 0e96 issue times to the same digits. `lib/fault_timing.py` (4.6) stays a separate file.
+2. 4.5 item 7: add the step 7 verdict tests as a committed test under `infra/scripts/tests/step7-verdicts/`. The run folders it reads are git-ignored, so when they are missing the test prints `SKIP: evidence not present` and exits 0. It never passes silently on missing data.
+3. Exit check 2, the sandbox:
+   1. create namespace `experiment` there with `kubectl create ns experiment`, for the webhook check only;
+   2. `patroni-config.sh`'s run check (4.2 item 2): when `FYP_TARGET` is not `eks`, a NotFound for `experiment/loadgen-0` prints `no load generator: treated as idle`. On EKS a missing `loadgen-0` means a broken stack, so any error, NotFound included, refuses. Any other error refuses on both platforms.
+4. Evidence paths: `bootstrap-eks.sh` and `node-clock-check.sh` take their folder from `EV_DIR_NAME` (default `p5-s2`), which `eks-run.sh` and `bootstrap-eks.sh` set to `p5-s3`. `node-clock-check.sh` joins Section 4's list for this change only. Before Phase A, `grep -rn 'p5-s2' infra/scripts` and list every other hard-coded step 2 path with your proposal; change none without an answer.
+5. Exit check 3: diff from `af10f4b`. `docs/checkpoints/p5-s3-context.md` is an expected file.
+6. A real freeze on AL2023 before any run. `freeze-kill.sh` gains a mode `--drill <pod>`. It refuses the current leader. It freezes the replica through the same detached path as `--run`, waits for `frozen 1`, kills after 5 s, and then waits up to 120 s for the member to stream again. It prints the same `key=value` lines and `DRILL: PASS`. `bootstrap-eks.sh` runs `--check` and then `--drill` on the same replica, and refuses on failure. Exit checks 2 (replacing item 6's manual freeze), 4 and 12 run the drill too. That replica's `restartCount` of 1 is expected: record it, do not count it as a fault. `--kill-frozen` stays for recovery only.
+7. D239 and `request_id`: matching by `request_id` applies inside `acks.jsonl` only (selection and cross-check). "Transfer rows match acknowledgements" stays a count. Its weakness goes in the Stop 1 notes: one lost acknowledged write and one committed write that was never acknowledged cancel out, and the count still passes. Phase 7's partition fault loses writes by design, so the thesis's data-loss metric needs a per-row identity. Read-only on `fyp`, with `psql \d`: does any wallet table carry the client's request id or an idempotency key? Report the column names. Change nothing.
+8. 4.6, a third thesis metric: also print the disruption window (Table 3.3). It runs from the done time of the last transfer acknowledged before `freeze_before` to the envelope's end. Add it to the tests.
+9. `loadgen-run.sh:662-664`: the "exit check 1 applies to steady runs" note covers `crash` as well.
+10. Phase B starts with the Docker rule and a read-only `kubectl --context kind-fyp get pods -A`. Report the stack's state before exit check 4.
+11. P1 to P7 stand as written.
+
+### 23 Nov 2026, after your grep list
+
+12. Step folder names come from one place. `lib/aws-lab.sh` sets `: "${FYP_EV_STEP:=p5-s3}"`, and `EV_DIR_NAME` and `EV_TAG` both derive from it (`p5-s3` and `p5s3`). `eks-run.sh` and `bootstrap-eks.sh` export both. `lib/aws-lab.sh` joins Section 4's list for this change only. A later step then changes one line. `node-clock-check.sh` and `bootstrap-eks.sh` keep the default `p5-s2` when nothing sets `EV_DIR_NAME`.
+13. Grep rows 2, 4, 6 and 7: yes, update each comment in the same commit as its code. Rows 8, 9 and 10: leave them.
+14. The `p5-s1` paths stay as they are. `cold-start.txt` and `destroy.txt` are shared, append-only records across cycles, and the stop reports cite their paths. `eks-up.sh` changes only as 4.1 says. `eks-down.sh` and `eks-smoke.sh` do not change.
+12. The `p5-s2` grep (answer to correction 4): update the comments at `node-clock-check.sh:21`, `bootstrap-eks.sh:19` and `:31`, `eks-run.sh:11`, and `loadgen-run.sh:49` and `:88`, in the same commits as the code they describe. `eks-run.sh` also exports `EV_DIR_NAME=p5-s3`. Leave the `p4s7` default, the `--finish` example, the `prom-export.sh` examples and the `tests/issue-time` fixture as they are. `eks-up.sh` and `eks-down.sh` keep writing to `docs/evidence/p5-s1/`: `cold-start.txt` and `destroy.txt` are append-only logs across every cycle. The stop reports cite those paths.
+
+### 23 Nov 2026, after your grep list
+
+12. Step folder names come from one place. `lib/aws-lab.sh` sets `: "${FYP_EV_STEP:=p5-s3}"`, and `EV_DIR_NAME` and `EV_TAG` both derive from it (`p5-s3` and `p5s3`). `eks-run.sh` and `bootstrap-eks.sh` export both. `lib/aws-lab.sh` joins Section 4's list for this change only. A later step then changes one line. `node-clock-check.sh` and `bootstrap-eks.sh` keep the default `p5-s2` when nothing sets `EV_DIR_NAME`.
+13. Grep rows 2, 4, 6 and 7: yes, update each comment in the same commit as its code. Rows 8, 9 and 10: leave them.
+14. The `p5-s1` paths stay as they are. `cold-start.txt` and `destroy.txt` are shared, append-only records across cycles, and the stop reports cite their paths. `eks-up.sh` changes only as 4.1 says. `eks-down.sh` and `eks-smoke.sh` do not change.
+15. Phase A runs without the user present. Stop only for: the Docker rule failing; a conflict that would change a file outside Section 4 and these corrections, or a decision in Section 2; or Stop 1. For any other question, record it with your proposed answer in the Stop 1 report, take the safer reading, and carry on with work it does not block.
