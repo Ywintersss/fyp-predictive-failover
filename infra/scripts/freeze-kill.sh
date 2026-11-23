@@ -373,7 +373,9 @@ target_info() {
   RESTARTS="$(jq -r '[.status.containerStatuses[]? | select(.name == "patroni") | .restartCount][0] // -1' "${WORK}/pod.json")"
   READY="$(jq -r '[.status.conditions[]? | select(.type == "Ready") | .status][0] // "Unknown"' "${WORK}/pod.json")"
   [[ -n "${NODE}" ]] || die "pod ${NS}/$1 has no node"
-  [[ "${CID}" =~ ^[0-9a-f]{64}$ ]] || die "pod ${NS}/$1: container patroni has no containerd ID (got '${CID}'); is it running under containerd?"
+  # --result needs only the node: it runs while the killed container restarts.
+  [[ "${MODE}" == --result || "${CID}" =~ ^[0-9a-f]{64}$ ]] \
+    || die "pod ${NS}/$1: container patroni has no containerd ID (got '${CID}'); is it running under containerd?"
 }
 
 # Sets DAEMON to the one Running chaos-daemon pod on node $1.
