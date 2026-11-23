@@ -4,7 +4,9 @@
 #
 #    1. checks: tools, lab_guard, the EKS kubeconfig, an EKS API server
 #       (*.eks.amazonaws.com, correction 13);
-#       FYP_TARGET=eks for every child script (D225)
+#       FYP_TARGET=eks for every child script (D225); then the link probe
+#       (brief P5-S3 Section 10 correction 30): one timed GET of about
+#       1.6 MB, printed in KB/s, a warning below 100 KB/s, never a failure
 #    2. check-eks-values.sh: the EKS values render the kind images (D223)
 #    3. wait up to 180 s for 5 Ready nodes
 #    4. namespace data + Patroni Secret             (create-secrets.sh)
@@ -13,7 +15,9 @@
 #    7. namespace monitoring + Grafana Secret, Helm release observability
 #    8. namespace experiment                        (eks_apply, D226)
 #    9. namespace wallet + wallet Secrets, Helm release db-routing
-#   10. Helm release wallet (db-init hook), --timeout 10m
+#   10. Helm release wallet (OQ64): the db-init hook rendered on its own and
+#       applied through eks_apply, its Job waited for (600 s), then
+#       helm install wallet --no-hooks (wallet_install below)
 #   11. Helm release loadgen, --timeout 10m
 #   12. Chaos Mesh 2.8.8                            (chaos-mesh-install.sh, D240:
 #       sha256-checked chart, render check, namespace through eks_apply,
@@ -75,6 +79,165 @@ estep() { # title
   step "$* [+$(wsecs "${W0}" "${w}") s wall, +$(secs "${T0}" "${t}") s monotonic, $(date -u +%FT%TZ)]"
 }
 
+# >>> wallet-hook functions (tests/wallet-hook/run.sh extracts this block)
+#
+# link_probe (brief P5-S3 Section 10 correction 30). One timed GET of
+# /openapi/v3/api/v1 (about 1.6 MB of payload) with a 120 s request timeout.
+# Advisory only: it prints, never fails. The API server sends /openapi/v3
+# documents uncompressed even when the client asks for gzip (kind sandbox,
+# 23 Nov: 1,591,581 B either way; /openapi/v2 shrinks 10x under gzip), so the
+# byte count is what crossed the link, and the path is the one helm's schema
+# validation reads (KB = 1000 B).
+LINK_PROBE_PATH=/openapi/v3/api/v1
+LINK_PROBE_WARN_KBPS=100
+link_probe() {
+  local out t0 t1 s bytes kbps
+  out="$(mktemp)" || { echo "LINK PROBE: skipped (mktemp failed); advisory only"; return 0; }
+  t0="$(mono_ns)"
+  if kubectl get --raw "${LINK_PROBE_PATH}" --request-timeout=120s > "${out}" 2> "${out}.err"; then
+    t1="$(mono_ns)"
+    bytes="$(wc -c < "${out}" | tr -d ' ')"
+    s="$(python3 -I -c 'import sys; print(f"{(int(sys.argv[2]) - int(sys.argv[1])) / 1e9:.2f}")' "${t0}" "${t1}")"
+    kbps="$(python3 -I -c 'import sys; b, s = int(sys.argv[1]), float(sys.argv[2]); print(f"{b / 1000 / max(s, 0.01):.1f}")' "${bytes}" "${s}")"
+    printf 'LINK PROBE: GET %s: %s bytes in %s s monotonic = %s KB/s\n' "${LINK_PROBE_PATH}" "${bytes}" "${s}" "${kbps}"
+    if python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) < float(sys.argv[2]) else 1)' "${kbps}" "${LINK_PROBE_WARN_KBPS}"; then
+      printf 'LINK WARNING: %s KB/s is below %s KB/s. Copy-outs (chunked kubectl exec), log reads and prom-export.sh will be slow; leave extra time before eks-down.sh.\n' "${kbps}" "${LINK_PROBE_WARN_KBPS}"
+    fi
+  else
+    t1="$(mono_ns)"
+    printf 'LINK PROBE: GET %s failed after %s s monotonic (%s); advisory only, carrying on\n' \
+      "${LINK_PROBE_PATH}" "$(secs "${t0}" "${t1}")" "$(head -n 1 "${out}.err")"
+    printf 'LINK WARNING: the link may be slow or the API server busy. Copy-outs, log reads and exports may be slow.\n'
+  fi
+  rm -f -- "${out}" "${out}.err"
+  return 0
+}
+
+# wallet_install (OQ64). Helm 4.2.2 builds every hook with schema validation
+# forced on (pkg/action/hooks.go:84, Build(..., true)), whatever
+# --disable-openapi-validation says, so the db-init pre-install hook made
+# helm download the API server's OpenAPI schema (32 s client timeout), and on
+# 23 Nov that download timed out. So the hook is applied here instead:
+#   1. release deployed: skip everything (D176); failed or pending: stop
+#      (needs_install);
+#   2. render only the hook: helm template wallet <chart> -n wallet
+#      -f values-eks.yaml --show-only templates/db-init-job.yaml (offline;
+#      no template reads .Capabilities or lookup, so the render equals the
+#      one helm install would make), and stamp it with the render's sha256
+#      in annotation fyp.io/hook-render-sha256;
+#   3. a db-init Job already there:
+#        same render, Complete -> not applied again;
+#        same render, running  -> waited for;
+#        Failed (any render)   -> stop with the recovery commands;
+#        other render, Complete -> deleted first (the hook's delete policy,
+#          before-hook-creation, did the same), then applied;
+#        other render, running  -> stop with the recovery commands;
+#   4. eks_apply (server-side, --validate=false: no schema download), then
+#      wait up to WALLET_HOOK_WAIT_S (600 s; the first wallet image pull goes
+#      through the NAT gateway) for Complete; Failed or timeout -> stop;
+#   5. helm install wallet --no-hooks --disable-openapi-validation.
+# Clean-up after success is what before-hook-creation gave: the completed Job
+# and its log stay (exit check 1's evidence; the chart never sets
+# hook-succeeded) until the next creation replaces it. The Job is not in the
+# release, so helm uninstall leaves it, as it left hook objects before.
+WALLET_HOOK_TEMPLATE=templates/db-init-job.yaml
+WALLET_HOOK_ANNOTATION=fyp.io/hook-render-sha256
+: "${WALLET_HOOK_WAIT_S:=600}"
+
+wallet_hook_recovery() { # reason
+  printf 'ERROR: %s\n' "$1" >&2
+  printf '  Inspect:  KUBECONFIG=%s kubectl -n wallet describe job db-init; KUBECONFIG=%s kubectl -n wallet logs job/db-init\n' \
+    "${KUBECONFIG:-}" "${KUBECONFIG:-}" >&2
+  printf '  Retry, once the cause is fixed:  KUBECONFIG=%s kubectl -n wallet delete job db-init --wait=true; then rerun infra/scripts/bootstrap-eks.sh\n' \
+    "${KUBECONFIG:-}" >&2
+  exit 1
+}
+
+# Prints `absent`, or `<state> <sha>` for the live db-init Job, where state is
+# complete, failed or running and sha is the annotation (or `-`).
+wallet_hook_job() {
+  local json
+  json="$(kubectl -n wallet get job db-init -o json --ignore-not-found)" \
+    || { printf 'ERROR: could not read job wallet/db-init\n' >&2; exit 1; }
+  if [[ -z "${json}" ]]; then echo absent; return 0; fi
+  jq -r --arg a "${WALLET_HOOK_ANNOTATION}" '
+    ([.status.conditions[]? | select(.status == "True") | .type]) as $c
+    | (if ($c | index("Complete")) then "complete"
+       elif ($c | index("Failed")) then "failed"
+       else "running" end)
+      + " " + (.metadata.annotations[$a] // "-")' <<< "${json}"
+}
+
+wallet_install() { # chart values
+  local chart="$1" values="$2" render stamped sha live state live_sha deadline n
+  needs_install wallet wallet || return 0
+
+  render="$(helm template wallet "${chart}" -n wallet -f "${values}" --show-only "${WALLET_HOOK_TEMPLATE}")" \
+    || die "helm template of ${WALLET_HOOK_TEMPLATE} failed; nothing applied"
+  # The render must be the one Job, with one metadata.annotations map.
+  if ! { [[ "$(grep -c '^kind: Job$' <<< "${render}")" -eq 1 ]] \
+         && grep -q '^  name: db-init$' <<< "${render}" \
+         && grep -q '^    helm.sh/hook: pre-install' <<< "${render}"; }; then
+    die "the ${WALLET_HOOK_TEMPLATE} render is not the one db-init hook Job; nothing applied"
+  fi
+  n="$(grep -c '^  annotations:$' <<< "${render}")"
+  [[ "${n}" -eq 1 ]] || die "the db-init render has ${n} metadata.annotations maps, not 1; nothing applied"
+  # helm sets no metadata.namespace in this chart; eks_apply has no -n, so the
+  # namespace is written into the object (a render that sets one is refused).
+  ! grep -q '^  namespace:' <<< "${render}" \
+    || die "the db-init render already sets metadata.namespace; nothing applied"
+  sha="$(sha256sum <<< "${render}" | cut -c1-64)"
+  stamped="$(awk -v line="    ${WALLET_HOOK_ANNOTATION}: \"${sha}\"" '
+    { print }
+    /^  name: db-init$/ && !ns   { print "  namespace: wallet"; ns = 1 }
+    /^  annotations:$/  && !done { print line; done = 1 }' <<< "${render}")"
+  echo "db-init hook rendered: ${WALLET_HOOK_TEMPLATE}, sha256 ${sha}"
+
+  live="$(wallet_hook_job)"
+  state="${live%% *}"; live_sha="${live#* }"
+  case "${state}" in
+    absent)
+      echo "db-init Job: absent; applying" ;;
+    failed)
+      wallet_hook_recovery "a db-init Job in namespace wallet has failed (render ${live_sha}); nothing applied or installed" ;;
+    complete|running)
+      if [[ "${live_sha}" == "${sha}" ]]; then
+        echo "db-init Job from this render already present (${state}); not applied again"
+      elif [[ "${state}" == complete ]]; then
+        echo "db-init Job from another render (${live_sha}) is complete; deleting it first (before-hook-creation)"
+        kubectl -n wallet delete job db-init --wait=true --timeout=120s
+        state=absent
+      else
+        wallet_hook_recovery "a db-init Job from another render (${live_sha}) is still running; nothing applied or installed"
+      fi ;;
+    *) die "unexpected db-init Job state: ${live}" ;;
+  esac
+  if [[ "${state}" == absent ]]; then
+    eks_apply - <<< "${stamped}"
+  fi
+
+  deadline=$(( $(mono_ns) + WALLET_HOOK_WAIT_S * 1000000000 ))
+  while :; do
+    live="$(wallet_hook_job)"
+    state="${live%% *}"
+    case "${state}" in
+      complete) break ;;
+      failed) wallet_hook_recovery "the db-init Job failed; the wallet release was not installed" ;;
+      absent) die "the db-init Job disappeared while waiting for it" ;;
+    esac
+    (( $(mono_ns) < deadline )) \
+      || wallet_hook_recovery "the db-init Job did not complete within ${WALLET_HOOK_WAIT_S} s; the wallet release was not installed"
+    echo "db-init Job: ${state}; checking again in 5 s"
+    sleep 5
+  done
+  echo "db-init Job: complete. Last lines of its log:"
+  kubectl -n wallet logs job/db-init --tail=10 || echo "(log not readable; the Job completed)"
+
+  helm install wallet "${chart}" -n wallet -f "${values}" \
+    --no-hooks --timeout 10m --disable-openapi-validation
+}
+# <<< wallet-hook functions
+
 # ---------------------------------------------------------------- 1. checks
 estep "1/16 Checks"
 need_tools aws kubectl helm jq python3 openssl git
@@ -82,6 +245,7 @@ lab_guard
 use_eks_kubeconfig
 export FYP_TARGET=eks
 require_eks_context
+link_probe
 echo "Evidence: ${LOG#"${REPO_ROOT}/"}"
 
 # ---------------------------------------------------------------- 2. values
@@ -164,14 +328,10 @@ kubectl -n data rollout status deployment/haproxy --timeout=300s
 kubectl -n data rollout status deployment/pgbouncer --timeout=300s
 
 # ---------------------------------------------------------------- 10. wallet
-estep "10/16 Helm release 'wallet'"
-# The pre-install hook runs db-init first (D172); Helm waits for it up to
-# --timeout. 10m: the first pull of the wallet image goes through the NAT
-# gateway, and db-init has to finish inside the timeout.
-if needs_install wallet wallet; then
-  helm install wallet "${CHARTS}/wallet" -n wallet \
-    -f "${CHARTS}/wallet/values-eks.yaml" --timeout 10m --disable-openapi-validation
-fi
+estep "10/16 Helm release 'wallet' (db-init through eks_apply, OQ64)"
+# db-init still runs first (D172), but as a Job this script applies and waits
+# for, not as a helm hook: see wallet_install above.
+wallet_install "${CHARTS}/wallet" "${CHARTS}/wallet/values-eks.yaml"
 for deploy in account transaction query notification; do
   kubectl -n wallet rollout status "deployment/${deploy}" --timeout=600s
 done

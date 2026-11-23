@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/wallet-hook/run.sh. Logs its arguments to
+# ${FAKE_DIR}/calls (prefix "kubectl"). State in ${FAKE_DIR}:
+#   job          absent | "<complete|failed|running> <sha>"   (get job db-init)
+#   after-apply  the job state after an apply: complete | failed | running;
+#                the sha is read from the applied object's annotation
+#   complete-after  optional: a running job turns complete on this get (count)
+#   raw-bytes, raw-delay, raw-rc   the `get --raw` reply (link probe)
+# An applied object is saved to ${FAKE_DIR}/applied.yaml.
+set -uo pipefail
+printf 'kubectl %s\n' "$*" >> "${FAKE_DIR}/calls"
+args=" $* "
+job_json() { # state sha
+  local cond
+  case "$1" in
+    complete) cond='[{"type":"Complete","status":"True"}]' ;;
+    failed)   cond='[{"type":"Failed","status":"True"}]' ;;
+    *)        cond='[]' ;;
+  esac
+  printf '{"metadata":{"name":"db-init","annotations":{"fyp.io/hook-render-sha256":"%s"}},"status":{"conditions":%s}}\n' "$2" "${cond}"
+}
+case "${args}" in
+  *" get --raw "*)
+    sleep_s="$(cat "${FAKE_DIR}/raw-delay" 2>/dev/null || echo 0)"
+    command -p sleep "${sleep_s}"
+    rc="$(cat "${FAKE_DIR}/raw-rc" 2>/dev/null || echo 0)"
+    if [[ "${rc}" -ne 0 ]]; then echo "Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded)" >&2; exit "${rc}"; fi
+    head -c "$(cat "${FAKE_DIR}/raw-bytes")" /dev/zero ;;
+  *" get job db-init "*)
+    st="$(cat "${FAKE_DIR}/job")"
+    [[ "${st}" == absent ]] && exit 0
+    n=$(( $(cat "${FAKE_DIR}/gets" 2>/dev/null || echo 0) + 1 )); echo "${n}" > "${FAKE_DIR}/gets"
+    state="${st%% *}"; sha="${st#* }"
+    if [[ "${state}" == running && -f "${FAKE_DIR}/complete-after" && "${n}" -ge "$(cat "${FAKE_DIR}/complete-after")" ]]; then
+      state=complete; echo "complete ${sha}" > "${FAKE_DIR}/job"
+    fi
+    job_json "${state}" "${sha}" ;;
+  *" apply "*)
+    file=""; prev=""
+    for a in "$@"; do [[ "${prev}" == -f ]] && file="${a}"; prev="${a}"; done
+    cp -- "${file}" "${FAKE_DIR}/applied.yaml"
+    sha="$(sed -n 's/^    fyp.io\/hook-render-sha256: "\(.*\)"$/\1/p' "${file}")"
+    echo "$(cat "${FAKE_DIR}/after-apply") ${sha:--}" > "${FAKE_DIR}/job"
+    echo "job.batch/db-init serverside-applied" ;;
+  *" delete job db-init "*)
+    echo absent > "${FAKE_DIR}/job"; echo 'job.batch "db-init" deleted' ;;
+  *" logs job/db-init "*) echo "db-init: seed done" ;;
+  *) echo "fake kubectl: unexpected call: $*" >&2; exit 3 ;;
+esac

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fake helm for tests/wallet-hook/run.sh. Logs its arguments to
+# ${FAKE_DIR}/calls (prefix "helm"). State in ${FAKE_DIR}:
+#   release   absent | deployed | failed      (helm status)
+#   render    the text `helm template` prints
+set -uo pipefail
+printf 'helm %s\n' "$*" >> "${FAKE_DIR}/calls"
+case "$1" in
+  status)
+    st="$(cat "${FAKE_DIR}/release")"
+    if [[ "${st}" == absent ]]; then echo "Error: release: not found" >&2; exit 1; fi
+    printf '{"info":{"status":"%s"}}\n' "${st}" ;;
+  template) cat "${FAKE_DIR}/render" ;;
+  install)  echo "STATUS: deployed" ;;
+  *) echo "fake helm: unexpected command $1" >&2; exit 3 ;;
+esac

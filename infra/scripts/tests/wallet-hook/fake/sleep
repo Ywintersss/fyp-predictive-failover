@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake sleep: logs and returns at once (the link probe's fake uses command -p sleep).
+printf 'sleep %s\n' "$*" >> "${FAKE_DIR}/calls"
