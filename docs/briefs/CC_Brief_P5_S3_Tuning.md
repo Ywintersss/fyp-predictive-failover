@@ -364,3 +364,19 @@ ghcr.io/chaos-mesh/chaos-daemon:v2.8.8@sha256:adbc4fb417ff425a449e904de582acaf72
 13. Grep rows 2, 4, 6 and 7: yes, update each comment in the same commit as its code. Rows 8, 9 and 10: leave them.
 14. The `p5-s1` paths stay as they are. `cold-start.txt` and `destroy.txt` are shared, append-only records across cycles, and the stop reports cite their paths. `eks-up.sh` changes only as 4.1 says. `eks-down.sh` and `eks-smoke.sh` do not change.
 15. Phase A runs without the user present. Stop only for: the Docker rule failing; a conflict that would change a file outside Section 4 and these corrections, or a decision in Section 2; or Stop 1. For any other question, record it with your proposed answer in the Stop 1 report, take the safer reading, and carry on with work it does not block.
+
+### 23 Nov 2026, after Stop 1
+
+16. Your reading of corrections 12 to 14 is right; the repeat came from two sessions writing the same answers.
+17. Both Chaos Mesh rollout waits become 600 s.
+18. Judge the envelope on EKS: when FYP_TARGET=eks, ENVELOPE: INVALID or NONE is a FAIL verdict, the run exits non-zero and does not count as one of the candidate's three. On kind it stays printed, not judged.
+19. Build the per-row loss check now, before Phase B. New verdict in loadgen-run.sh for all three modes; the count verdict stays.
+    1. Database, one short exec in timeout 20 on the rows verdict's path: count and md5 of the sorted lower-case transactions.id of every kind='transfer' row.
+    2. acks.jsonl: the same over the acknowledged transfers' request_id.
+    3. Equal: ROWS BY ID: PASS, data loss 0.
+    4. Different: fetch the DB ids in chunks (keyset by id, at most 2,000 per exec, each in timeout 20) into ${EV}.row-ids/, then compute (a) acked but missing (the thesis data-loss metric) and (b) present but never acked. FAIL if (a) is not empty, or if any id in (b) is not a transfer the run sent and saw end without an ack. Print both counts; write both lists to evidence.
+    5. Record data_loss per run in ${EV}.envelope.txt for crash runs and in the verdict output for every run.
+    6. First confirm the reset leaves transactions holding only the current run's rows, and that the id format matches request_id (case, hyphens). If either is false, stop and report.
+    7. Tests in infra/scripts/tests/row-identity/: equal sets; one acked id missing (FAIL); one committed id never acked (PASS); one DB id the run never sent (FAIL); a chunked fetch across a chunk boundary.
+20. Bootstrap budget is 10 min. Two candidates come to about 149 min; the 165-minute rule stands. C0 stays in the EKS session.
+21. Phase B is approved in advance: exit checks 4 to 9 on fyp, in order, stopping at the first failure, after the item 19 commit and its tests pass. ROWS BY ID: PASS is required on the steady, switchover and crash runs. Correction 15's unattended rule applies to Phase B too. Then Stop 2 as written.
