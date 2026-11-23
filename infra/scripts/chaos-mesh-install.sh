@@ -27,7 +27,8 @@
 #      `helm upgrade` (D176): the chart makes a new CA and new certificates on
 #      every render.
 #   5. rollout status of deploy/chaos-controller-manager, then ds/chaos-daemon
-#      (300 s each).
+#      (600 s each, brief P5-S3 Section 10 correction 17: in the sandbox one
+#      node's daemon image pull took 5 min 10 s).
 #   6. Webhook check: one PodChaos (action pod-kill, mode one) in namespace
 #      experiment whose label selector matches no pod (fyp.io/none: none),
 #      created through eks_apply on EKS (3 attempts, 10 s apart) or `kubectl
@@ -255,8 +256,8 @@ fi
 
 # ---------------------------------------------------------------- 5. rollout
 echo "== 5. rollout"
-kubectl -n "${NS}" rollout status deploy/chaos-controller-manager --timeout 300s
-kubectl -n "${NS}" rollout status ds/chaos-daemon --timeout 300s
+kubectl -n "${NS}" rollout status deploy/chaos-controller-manager --timeout 600s
+kubectl -n "${NS}" rollout status ds/chaos-daemon --timeout 600s
 
 # ---------------------------------------------------------------- 6. webhook check
 echo "== 6. webhook check: PodChaos ${CHECK_NS}/${CHECK_NAME} selecting no pod"
