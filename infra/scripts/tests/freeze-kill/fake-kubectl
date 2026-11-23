@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/freeze-kill/run.sh. Logs every call to $FK_LOG and
+# answers from $FK_SCEN: server (API server URL), leader (Patroni leader).
+set -u
+printf '%s\n' "$*" >> "${FK_LOG}"
+server="$(cat "${FK_SCEN}/server")"
+leader="$(cat "${FK_SCEN}/leader")"
+case "$*" in
+  "config current-context") echo test-context ;;
+  "config view --minify -o jsonpath={.clusters[0].cluster.server}") printf '%s' "${server}" ;;
+  "-n data get pod "*" -o json")
+    pod="$5"
+    printf '{"spec":{"nodeName":"node-%s"},"status":{"conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"patroni","restartCount":0,"containerID":"containerd://%s"}]}}\n' \
+      "${pod}" "$(printf '%064d' 7)" ;;
+  "-n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon --field-selector spec.nodeName="*)
+    echo "chaos-daemon-x1" ;;
+  "get --raw /api/v1/namespaces/data/pods/"*"/proxy/cluster")
+    printf '{"members":[{"name":"patroni-0","role":"%s"},{"name":"patroni-1","role":"%s"},{"name":"patroni-2","role":"%s"}]}\n' \
+      "$([[ ${leader} == patroni-0 ]] && echo leader || echo replica)" "$([[ ${leader} == patroni-1 ]] && echo leader || echo replica)" "$([[ ${leader} == patroni-2 ]] && echo leader || echo replica)" ;;
+  "-n chaos-mesh exec chaos-daemon-x1 -c chaos-daemon -- sh -c "*)
+    # args after the script: fyp-fk <script> <mode> ...
+    echo "fake daemon exec"; echo "CHECK: PASS"; echo "START: OK" ;;
+  *) echo "fake kubectl: unexpected call: $*" >&2; exit 99 ;;
+esac
