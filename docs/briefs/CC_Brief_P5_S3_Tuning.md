@@ -407,3 +407,75 @@ eks-down.sh finished: 13 destroyed, apply 579.7 s wall clock, output ends with L
 31. In the same report, your view on the slow link: tonight's 30 to 70 KB/s against 195 KB/s on 22 Nov. Which Phase C steps read a lot over it (copy-outs, exports, logs), and does any need a longer timeout or smaller chunks? Propose; change nothing for this item.
 
 Corrections 22 to 27 still stand for the next EKS session, which starts from a fresh eks-up and a full bootstrap. Report 28 to 31 in p5-s3-c1.md, commit it, and wait.
+
+### 24 Nov 2026, after c1
+
+32. **OQ64 is accepted as D246.** Commit `84a5f97` stands. In the docs commit:
+    1. add D246 to the repository's decision log (your parked item 2);
+    2. add a line to `docs/implementation-notes.md` saying that `wallet` is never upgraded on EKS. An upgrade on purpose passes `--no-hooks` and runs db-init the way step 10 does (parked item 1).
+
+33. **The 17 s cut, and changes to c1 Section 3.**
+    1. Exec, cp and port-forward streams are cut after about 17 s (item 97), so a longer client timeout cannot help them. Plain GETs are not cut: on 23 Nov the `/openapi/v2` GETs took 35 s and 85 s and finished. `kubectl logs` without `-f`, `get --raw` and pod-proxy GETs count as plain GETs. Each exec has to be small enough to finish well inside the cut.
+    2. Exec throughput is limited per stream. On 21 Nov one stream got about 5 KB/s and four together got 23.9 KB/s. Never reduce the number of workers because the link is slow.
+    3. Proposal 1 (`TIMEOUT_S` 90, 2 workers) and proposal 2 (`timeout 60`) are rejected. Correction 34 replaces them. Proposal 3 (Patroni logs, `timeout 90`, print each file's size) is accepted. Proposal 5 (open Grafana early in the steady run) is accepted as a session procedure. Proposal 6 stands.
+    4. The step 1 GET probe (correction 30) measures the wrong rate for copy-outs: on 21 Nov a GET ran at 195 KB/s while each exec stream ran at about 6 KB/s. Keep it as written, with one change: when it fails at its 120 s timeout, print `LINK PROBE: below 13 KB/s (timed out)` and the warning, instead of an empty rate.
+
+34. **Size-based reads over exec**, in `loadgen-run.sh` and a new `infra/scripts/link-probe.sh`:
+    1. **Copy-out (`fetch_run`).** The aim is that each exec finishes in about 10 s. Chunks start at 32 KiB and never grow beyond that. If a chunk takes longer than 10 s, or fails on a cut or a timeout, later chunks use half the size, down to a floor of 4 KiB. A chunk that is retried uses the current size, so chunks are byte ranges, not fixed indices. Set the per-chunk timeout to 15 s, below the cut. Keep 5 tries per chunk, 4 workers, and the existing integrity check on the assembled file. A `COPY_WORKERS` env override (1 to 8, default 4) is allowed for the rehearsal. Print the final chunk size, the number of retries and the total bytes per second.
+    2. **Keyset fetch (correction 19.4).** Start at 500 ids per exec (about 18 KB), with `timeout 15`, and apply the same halving rule down to a floor of 100 ids.
+    3. **Patroni logs.** `timeout 90`, and print each file's size (proposal 3).
+    4. **`link-probe.sh`** runs through `eks-run.sh` (add it to the allowed list) and on kind. It reports two figures:
+       - the plain GET rate (as correction 30);
+       - the exec rate: one exec stream, then 4 at once, each reading 32 KiB of incompressible data from `experiment/loadgen-0` through the same read path the copy-out uses. Confirm that the pod has the tools first.
+
+       It prints `LINK PROBE: GET <x> KB/s; EXEC 1 stream <y> KB/s, 4 streams <z> KB/s together` and a `COPY-OUT ESTIMATE: <m> min per candidate` computed from the 4-stream figure and 4.6 MB gzipped per candidate. Advisory only; it always exits 0.
+    5. `bootstrap-eks.sh` runs `link-probe.sh` once as its last step, after the drill. It is advisory and never fails the bootstrap.
+    6. Every existing suite still passes: the step 2 and step 7 verdict tests, row identity, fault timing, issue time, wallet hook. Add fake-kubectl tests for the halving rule (a slow chunk, a cut chunk, the floor, a retry at a smaller size across a range boundary) and for the keyset sizes.
+
+35. **Rehearsal behind a simulated slow link, in a kind sandbox.** Pre-approved; nothing in it touches AWS.
+    1. Docker rule first, before creating the sandbox and before deleting it (Section 9). `fyp` is not touched: no command against `kind-fyp` other than the Docker rule's records.
+    2. Sandbox `p5s3-link`: one control plane and one worker. Use its own kubeconfig file in a scratch directory, never `~/.kube/config`. Namespace `experiment`. A pod `loadgen-0` running the pinned loadgen image (Section 9) with its command replaced by a sleep, so the tools match the real pod. Copy in, at full speed, a real run folder from `docs/evidence/runs/`: the largest steady run you have, and a crash run (0b32). If the folder layout `fetch_run` expects needs more than that, cut `fetch_run` out into a harness the way `wallet-step.sh` was cut, and say so.
+    3. **The link simulator**, committed under `infra/scripts/tests/link-sim/`. Python stdlib only, no sudo, no `tc`. The path is client, then the simulator, then `kubectl proxy`, then the API server. The simulator:
+       - limits each TCP connection to R KB/s each way;
+       - caps the total of all connections at A KB/s;
+       - closes any connection whose first request asks for an HTTP upgrade (exec, cp, port-forward) 17 s after it opened, and leaves plain GETs uncut;
+       - logs one line per connection: path, upgrade yes or no, bytes, seconds, and whether it was cut.
+
+       First confirm that exec works through `kubectl proxy` at all. If it doesn't, stop the rehearsal, report, and commit only what correction 34 has already passed.
+    4. **Profiles:**
+
+       | Profile | R per stream | A total | Like |
+       |---|---|---|---|
+       | 21nov | 6 KB/s | 24 KB/s | the 21 Nov copy-out |
+       | slow | 1.5 KB/s | 8 KB/s | about 4 times slower |
+       | worst | 0.75 KB/s | 4 KB/s | about 8 times slower, as the 23 Nov GETs suggest |
+
+    5. **For each profile:**
+       1. run `link-probe.sh`, and check that its exec figures are within 25% of R and A;
+       2. copy out the steady folder and the crash folder with the old code (a control taken from `p5-s3-a-code`, capped at 15 min) and with the new code;
+       3. record pass or fail, wall time, retries, final chunk size, and whether the checksum matches;
+       4. on `slow`, also run the new code with `COPY_WORKERS` set to 4 and to 6.
+
+       What the arithmetic expects: the old code fails on `worst`, because 32 KiB at 0.75 KB/s takes about 43 s, longer than the cut. The new code passes all three profiles. If either result differs, explain why before committing.
+    6. Delete the sandbox, with the Docker rule repeated. Stop the simulator and `kubectl proxy` by pid only. Never use `pkill -f` patterns, which ended your own shell on 23 Nov.
+    7. **Commit.** If corrections 34 and 35 pass, make one commit for the code, the tests and `link-sim`. Otherwise commit nothing from 34 and 35, and report.
+
+36. **Session 2 changes** (they stand for the next EKS session, which still starts from a fresh `eks-up.sh` and a full bootstrap):
+    1. Correction 23's list gains `link-probe.sh`, run through `eks-run.sh` before each candidate's `patroni-config.sh`.
+    2. **Time rule.** Each candidate's block is 51 min plus (`COPY-OUT ESTIMATE` minus 3 min), taken from the probe just before that candidate. Correction 24's rules apply to that larger block. If the 4-stream exec rate is below 3 KB/s, start no candidate, finish the exports, and tell me to run `eks-down.sh`.
+    3. When a stop ends the session, the message that reports it also gives me the `eks-down.sh` command and the deadline (your parked item 4).
+
+37. **How to work today.**
+    1. Correction 15's unattended rule applies. Stop only if the Docker rule fails, or if a change would touch a file outside this list or a decision in Section 2. Record any other question with your proposed answer, take the safer reading, and carry on.
+    2. Files you may change or add: `loadgen-run.sh`, `bootstrap-eks.sh`, `link-probe.sh` (new), `eks-run.sh`, the test folders named above, `docs/implementation-notes.md`, the decision log, the brief's Section 10 and the checkpoint. Nothing under `infra/charts/` and no values files (D83).
+    3. No push and no tag. `CLAUDE.md` stays untracked.
+    4. **End at `docs/checkpoints/p5-s3-c2.md`.** It has:
+       - each correction and its result;
+       - the profile table with every figure;
+       - how accurate the probe was;
+       - the defaults you settled on;
+       - the time-rule table for 4-stream rates of 24, 10, 5 and 3 KB/s;
+       - the fidelity gap: what the simulator assumes about the real link, which is unmeasured;
+       - every parked question with your proposed answer.
+
+       Commit it and wait.

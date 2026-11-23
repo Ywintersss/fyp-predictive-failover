@@ -892,3 +892,9 @@ Kind rehearsal on `fyp`, unattended (corrections 15 and 21), 11:08 to 11:30Z, ev
 - In switchover 88aa the promoted candidate went DOWN in `patroni_replicas` with "0 sessions active", hence no read failures.
 - So read failures depend on where PgBouncer's one read session sits at the promotion, in a crash or a switchover alike. Whether that placement is systematic is open: the step 2 switchovers left no HAProxy log.
 - For Phase C, per EKS crash run (read-only): the read non-acks against the promotion, HAProxy's timestamped `patroni_replicas` checks (`logs --since-time`), `wallet_query_refused_total` from Prometheus, and the read backend's sessions per server (`scur` in the stats CSV) once mid-run before the freeze.
+
+## 2026-11-24 · P5-S3 · after c1
+
+Session 1 (23 Nov) aborted at bootstrap step 10; record `docs/checkpoints/p5-s3-c1.md`. Brief Section 10 gains corrections 32 to 37 (24 Nov, after c1).
+- Register IDs: OQ64 (the wallet `db-init` hook rendered on its own, applied through `eks_apply` and waited for, then `helm install wallet --no-hooks --disable-openapi-validation`; commit `84a5f97`) is accepted as D246 (correction 32). This repository keeps no separate decision log; register IDs are recorded here, as D227 to D231 were.
+- `wallet` is never upgraded on EKS (D176, D246). The release records the `db-init` hook, so `helm upgrade wallet` would run it as a `pre-upgrade` hook, and Helm 4.2.2 builds every hook with schema validation forced on (`pkg/action/hooks.go:84`), which brings back the OpenAPI schema download that failed on 23 Nov. An upgrade made on purpose passes `--no-hooks` and runs `db-init` the way `bootstrap-eks.sh` step 10 does: render the hook with `--show-only templates/db-init-job.yaml`, apply it through `eks_apply`, wait for the Job to complete.
