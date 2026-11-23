@@ -65,7 +65,15 @@
 #      also judges "failover happened" (the leader after the run is not the one
 #      frozen, and patronictl history shows the new leader's promotion before
 #      kill_wall_ns_before) and "old member back" (a streaming replica on the
-#      leader's new timeline at the end).
+#      leader's new timeline at the end), and with FYP_TARGET=eks the envelope:
+#      ENVELOPE: anything but OK is a FAIL, so the run exits non-zero and is
+#      not one of the candidate's three (correction 18; on kind printed only).
+#      Every mode also judges "rows by id" (correction 19, lib/row_identity.py):
+#      the count and md5 of the transfer rows' ids in the database against
+#      those of the acknowledged transfers' request_ids; on a difference the ids
+#      are fetched in chunks of 2000 into ${EV}.row-ids/ and acked-but-missing
+#      (the data loss) and present-but-never-acked are listed. data_loss goes
+#      into the verdict line and, for a crash run, ${EV}.envelope.txt.
 #
 # Rate 50/s (D109). Seed 20261105 unless LOADGEN_SEED is set. Intervals use
 # `sleep` and the monotonic clock (D178); the wall clock only labels evidence.
@@ -991,7 +999,17 @@ PY
     mark=PASS; [[ "${ok}" == true ]] || { mark=FAIL; verdicts=1; }
     printf 'crash check, %s: %s  %s\n' "${name}" "${mark}" "${detail}"
   done
-  echo "envelope: $(grep -E '^(envelope|ENVELOPE)' "${EV}.envelope.txt" | tr '\n' ' ')(recorded, not judged; kind timings are not measurements, D59)"
+  ENV_STATUS="$(sed -n 's/^ENVELOPE: \([A-Z ]*\).*/\1/p' "${EV}.envelope.txt" | tail -n 1)"
+  ENV_TXT="$(grep -E '^(envelope|ENVELOPE)' "${EV}.envelope.txt" | tr '\n' ' ')"
+  if [[ "${ENVIRONMENT}" == eks ]]; then
+    # Correction 18: on EKS the envelope is judged; anything but OK fails the
+    # run, which then does not count as one of the candidate's three.
+    mark=PASS; [[ "${ENV_STATUS}" == OK ]] || { mark=FAIL; verdicts=1; }
+    printf 'crash check, envelope: %s  %s%s\n' "${mark}" "${ENV_TXT}" \
+      "$([[ "${mark}" == FAIL ]] && echo "(this run does not count as one of the candidate's three)")"
+  else
+    echo "envelope: ${ENV_TXT}(recorded, not judged on kind; kind timings are not measurements, D59)"
+  fi
 fi
 
 # ---------------------------------------------------------------- 7a. step 7 verdicts (D208)
@@ -1123,6 +1141,41 @@ while IFS=$'\t' read -r name ok detail; do
   [[ "${ok}" == true ]] || { mark=FAIL; verdicts=1; }
   printf 'step 7 check, %s: %s  %s\n' "${name}" "${mark}" "${detail}"
 done < "${WORK}/step7.tsv"
+
+# ---------------------------------------------------------------- 7a. rows by id (correction 19)
+# The per-row loss check: lib/row_identity.py, one digest exec (timeout 20),
+# and on a difference a chunked keyset fetch of the ids into ${EV}.row-ids/.
+# The password reaches the pod on stdin only, as in db_counts.
+DATA_LOSS=unknown
+ROWS_LINE="ROWS BY ID: NOT CHECKED (the database after the run was not read)"
+if [[ "${DB_AFTER_OK}" == true ]]; then
+  rpod="$(kubectl -n data get pods -l app.kubernetes.io/name=patroni --field-selector=status.phase=Running \
+    -o go-template='{{range .items}}{{.metadata.name}}{{"\n"}}{{end}}' | awk 'NR == 1')" || rpod=""
+  kubectl -n data get secret patroni-credentials -o go-template='{{index .data "superuser-password"}}' | base64 -d \
+    | awk '{print "*:*:*:postgres:" $0}' > "${WORK}/pgpass-line" || : > "${WORK}/pgpass-line"
+  if [[ -n "${rpod}" && -s "${WORK}/pgpass-line" ]]; then
+    set +e
+    python3 -I "${SCRIPTS}/lib/row_identity.py" --acks "${DEST}/acks.jsonl" --pod "${rpod}" \
+      --pass-file "${WORK}/pgpass-line" --out-dir "${EV}.row-ids" > "${EV}.row-ids.txt" 2>&1
+    set -e
+    rm -f "${WORK}/pgpass-line"
+    ROWS_LINE="$(grep -E '^ROWS BY ID: ' "${EV}.row-ids.txt" | tail -n 1)"
+    [[ -n "${ROWS_LINE}" ]] || ROWS_LINE="ROWS BY ID: NOT CHECKED (row_identity.py gave no verdict line)"
+    DATA_LOSS="$(sed -n 's/^data_loss=//p' "${EV}.row-ids.txt" | tail -n 1)"
+  else
+    ROWS_LINE="ROWS BY ID: NOT CHECKED (no Running Patroni pod or no password)"
+  fi
+fi
+mark=PASS; [[ "${ROWS_LINE}" == "ROWS BY ID: PASS"* ]] || { mark=FAIL; verdicts=1; }
+printf 'step 7 check, rows by id: %s  %s; data_loss=%s (evidence %s)\n' "${mark}" "${ROWS_LINE}" "${DATA_LOSS:-unknown}" "${EV#"${REPO_ROOT}"/}.row-ids.txt"
+if [[ "${MODE}" == crash && -f "${EV}.envelope.txt" ]]; then
+  echo "data_loss = ${DATA_LOSS:-unknown} (acknowledged transfers missing from the database, by id; ${ROWS_LINE})" >> "${EV}.envelope.txt"
+  python3 -I -c 'import json, sys
+p, v = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+d["data_loss"] = int(v) if v.isdigit() else None
+json.dump(d, open(p, "w"), indent=1, sort_keys=True)' "${EV}.envelope.json" "${DATA_LOSS:-unknown}" 2>/dev/null || true
+fi
 echo "reset Job ${RESET_JOB:-unknown}; gate PASS after ${GATE_PASS_S} s; snapshots ${SNAP_PRE} and ${SNAP_POST}"
 echo "evidence: ${EV#"${REPO_ROOT}"/}.* and ${DEST#"${REPO_ROOT}"/}/"
 exit "${verdicts}"

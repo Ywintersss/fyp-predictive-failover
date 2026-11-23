@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# Fake kubectl for tests/row-identity/run.sh: answers `kubectl exec ... sh -c
+# <script> sh <sql>` as psql would, from the ids in $RI_DB (one per line).
+# Logs each SQL statement to $RI_LOG. Reads and discards stdin (the password).
+import hashlib, os, re, sys
+sys.stdin.read()
+sql = sys.argv[-1]
+with open(os.environ["RI_LOG"], "a") as fh:
+    fh.write(sql + "\n")
+ids = sorted(l.strip() for l in open(os.environ["RI_DB"]) if l.strip())
+if "md5(" in sql:
+    print(len(ids), hashlib.md5("\n".join(ids).encode()).hexdigest())
+    sys.exit(0)
+m = re.search(r"id > '([0-9a-f-]+)'::uuid", sql)
+lim = int(re.search(r"LIMIT (\d+)", sql).group(1))
+rest = [i for i in ids if m is None or i > m.group(1)]
+for i in rest[:lim]:
+    print(i)
