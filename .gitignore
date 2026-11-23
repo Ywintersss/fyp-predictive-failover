@@ -15,3 +15,7 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+
+# Chaos Mesh chart tarball cache (P5-S3 4.3): fetched and sha256-checked by
+# infra/scripts/chaos-mesh-install.sh.
+infra/chaos-mesh/cache/

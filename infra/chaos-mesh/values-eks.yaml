@@ -1,0 +1,44 @@
+# Chaos Mesh 2.8.8 values for EKS (brief P5-S3 4.3, D240).
+# Standalone (D223): used with the chart's own values.yaml and nothing else,
+# never layered over values-local.yaml. Installed by
+# infra/scripts/chaos-mesh-install.sh with FYP_TARGET=eks (bootstrap-eks.sh),
+# from the chart tarball https://charts.chaos-mesh.org/chaos-mesh-2.8.8.tgz,
+# sha256 35f3caded3d33428d0864eb6d6ece97a5d859a1c0a6e49020fb4d07dd3676bdf.
+# Never `helm upgrade`: the chart generates a new CA and new certificates on
+# every render (no lookup, context pass C.4).
+#
+# Placement (D216, D240): the controller on the instruments node (tainted
+# fyp.io/role=instruments:NoSchedule); chaos-daemon on the db nodes only,
+# where Patroni runs (untainted, so no toleration). Images: the same as
+# values-local.yaml. Everything not set here is the chart default.
+
+dashboard:
+  # No dashboard: its default Service is a NodePort (context pass C.4).
+  create: false
+
+dnsServer:
+  create: false
+
+controllerManager:
+  # One replica (D240). Leader election stays on (chart default); with one
+  # replica it only holds the Lease.
+  replicaCount: 1
+  image:
+    # repo:tag@digest through the tag field: the chart has no digest key
+    # (context pass C.3). The digest decides what is pulled.
+    tag: "v2.8.8@sha256:8d0cbda45236a51f8c1b572dd9abce990a086f3267ecd767a55b93ea57eb1595"
+  nodeSelector:
+    fyp.io/role: instruments
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: instruments
+      effect: NoSchedule
+
+chaosDaemon:
+  runtime: containerd
+  socketPath: /run/containerd/containerd.sock
+  image:
+    tag: "v2.8.8@sha256:adbc4fb417ff425a449e904de582acaf72a7add0b465ee1e0545f9be94564443"
+  nodeSelector:
+    fyp.io/role: db

@@ -1,0 +1,13 @@
+# Chaos Mesh 2.8.8 (brief P5-S3 4.3, D240) lives in namespace "chaos-mesh".
+# Applied by infra/scripts/chaos-mesh-install.sh before `helm install`: through
+# eks_apply on EKS, `kubectl apply -f` on kind. Never `helm install
+# --create-namespace`, which makes helm download the API server's OpenAPI
+# schema even with --disable-openapi-validation (context pass D.1, D.1b).
+# Kept outside the release (D79): "helm uninstall" must never delete the
+# namespace or Helm's own release record.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chaos-mesh
+  labels:
+    app.kubernetes.io/part-of: fyp-predictive-failover
