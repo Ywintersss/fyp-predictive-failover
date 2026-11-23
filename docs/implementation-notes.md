@@ -885,3 +885,10 @@ Kind rehearsal on `fyp`, unattended (corrections 15 and 21), 11:08 to 11:30Z, ev
 - 6: switchover 300 (run 88aa): every verdict PASS, 70 transfer 503s, longest ack gap 1.84 s, `ROWS BY ID: PASS` (10461); issue-time file of step 2's form.
 - 7: C3, crash 300 (run 0b32): every crash verdict PASS; promotion of patroni-2 7.389 s before the kill; envelope 23.720 s, MTTR 21.715 s, disruption window 23.723 s, cross-check 0.000 s, estimate 22.1 to 23.1 s; 867 transfer 503s; `ROWS BY ID: PASS` (9664), data loss 0.
 - 8: `candidate-summary.sh C3 2026-11-23T11:21:53Z`: one change explained 22.991 s after the freeze, `SPURIOUS: 0`. 9: `fyp` back on C0 (lease TTL 30 s), all members streaming on TL7.
+
+**Stop 2 confirmed (user, 23 Nov 2026):** tag `p5-s3-a-code` (annotated) on `dcea94a`; the user pushes `main` and the tag. For Stop 3, explain run 0b32's 25 balance-read 503s and do the same for the EKS crash runs. Read-only on `fyp` (`b-reads-explanation.txt`, `b-reads-haproxy-checks.txt`):
+- They are the Query Service's D185 refusals (`wallet_query_refused_total`, route q2: 0 at 11:24:30Z, 25 at 11:25:30Z), not a freeze effect. During the freeze reads kept being acknowledged (hot-standby replicas; the frozen leader was never in `patroni_replicas`).
+- They fell between patroni-2's promotion (t_s 143.55) and HAProxy marking `patroni_replicas/patroni-2` DOWN on its second failed `/replica` check (145.18, "1 sessions active", closed by `shutdown-sessions`): the read session sat on the replica that was promoted.
+- In switchover 88aa the promoted candidate went DOWN in `patroni_replicas` with "0 sessions active", hence no read failures.
+- So read failures depend on where PgBouncer's one read session sits at the promotion, in a crash or a switchover alike. Whether that placement is systematic is open: the step 2 switchovers left no HAProxy log.
+- For Phase C, per EKS crash run (read-only): the read non-acks against the promotion, HAProxy's timestamped `patroni_replicas` checks (`logs --since-time`), `wallet_query_refused_total` from Prometheus, and the read backend's sessions per server (`scur` in the stats CSV) once mid-run before the freeze.
