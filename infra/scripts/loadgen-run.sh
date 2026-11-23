@@ -5,9 +5,17 @@
 #                          runs alongside (exit checks 1, 3, 4, 5)
 #   switchover [SECONDS]   default 300 s; switchover.sh starts 120 s after the start
 #                          command returns (exit checks 2, 3, 5)
+#   crash [SECONDS]        default 300 s (brief P5-S3 4.5, D238): loadgen scenario
+#                          switchover, fault_mode freeze-kill. 120 s after the start
+#                          command returns, freeze-kill.sh --run freezes the Patroni
+#                          leader and kills it ttl + 10 s later (D237), detached in
+#                          chaos-daemon; ttl is read from Patroni's /config at the
+#                          start of the run (refused if absent: run patroni-config.sh)
 #
 #   1. loadgen-0 must be Ready and idle, and CronJob wallet/db-reset suspended
-#      (item 84.1; anything but true is a die). Then, before every run (D208, D205):
+#      (item 84.1; anything but true is a die). Patroni's timing settings in force
+#      (ttl, loop_wait, retry_timeout, maximum_lag_on_failover) are read from REST
+#      /config (D68) for the run's meta. Then, before every run (D208, D205):
 #      a. db-reset.sh: the database back to its fresh seed;
 #      b. pre-run-gate.sh: Patroni and HAProxy settled (item 67);
 #      c. gate-snapshot.sh <EV_TAG>-loadgen-<mode>-pre;
@@ -26,27 +34,42 @@
 #   4. Starts the run with `kubectl exec -i loadgen-0 -- loadgen start ... --meta-stdin`.
 #      The run belongs to the server in loadgen-0: Ctrl-C here stops only this
 #      script, never the run.
-#   5. steady: routing-check.sh steady alongside. switchover: sleep 120 s, then switchover.sh.
+#   5. steady: routing-check.sh steady alongside. switchover: sleep 120 s, then
+#      switchover.sh. crash: sleep 120 s, read the leader, freeze-kill.sh --run
+#      <leader> --delay <ttl + 10> --label <run id>, then freeze-kill.sh --result
+#      every 5 s until exit_code= (up to delay + 60 s); every line goes to
+#      ${EV}.fault.txt and the issuer's exit_code is the side exit code.
 #   6. Polls `loadgen status` (each poll under `timeout 20`) until the run has
-#      ended, then copies runs/<run_id> with `kubectl cp --retries=3` to
-#      docs/evidence/runs/<run_id>/ and compares the acks.jsonl line count in the
-#      pod with the copy. A failed copy prints the manual command and exits
-#      non-zero with no verdicts (the files stay in the pod). After the copy (no
-#      reset): the database counts, the request counts and gate-snapshot.sh
-#      ...-post again. For a switchover run, the issue time on t_s (D224,
-#      correction 12: through loadgen-0's offset near the stamp):
-#      ${EV}.issue-time.txt.
+#      ended, then copies runs/<run_id> to docs/evidence/runs/<run_id>/ in short
+#      gzipped chunks (the copy-out below) and checks every file's size and
+#      sha256 and the acks.jsonl line count against the pod. A failed copy
+#      prints the --finish command and exits non-zero with no verdicts (the
+#      files stay in the pod). Then the fault times on t_s through
+#      lib/issue_time.py (D224, correction 12: through loadgen-0's offset near
+#      the stamp): switchover from ${EV}.switchover.txt, crash from
+#      ${EV}.fault.txt; both write ${EV}.issue-time.txt. For a crash run, short
+#      reads of Patroni's side into ${EV}.patroni/ (patronictl history, /cluster,
+#      the old leader's logs before the kill (--previous) and after, the other
+#      members' logs, all from 60 s before the freeze), the promotion and rejoin
+#      times placed on t_s, and lib/fault_timing.py's envelope, MTTR,
+#      disruption window and cross-check in ${EV}.envelope.txt and .json.
+#      After that (no reset): the database counts, the request counts and
+#      gate-snapshot.sh ...-post again.
 #   7. Compares the services' pods with step 2, runs `loadgen report` on the copy,
 #      and prints one verdict line per exit check, then the step 7 verdicts:
 #      every service served requests; money is conserved; transfer rows match
-#      acknowledgements (item 84.2); and, for a switchover run, failures are explained and
-#      the run recovered (last 60 s all ack).
+#      acknowledgements (item 84.2); and, for switchover and crash runs, failures
+#      are explained and the run recovered (last 60 s all ack). A crash run
+#      also judges "failover happened" (the leader after the run is not the one
+#      frozen, and patronictl history shows the new leader's promotion before
+#      kill_wall_ns_before) and "old member back" (a streaming replica on the
+#      leader's new timeline at the end).
 #
 # Rate 50/s (D109). Seed 20261105 unless LOADGEN_SEED is set. Intervals use
 # `sleep` and the monotonic clock (D178); the wall clock only labels evidence.
 # Host timings are operational, not measurements (D59), on kind and on EKS.
 #
-# EV_TAG (default p4s7) is the evidence prefix; eks-run.sh sets p5s2. On EKS
+# EV_TAG (default p4s7) is the evidence prefix; eks-run.sh sets p5s3. On EKS
 # run this only through infra/scripts/eks-run.sh (FYP_TARGET=eks).
 #
 # Exit: 0 every verdict passed; 1 a verdict failed or a step failed; 2 usage.
@@ -74,7 +97,7 @@
 # kubectl cp failed every time on a 12 MB run.
 #
 # Usage (from anywhere inside the repo):
-#   infra/scripts/loadgen-run.sh steady|switchover [SECONDS]
+#   infra/scripts/loadgen-run.sh steady|switchover|crash [SECONDS]
 #   infra/scripts/loadgen-run.sh --finish EV_PREFIX
 set -euo pipefail
 
@@ -84,8 +107,11 @@ POD="loadgen-0"
 RATE=50
 SEED="${LOADGEN_SEED:-20261105}"
 SWITCHOVER_AFTER_S=120
+FAULT_AFTER_S=120          # crash runs: the freeze, as SWITCHOVER_AFTER_S
+FAULT_POLL_S=5             # crash runs: freeze-kill.sh --result every 5 s
+DEFAULT_MAX_LAG=1048576    # Patroni's maximum_lag_on_failover when /config has none
 POLL_S=2
-EV_TAG="${EV_TAG:-p4s7}"   # evidence prefix; eks-run.sh sets p5s2
+EV_TAG="${EV_TAG:-p4s7}"   # evidence prefix; eks-run.sh sets p5s3
 [[ "${EV_TAG}" =~ ^[a-z0-9]+$ ]] || { echo "ERROR: EV_TAG must be lower-case letters and digits, got '${EV_TAG}'" >&2; exit 2; }
 readonly EV_TAG
 ENVIRONMENT=kind; [[ "${FYP_TARGET:-}" == eks ]] && ENVIRONMENT=eks
@@ -94,15 +120,15 @@ WALLET_SERVICES="account transaction query notification"
 END_MARGIN_S=120
 
 die()   { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: %s steady|switchover [SECONDS]\n       %s --finish EV_PREFIX\n' "$0" "$0" >&2; exit 2; }
+usage() { printf 'usage: %s steady|switchover|crash [SECONDS]\n       %s --finish EV_PREFIX\n' "$0" "$0" >&2; exit 2; }
 
 FINISH=""
 if [[ "${1:-}" == --finish ]]; then
   [[ $# -eq 2 ]] || usage
   FINISH="$(cd "$(dirname "$2")" 2>/dev/null && pwd)/$(basename "$2")"
   [[ -f "${FINISH}.txt" ]] || { echo "ERROR: --finish: no ${2}.txt" >&2; exit 2; }
-  MODE="$(sed -n 's/^# loadgen-run.sh \(steady\|switchover\) \([0-9]*\) s,.*/\1/p' "${FINISH}.txt" | head -n 1)"
-  SECONDS_ARG="$(sed -n 's/^# loadgen-run.sh \(steady\|switchover\) \([0-9]*\) s,.*/\2/p' "${FINISH}.txt" | head -n 1)"
+  MODE="$(sed -n 's/^# loadgen-run.sh \(steady\|switchover\|crash\) \([0-9]*\) s,.*/\1/p' "${FINISH}.txt" | head -n 1)"
+  SECONDS_ARG="$(sed -n 's/^# loadgen-run.sh \(steady\|switchover\|crash\) \([0-9]*\) s,.*/\2/p' "${FINISH}.txt" | head -n 1)"
   [[ -n "${MODE}" && -n "${SECONDS_ARG}" ]] || { echo "ERROR: --finish: no '# loadgen-run.sh <mode> <seconds> s' line in ${2}.txt" >&2; exit 2; }
   set -- "${MODE}" "${SECONDS_ARG}"
 fi
@@ -110,6 +136,7 @@ MODE="${1:-}"
 case "${MODE}" in
   steady)     SECONDS_ARG="${2:-600}" ;;
   switchover) SECONDS_ARG="${2:-300}" ;;
+  crash)      SECONDS_ARG="${2:-300}" ;;
   *) usage ;;
 esac
 [[ $# -le 2 ]] || usage
@@ -117,6 +144,14 @@ esac
 if [[ "${MODE}" == switchover && "${SECONDS_ARG}" -le "${SWITCHOVER_AFTER_S}" ]]; then
   die "a switchover run must last longer than ${SWITCHOVER_AFTER_S} s"
 fi
+if [[ "${MODE}" == crash && "${SECONDS_ARG}" -le "${FAULT_AFTER_S}" ]]; then
+  die "a crash run must last longer than ${FAULT_AFTER_S} s"
+fi
+# The loadgen program knows only steady and switchover (cli.py:145): a crash
+# run is scenario switchover; the real mode is in the meta (D238).
+SCENARIO="${MODE}"; [[ "${MODE}" == crash ]] && SCENARIO=switchover
+FAULT_MODE=none
+case "${MODE}" in switchover) FAULT_MODE=patroni-switchover ;; crash) FAULT_MODE=freeze-kill ;; esac
 [[ "${SEED}" =~ ^[0-9]+$ ]] || die "LOADGEN_SEED must be a whole number"
 
 for tool in kubectl jq git python3 uv; do
@@ -223,6 +258,35 @@ snapshot() { # label
   sed -n 's/^Saved to //p' <<< "${out}" | tail -n 1
 }
 
+# Patroni /cluster from the first member that answers, into $1.
+patroni_cluster() { # outfile
+  local m
+  for m in patroni-0 patroni-1 patroni-2; do
+    timeout 20 kubectl get --raw "/api/v1/namespaces/data/pods/${m}:8008/proxy/cluster" > "$1" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# freeze-kill.sh --result every FAULT_POLL_S s until the issuer's exit_code=
+# appears, up to its delay + 60 s; appends the output to ${EV}.fault.txt and
+# sets SIDE_RC to the issuer's exit_code (1 if none came).
+fault_result() {
+  local deadline
+  deadline=$(( $(mono_ns) + (FK_DELAY + 60) * 1000000000 ))
+  while :; do
+    sleep "${FAULT_POLL_S}"
+    "${SCRIPTS}/freeze-kill.sh" --result "${RUN_ID}" "${FAULT_LEADER}" > "${WORK}/fk-result.txt" 2>&1 || true
+    grep -q '^exit_code=' "${WORK}/fk-result.txt" && break
+    if (( $(mono_ns) >= deadline )); then
+      echo "   no exit_code= from the issuer ${FK_DELAY} + 60 s after the start: the run fails (end it with freeze-kill.sh --kill-frozen if a container is left frozen)"
+      break
+    fi
+  done
+  { echo "# freeze-kill.sh --result ${RUN_ID} ${FAULT_LEADER}, $(wall)"; cat "${WORK}/fk-result.txt"; } >> "${EV}.fault.txt"
+  SIDE_RC="$(sed -n 's/^exit_code=\([0-9]*\)$/\1/p' "${WORK}/fk-result.txt" | tail -n 1)"
+  [[ -n "${SIDE_RC}" ]] || SIDE_RC=1
+}
+
 if [[ -z "${FINISH}" ]]; then
 echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, ${ENVIRONMENT}, $(wall) (host timings are operational, not measurements)"
 echo "Kubernetes context: $(kubectl config current-context)"
@@ -238,6 +302,29 @@ echo "1. ${POD} Ready and idle (last run $(jq -r '.last_run_id // "none"' <<< "$
 SUSPEND="$(kubectl -n wallet get cronjob db-reset -o jsonpath='{.spec.suspend}')" || die "could not read CronJob wallet/db-reset; no run started"
 [[ "${SUSPEND}" == true ]] || die "CronJob wallet/db-reset has .spec.suspend '${SUSPEND:-<unset>}', not true; no run started"
 echo "1. CronJob wallet/db-reset suspend: ${SUSPEND}"
+# Patroni's timing settings in force, as Patroni reports them (D68): REST
+# /config through the pod proxy. Absent keys are Patroni's defaults
+# (context pass G.2); a crash run needs ttl written (patroni-config.sh).
+PCONF_MEMBER=""
+for m in patroni-0 patroni-1 patroni-2; do
+  if timeout 20 kubectl get --raw "/api/v1/namespaces/data/pods/${m}:8008/proxy/config" > "${WORK}/pconfig.json" 2>/dev/null \
+     && jq -e 'type == "object"' "${WORK}/pconfig.json" > /dev/null 2>&1; then
+    PCONF_MEMBER="${m}"; break
+  fi
+done
+[[ -n "${PCONF_MEMBER}" ]] || die "no Patroni member answered /config; no run started"
+jq --arg m "${PCONF_MEMBER}" --arg at "$(wall)" --argjson dlag "${DEFAULT_MAX_LAG}" \
+  '{ttl: (.ttl // null), loop_wait: (.loop_wait // null), retry_timeout: (.retry_timeout // null),
+    maximum_lag_on_failover: (.maximum_lag_on_failover // null),
+    maximum_lag_on_failover_note: (if .maximum_lag_on_failover then "set" else "absent: Patroni default \($dlag)" end),
+    source: "REST /config of \($m) at \($at)"}' "${WORK}/pconfig.json" > "${WORK}/patroni-config.json"
+TTL="$(jq -r '.ttl // ""' "${WORK}/patroni-config.json")"
+echo "1. Patroni settings ($(jq -r .source "${WORK}/patroni-config.json")): ttl ${TTL:-absent}, loop_wait $(jq -r '.loop_wait // "absent"' "${WORK}/patroni-config.json"), retry_timeout $(jq -r '.retry_timeout // "absent"' "${WORK}/patroni-config.json"), maximum_lag_on_failover $(jq -r '.maximum_lag_on_failover // .maximum_lag_on_failover_note' "${WORK}/patroni-config.json")"
+if [[ "${MODE}" == crash ]]; then
+  [[ "${TTL}" =~ ^[0-9]+$ ]] || die "Patroni /config has no ttl: run patroni-config.sh first; no run started"
+  FK_DELAY=$(( TTL + 10 ))
+  echo "1. crash: freeze at +${FAULT_AFTER_S} s, kill ${FK_DELAY} s after the confirmed freeze (ttl ${TTL} + 10, D237)"
+fi
 
 # ---------------------------------------------------------------- 1a-e. before every run (D208)
 "${SCRIPTS}/db-reset.sh" > "${EV}.reset.txt" 2>&1 || die "db-reset.sh failed (exit $?); no run started. See ${EV#"${REPO_ROOT}"/}.reset.txt"
@@ -335,7 +422,9 @@ jq -n \
   --rawfile pods "${EV}.pods-before.txt" \
   --arg reset_job "${RESET_JOB}" --arg gate_pass_s "${GATE_PASS_S}" --arg snap_pre "${SNAP_PRE}" \
   --arg suspend "${SUSPEND}" --slurpfile envinfo "${WORK}/env.json" \
-  '{driver: "infra/scripts/loadgen-run.sh", mode: $mode, infra_commit: $commit, infra_dirty: $dirty,
+  --arg scenario "${SCENARIO}" --arg fault_mode "${FAULT_MODE}" --slurpfile pconf "${WORK}/patroni-config.json" \
+  '{driver: "infra/scripts/loadgen-run.sh", mode: $mode, script_mode: $mode, loadgen_scenario: $scenario,
+    fault_mode: $fault_mode, patroni_config: $pconf[0], infra_commit: $commit, infra_dirty: $dirty,
     kube_context: $context, images: $images[0], helm_releases: $helm[0],
     services_pods_before: ($pods | split("\n") | map(select(length > 0))),
     reset_job: $reset_job, gate_pass_s: ($gate_pass_s | tonumber? // null), snapshot_pre: $snap_pre,
@@ -352,7 +441,7 @@ echo "3. clockwatch.py on the host, pid ${CLOCK_PID}, ${EV#"${REPO_ROOT}"/}.cloc
 
 # ---------------------------------------------------------------- 4. start
 RUN_ID="$(lg -i "${POD}" -- loadgen start --seconds "${SECONDS_ARG}" --rate "${RATE}" --seed "${SEED}" \
-  --scenario "${MODE}" --meta-stdin < "${EV}.meta.json")" || die "loadgen start failed"
+  --scenario "${SCENARIO}" --meta-stdin < "${EV}.meta.json")" || die "loadgen start failed"
 T_START="$(mono_ns)"
 [[ "${RUN_ID}" =~ ^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$ ]] || die "unexpected run ID: ${RUN_ID}"
 echo "4. run ${RUN_ID} started at $(wall)"
@@ -364,6 +453,39 @@ if [[ "${MODE}" == steady ]]; then
   SIDE_PID=$!
   BG_PIDS+=("${SIDE_PID}")
   echo "5. routing-check.sh steady ${SECONDS_ARG} alongside, pid ${SIDE_PID}"
+elif [[ "${MODE}" == crash ]]; then
+  echo "5. freeze-kill.sh in ${FAULT_AFTER_S} s: freeze the leader, kill ${FK_DELAY} s after the confirmed freeze"
+  sleep "${FAULT_AFTER_S}"
+  echo "   fault at $(wall), +$(python3 -I -c 'import sys,time; print(f"{(time.monotonic_ns()-int(sys.argv[1]))/1e9:.3f}")' "${T_START}") s after the start returned"
+  FAULT_LEADER=""; FAULT_TL=""
+  if patroni_cluster "${WORK}/cluster-fault.json"; then
+    FAULT_LEADER="$(jq -r '[.members[] | select(.role == "leader") | .name] | if length == 1 then .[0] else "" end' "${WORK}/cluster-fault.json")"
+    FAULT_TL="$(jq -r '[.members[] | select(.role == "leader") | .timeline][0] // ""' "${WORK}/cluster-fault.json")"
+  fi
+  {
+    echo "# loadgen-run.sh crash: freeze-kill.sh --run ${FAULT_LEADER:-?} --delay ${FK_DELAY} --label ${RUN_ID}, $(wall)"
+    echo "fault_leader=${FAULT_LEADER}"
+    echo "fault_timeline=${FAULT_TL}"
+  } > "${EV}.fault.txt"
+  if [[ -z "${FAULT_LEADER}" ]]; then
+    echo "   no single Patroni leader in /cluster: no fault issued" | tee -a "${EV}.fault.txt"
+    SIDE_RC=1
+  else
+    set +e
+    "${SCRIPTS}/freeze-kill.sh" --run "${FAULT_LEADER}" --delay "${FK_DELAY}" --label "${RUN_ID}" >> "${EV}.fault.txt" 2>&1
+    START_RC=$?
+    set -e
+    sed 's/^/   /' "${EV}.fault.txt"
+    if [[ "${START_RC}" -eq 0 ]]; then
+      echo "   issuer started; freeze-kill.sh --result every ${FAULT_POLL_S} s"
+      fault_result
+      sed -n '/^# freeze-kill.sh --result/,$p' "${EV}.fault.txt" | sed 's/^/   /'
+    else
+      echo "   freeze-kill.sh --run exit ${START_RC}: no fault issued"
+      SIDE_RC=1
+    fi
+  fi
+  echo "   freeze-kill.sh exit ${SIDE_RC}"
 else
   echo "5. switchover.sh in ${SWITCHOVER_AFTER_S} s"
   sleep "${SWITCHOVER_AFTER_S}"
@@ -404,6 +526,20 @@ SIDE_RC=0
 if [[ "${MODE}" == switchover ]]; then
   SIDE_RC="$(sed -n 's/^   switchover.sh exit \([0-9]*\)$/\1/p' "${EV}.txt" | head -n 1)"
   [[ -n "${SIDE_RC}" && -s "${EV}.switchover.txt" ]] || die "--finish: the switchover's output or exit code is missing; the run cannot be finished"
+elif [[ "${MODE}" == crash ]]; then
+  [[ -s "${EV}.fault.txt" ]] || die "--finish: ${EV#"${REPO_ROOT}"/}.fault.txt is missing: no fault was issued; the run cannot be finished"
+  FAULT_LEADER="$(sed -n 's/^fault_leader=//p' "${EV}.fault.txt" | head -n 1)"
+  TTL="$(jq -r '.patroni_config.ttl // ""' "${EV}.meta.json")"
+  [[ -n "${FAULT_LEADER}" && "${TTL}" =~ ^[0-9]+$ ]] || die "--finish: no fault_leader in the fault file or no ttl in the meta"
+  FK_DELAY=$(( TTL + 10 ))
+  if grep -q '^exit_code=' "${EV}.fault.txt"; then
+    SIDE_RC="$(sed -n 's/^exit_code=\([0-9]*\)$/\1/p' "${EV}.fault.txt" | tail -n 1)"
+  else
+    echo "the issuer's result was not read before the driver stopped: freeze-kill.sh --result ${RUN_ID} ${FAULT_LEADER}"
+    FAULT_POLL_S=0
+    fault_result
+  fi
+  echo "freeze-kill exit ${SIDE_RC}"
 fi
 T_START="$(mono_ns)"
 fi
@@ -541,92 +677,121 @@ fi
 if [[ -z "${FINISH}" ]]; then wait "${CLOCK_PID}" 2>/dev/null || true; fi
 cp "${EV}.clock.txt" "${DEST}/clockwatch.txt" 2>/dev/null || true
 
-# ---------------------------------------------------------------- 6. issue time on t_s (D224)
-# The switchover's issue time from the runner container's wall clock, placed on
-# t_s (loadgen-0's monotonic clock from schedule_start_mono_ns) through
-# loadgen-0's own wall-minus-monotonic offset near the stamp (brief Section 8
-# correction 12): the median of (sent_at - sent_mono_ns) over acks.jsonl rows
-# with a non-null sent_at sent within 1 s of the stamp on the wall clock,
-# widened to 5 s if fewer than 10 rows qualify. The conversion through the
-# manifest's start anchors is printed beside it as the cross-check, with the
-# difference (a wall clock that stepped or drifted since the start shows
-# there). The same for the after stamp, and for the host's stamp (cross-check
-# only). Recorded, not judged. tests/issue-time/run.sh reruns this block.
+# ---------------------------------------------------------------- 6. fault times on t_s (D224)
+# Each cluster wall-clock stamp placed on t_s (loadgen-0's monotonic clock
+# from schedule_start_mono_ns) through loadgen-0's own wall-minus-monotonic
+# offset near the stamp, with the start-anchor cross-check: lib/issue_time.py
+# (brief P5-S2 Section 8 correction 12; P5-S3 Section 10 correction 1;
+# tests/issue-time/run.sh checks it on the step 2 runs). Recorded, not judged.
+ISSUE_LIB="${SCRIPTS}/lib/issue_time.py"
 if [[ "${MODE}" == switchover ]]; then
-  python3 -I - "${EV}.switchover.txt" "${DEST}/manifest.json" "${DEST}/acks.jsonl" > "${EV}.issue-time.txt" <<'PY' || echo "issue time could not be computed" >> "${EV}.issue-time.txt"
-import json, statistics, sys
-from datetime import datetime, timezone
-
-sw, manifest, acks = sys.argv[1:4]
-NS = 1_000_000_000
-MIN_ROWS = 10
-vals = {}
-for line in open(sw, encoding="utf-8"):
-    line = line.strip()
-    for k in ("cluster_wall_ns_before", "cluster_wall_ns_after", "host_wall_ns_issue", "exec_pod", "exec_node"):
-        if line.startswith(k + "="):
-            vals[k] = line.split("=", 1)[1]
-man = json.load(open(manifest, encoding="utf-8"))
-start = man["clocks"]["start"]
-w0, m0, s0 = start["wall_ns"], start["mono_ns"], man["clocks"]["schedule_start_mono_ns"]
-anchor = w0 - m0                                   # wall minus monotonic at the start
-
-def ns_of(iso):  # "2026-11-15T12:20:00.617468Z", microseconds
-    d = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-    return (int(d.replace(microsecond=0).timestamp()) * 1_000_000 + d.microsecond) * 1000
-
-# (sent wall ns, wall - monotonic) for every row with a non-null sent_at.
-rows = []
-for l in open(acks, encoding="utf-8"):
-    if l.strip():
-        r = json.loads(l)
-        if r.get("sent_at") and r.get("sent_mono_ns") is not None:
-            sw_ns = ns_of(r["sent_at"])
-            rows.append((sw_ns, sw_ns - r["sent_mono_ns"]))
-
-def place(name, wall_ns, label):
-    """Prints wall_ns on t_s through the offset near it, and the start-anchor cross-check."""
-    window = 1
-    near = [off for t, off in rows if abs(t - wall_ns) <= window * NS]
-    note = ""
-    if len(near) < MIN_ROWS:
-        window = 5
-        near = [off for t, off in rows if abs(t - wall_ns) <= window * NS]
-        note = f" (fewer than {MIN_ROWS} rows within 1 s: window widened to 5 s)"
-    by_anchor = (wall_ns - anchor - s0) / NS
-    if not near:
-        print(f"{name}: no row with sent_at within {window} s of the stamp; no figure ({label})")
-        print(f"{name}_start_anchor = {by_anchor:.3f} s (cross-check only)")
-        return None
-    off = statistics.median(near)
-    value = (wall_ns - off - s0) / NS
-    print(f"{name} = {value:.3f} s ({label}; offset: median of {len(near)} rows within {window} s{note}, "
-          f"spread {(max(near) - min(near)) / 1e6:.3f} ms)")
-    print(f"{name}_start_anchor = {by_anchor:.3f} s (cross-check: start anchors); "
-          f"start anchor minus near offset {(by_anchor - value) * 1000:+.1f} ms"
-          + ("  ABOVE 5 ms: loadgen-0's wall clock stepped or drifted against its monotonic clock since the start (recorded, not judged)"
-             if abs(by_anchor - value) > 0.005 else "  (within 5 ms)"))
-    return value
-
-print("# switchover issue time on t_s (D224, brief Section 8 correction 12), loadgen-run.sh")
-print(f"start anchors: wall_ns {w0}, mono_ns {m0}; schedule_start_mono_ns {s0}; wall-mono {anchor}; rows with sent_at {len(rows)}")
-print(f"runner: exec_pod {vals.get('exec_pod', '-')}, exec_node {vals.get('exec_node', '-')}")
-if "cluster_wall_ns_before" not in vals:
-    print("cluster wall clock: not in the switchover output; no cluster issue time")
-    sys.exit(0)
-cb = int(vals["cluster_wall_ns_before"])
-issue = place("issue_t_s", cb, "cluster clock, before patronictl")
-if "cluster_wall_ns_after" in vals:
-    place("return_t_s", int(vals["cluster_wall_ns_after"]), "cluster clock, after patronictl")
-else:
-    print("return_t_s: cluster_wall_ns_after not printed")
-if "host_wall_ns_issue" in vals:
-    hi = int(vals["host_wall_ns_issue"])
-    host = place("host_issue_t_s", hi, "host clock, cross-check only")
-    if issue is not None and host is not None:
-        print(f"cluster minus host {(issue - host) * 1000:.1f} ms")
-PY
+  python3 -I "${ISSUE_LIB}" switchover "${EV}.switchover.txt" "${DEST}/manifest.json" "${DEST}/acks.jsonl" \
+    > "${EV}.issue-time.txt" || echo "issue time could not be computed" >> "${EV}.issue-time.txt"
   sed 's/^/   /' "${EV}.issue-time.txt"
+elif [[ "${MODE}" == crash ]]; then
+  rm -f "${EV}.issue-time.json"
+  python3 -I "${ISSUE_LIB}" crash "${EV}.fault.txt" "${DEST}/manifest.json" "${DEST}/acks.jsonl" --json "${EV}.issue-time.json" \
+    > "${EV}.issue-time.txt" || echo "fault times could not be computed" >> "${EV}.issue-time.txt"
+
+  # ---------------------------------------------------------------- 6. Patroni's side (crash, 4.5 item 5)
+  # Short reads only, after the copy-out: /cluster; patronictl history (json
+  # and table); the frozen leader's logs before the kill (--previous) and
+  # after; the other members' logs; all from 60 s before the freeze.
+  PD="${EV}.patroni"
+  mkdir -p "${PD}"
+  FREEZE_NS="$(sed -n 's/^freeze_wall_ns_before=\([0-9]*\)$/\1/p' "${EV}.fault.txt" | tail -n 1)"
+  SINCE=""
+  [[ -z "${FREEZE_NS}" ]] || SINCE="$(date -u -d "@$(( FREEZE_NS / 1000000000 - 60 ))" +%FT%TZ)"
+  patroni_cluster "${PD}/cluster.json" || echo '{}' > "${PD}/cluster.json"
+  NEW_LEADER="$(jq -r '[.members[]? | select(.role == "leader") | .name][0] // ""' "${PD}/cluster.json")"
+  for m in ${NEW_LEADER} patroni-0 patroni-1 patroni-2; do
+    if timeout 20 kubectl -n data exec "${m}" -c patroni -- patronictl history -f json > "${PD}/history.json" 2> "${PD}/history.err"; then
+      timeout 20 kubectl -n data exec "${m}" -c patroni -- patronictl history > "${PD}/history.txt" 2>&1 || true
+      echo "read from ${m}" >> "${PD}/history.err"
+      break
+    fi
+  done
+  for m in patroni-0 patroni-1 patroni-2; do
+    since_arg=(); [[ -z "${SINCE}" ]] || since_arg=(--since-time="${SINCE}")
+    if [[ "${m}" == "${FAULT_LEADER}" ]]; then
+      timeout 30 kubectl -n data logs "${m}" -c patroni --previous "${since_arg[@]}" > "${PD}/${m}-previous.log" 2>&1 || echo "(logs --previous failed: exit $?)" >> "${PD}/${m}-previous.log"
+      timeout 30 kubectl -n data logs "${m}" -c patroni "${since_arg[@]}" > "${PD}/${m}-current.log" 2>&1 || echo "(logs failed: exit $?)" >> "${PD}/${m}-current.log"
+    else
+      timeout 30 kubectl -n data logs "${m}" -c patroni "${since_arg[@]}" > "${PD}/${m}.log" 2>&1 || echo "(logs failed: exit $?)" >> "${PD}/${m}.log"
+    fi
+  done
+  kubectl -n data get pods -l app.kubernetes.io/name=patroni -o wide > "${PD}/pods.txt" 2>&1 || true
+  # The promotion: the first patronictl history row after the freeze whose
+  # New Leader is not the frozen member (its Timestamp: ISO 8601, microseconds,
+  # with offset). The rejoin: the old member's first "a secondary, and
+  # following a leader" line after the kill (Patroni log time, milliseconds,
+  # UTC). Both as wall ns for lib/issue_time.py.
+  python3 -I - "${PD}/history.json" "${FAULT_LEADER}" "${FREEZE_NS:-0}" "${PD}/${FAULT_LEADER}-current.log" > "${PD}/times.txt" <<'PY' || echo "times=failed" >> "${PD}/times.txt"
+import json, re, sys
+from datetime import datetime, timezone, timedelta
+
+hist_p, old, freeze_ns, log_p = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+def ns(dt):
+    return (dt - EPOCH) // timedelta(microseconds=1) * 1000
+try:
+    hist = json.load(open(hist_p, encoding="utf-8"))
+except Exception as e:
+    print(f"history=unreadable ({type(e).__name__})")
+    hist = []
+rows = []
+for h in hist:
+    if isinstance(h, dict):
+        ts, leader, tl = h.get("Timestamp"), h.get("New Leader"), h.get("TL")
+    else:  # [TL, LSN, Reason, Timestamp, New Leader]
+        tl, ts, leader = h[0], (h[3] if len(h) > 3 else None), (h[4] if len(h) > 4 else None)
+    if not ts:
+        continue
+    try:
+        t = ns(datetime.fromisoformat(ts))
+    except ValueError:
+        continue
+    rows.append((t, ts, leader, tl))
+after = sorted(r for r in rows if r[0] > freeze_ns)
+print(f"history_rows_after_freeze={len(after)}")
+for t, ts, leader, tl in after:
+    print(f"history_row=timestamp {ts} new_leader {leader} old_tl {tl}")
+promo = next((r for r in after if r[2] != old), None)
+if promo:
+    print(f"promotion_wall_ns={promo[0]}")
+    print(f"promotion_timestamp={promo[1]}")
+    print(f"promotion_new_leader={promo[2]}")
+    print(f"promotion_new_timeline={int(promo[3]) + 1 if str(promo[3]).isdigit() else '-'}")
+else:
+    print("promotion=none (no history row after the freeze names another member)")
+print(f"reclaimed_by_old_leader={'yes' if any(r[2] == old for r in after) else 'no'}")
+try:
+    for line in open(log_p, encoding="utf-8", errors="replace"):
+        m = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),(\d{3}) ", line)
+        if m and f"I am ({old}), a secondary, and following a leader" in line:
+            dt = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) + timedelta(milliseconds=int(m.group(2)))
+            if ns(dt) > freeze_ns:
+                print(f"rejoin_wall_ns={ns(dt)}")
+                print(f"rejoin_line={line.strip()[:200]}")
+                break
+    else:
+        print("rejoin=not found in the old member's log")
+except OSError:
+    print("rejoin=no log")
+PY
+  python3 -I "${ISSUE_LIB}" keys "${PD}/times.txt" "${DEST}/manifest.json" "${DEST}/acks.jsonl" \
+    promotion_wall_ns rejoin_wall_ns --json "${EV}.issue-time.json" >> "${EV}.issue-time.txt" \
+    || echo "promotion and rejoin times could not be placed" >> "${EV}.issue-time.txt"
+  sed 's/^/   /' "${EV}.issue-time.txt"
+  echo "   Patroni's side in ${PD#"${REPO_ROOT}"/}/: $(find "${PD}" -maxdepth 1 -type f -printf '%f ' | sort)"
+  sed -n 's/^\(promotion_[a-z_]*\|reclaimed_by_old_leader\|rejoin\)=/   \1=/p' "${PD}/times.txt"
+
+  # ---------------------------------------------------------------- 6. envelope (crash, 4.6)
+  python3 -I "${SCRIPTS}/lib/fault_timing.py" --acks "${DEST}/acks.jsonl" --manifest "${DEST}/manifest.json" \
+    --issue-time "${EV}.issue-time.txt" --issue-json "${EV}.issue-time.json" --fault "${EV}.fault.txt" \
+    --out "${EV}.envelope.txt" --out-json "${EV}.envelope.json" > /dev/null \
+    || echo "ENVELOPE: NOT COMPUTED (fault_timing.py exit $?)" >> "${EV}.envelope.txt"
+  sed 's/^/   /' "${EV}.envelope.txt"
 fi
 
 # ---------------------------------------------------------------- 6a. after the run (no reset)
@@ -659,7 +824,7 @@ REPORT_RC=$?
 uv run --quiet --frozen --project "${REPO_ROOT}/infra/loadgen" loadgen report --json "${DEST}" > "${EV}.report.json" 2>/dev/null
 set -e
 echo "7. loadgen report exit ${REPORT_RC}"
-if [[ "${MODE}" == switchover ]]; then
+if [[ "${MODE}" == switchover || "${MODE}" == crash ]]; then
   echo 'note: the report'"'"'s "exit check 1 (rate and lag)" verdict applies to steady runs; ignore it for this run'
 fi
 cat "${EV}.report.txt"
@@ -684,7 +849,7 @@ if [[ "${MODE}" == steady ]]; then
   verdict 1 "$(jq -r .exit_check_1.pass "${R}")" \
     "rows $(jq -r .rows "${R}"), share $(jq -r .transfer_share "${R}"), lag p99 $(jq -r .lag.p99_ms "${R}") ms max $(jq -r .lag.max_ms "${R}") ms, null sent $(jq -r .null_sent "${R}"), in_flight max $(jq -r .max_in_flight "${R}"), PoolTimeout $(jq -r .pool_timeouts "${R}"), unexpected $(jq -r .unexpected_exceptions "${R}")"
 fi
-if [[ "${MODE}" == switchover ]]; then
+if [[ "${MODE}" == switchover || "${MODE}" == crash ]]; then
   # Acked transfers, then non-acks, then acks again until the end of the run,
   # in send order (scheduled order for requests never sent), as the report orders them.
   read -r before nonack after <<< "$(python3 -I - "${DEST}/acks.jsonl" <<'PY'
@@ -701,8 +866,17 @@ PY
 )"
   ok=false
   [[ "${SIDE_RC}" -eq 0 && "${before}" -gt 0 && "${nonack}" -gt 0 && "${after}" -gt 0 && "${PODS_OK}" == true ]] && ok=true
+  SIDE_NAME="switchover.sh"
+  if [[ "${MODE}" == crash ]]; then
+    SIDE_NAME="freeze-kill.sh"
+    if grep -q '^freeze_confirmed_wall_ns=[0-9]\{19\}$' "${EV}.fault.txt"; then
+      SIDE_NAME="freeze-kill.sh (freeze confirmed)"
+    else
+      ok=false; SIDE_NAME="freeze-kill.sh (freeze NOT confirmed: the run is invalid)"
+    fi
+  fi
   verdict 2 "${ok}" \
-    "switchover.sh exit ${SIDE_RC}; transfers acked before ${before}, non-ack ${nonack} (codes $(jq -c .error_codes.transfer "${R}")), acked after ${after}; first non-ack $(jq -r '.transitions.transfer.first_non_ack.t_s // "-"' "${R}") s, last non-ack $(jq -r '.transitions.transfer.last_non_ack.t_s // "-"' "${R}") s, first ack after $(jq -r '.transitions.transfer.first_ack_after_last_non_ack.t_s // "-"' "${R}") s, longest ack gap $(jq -r '.transitions.transfer.longest_ack_gap_s // "-"' "${R}") s; reads non-ack $(jq -r .transitions.balance_read.non_ack "${R}"); service pods unchanged ${PODS_OK}"
+    "${SIDE_NAME} exit ${SIDE_RC}; transfers acked before ${before}, non-ack ${nonack} (codes $(jq -c .error_codes.transfer "${R}")), acked after ${after}; first non-ack $(jq -r '.transitions.transfer.first_non_ack.t_s // "-"' "${R}") s, last non-ack $(jq -r '.transitions.transfer.last_non_ack.t_s // "-"' "${R}") s, first ack after $(jq -r '.transitions.transfer.first_ack_after_last_non_ack.t_s // "-"' "${R}") s, longest ack gap $(jq -r '.transitions.transfer.longest_ack_gap_s // "-"' "${R}") s; reads non-ack $(jq -r .transitions.balance_read.non_ack "${R}"); service pods unchanged ${PODS_OK}"
 fi
 verdict 3 "${copy_ok}" "end_reason ${END_REASON}, rows $(jq -r .rows "${R}") vs manifest $(jq -r .manifest_rows_written "${R}"), validation errors $(jq '.validation_errors | length' "${R}")"
 if [[ "${MODE}" == steady ]]; then
@@ -718,6 +892,63 @@ verdict 5 "${ok}" "clockwatch steps ${CLOCK_STEPS}; step inside the run: ${STEP_
 fi
 echo "services' pods unchanged: ${PODS_OK}"
 [[ "${PODS_OK}" == true ]] || verdicts=1
+
+# ---------------------------------------------------------------- 7. crash: failover and rejoin (brief P5-S3 4.5 item 6)
+if [[ "${MODE}" == crash ]]; then
+  PD="${EV}.patroni"
+  read -r FO_OK FO_DETAIL BACK_OK BACK_DETAIL < <(python3 -I - "${EV}.fault.txt" "${PD}/times.txt" "${PD}/cluster.json" <<'PY'
+import json, sys
+
+def kv(path):
+    out = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            if "=" in line and not line.startswith("#"):
+                k, v = line.rstrip("\n").split("=", 1)
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+fault, times = kv(sys.argv[1]), kv(sys.argv[2])
+try:
+    cl = json.load(open(sys.argv[3], encoding="utf-8"))
+except Exception:
+    cl = {}
+old = fault.get("fault_leader", "")
+members = {m["name"]: m for m in cl.get("members", [])}
+leaders = [m for m in members.values() if m.get("role") == "leader"]
+leader = leaders[0] if len(leaders) == 1 else None
+kill = fault.get("kill_wall_ns_before", "")
+promo = times.get("promotion_wall_ns", "")
+# Failover happened: a different leader after the run, and the promotion
+# (patronictl history) before the kill, so the old member found another
+# member in the key and could not reclaim it (F2).
+fo = bool(leader) and leader["name"] != old and promo.isdigit() and kill.isdigit() and int(promo) < int(kill) \
+     and times.get("promotion_new_leader") not in ("", None, old)
+fo_d = (f"frozen leader {old or '?'}, leader after the run {leader['name'] if leader else 'none'}; "
+        f"promotion of {times.get('promotion_new_leader', '?')} at {times.get('promotion_timestamp', '?')}"
+        + (f", {(int(kill) - int(promo)) / 1e9:.3f} s before kill_wall_ns_before" if promo.isdigit() and kill.isdigit() else ", no promotion or kill stamp")
+        + f"; reclaimed by the old leader: {times.get('reclaimed_by_old_leader', '?')}")
+# Old member back: a streaming replica on the leader's (new) timeline.
+o = members.get(old, {})
+ftl = fault.get("fault_timeline", "")
+back = bool(leader) and o.get("role") != "leader" and o.get("state") == "streaming" \
+       and o.get("timeline") is not None and o.get("timeline") == leader.get("timeline") \
+       and (not ftl.isdigit() or int(leader.get("timeline") or 0) > int(ftl))
+back_d = (f"{old or '?'}: role {o.get('role', '-')}, state {o.get('state', '-')}, timeline {o.get('timeline', '-')}; "
+          f"leader timeline {leader.get('timeline') if leader else '-'} (at the freeze {ftl or '-'})"
+          + (f"; rejoin line at {times['rejoin_line'][:23]}" if times.get("rejoin_line") else ""))
+print("true" if fo else "false", fo_d.replace(" ", "\x1f"), "true" if back else "false", back_d.replace(" ", "\x1f"))
+PY
+)
+  for c in "failover happened|${FO_OK}|${FO_DETAIL//$'\x1f'/ }" "old member back|${BACK_OK}|${BACK_DETAIL//$'\x1f'/ }"; do
+    IFS='|' read -r name ok detail <<< "${c}"
+    mark=PASS; [[ "${ok}" == true ]] || { mark=FAIL; verdicts=1; }
+    printf 'crash check, %s: %s  %s\n' "${name}" "${mark}" "${detail}"
+  done
+  echo "envelope: $(grep -E '^(envelope|ENVELOPE)' "${EV}.envelope.txt" | tr '\n' ' ')(recorded, not judged; kind timings are not measurements, D59)"
+fi
 
 # ---------------------------------------------------------------- 7a. step 7 verdicts (D208)
 # Computed on the host from the copied acks.jsonl and manifest.json and the
@@ -804,7 +1035,7 @@ emit("transfer rows match acknowledgements", ok,
      f"rejected {len(rejected)}" + (f" [{rej_txt}]" if rejected else "")
      + f"; notifications {db0.get('notifications')}->{db1.get('notifications', '?')} (recorded, not judged, D187)")
 
-if mode == "switchover":
+if mode in ("switchover", "crash"):
     # Failures are explained.
     bad = []
     for r in rows:
