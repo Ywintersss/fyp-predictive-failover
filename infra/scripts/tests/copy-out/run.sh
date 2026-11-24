@@ -15,17 +15,22 @@
 # 100 KB, plus two small files):
 #   plain        4 workers, nothing injected: every chunk 32 KiB (or the
 #                file's rest), 0 retries, final size 32768, sha256 matches
-#   slow         one slow chunk at byte 0: later chunks ask at most 16 KiB
+#   slow         one slow chunk at byte 0 (it succeeds): the size stays 32 KiB
+#                (correction 39.1: only a failed try halves)
+#   slow-all     every chunk slow: every chunk 32 KiB, final 32768
 #   cut          the chunk at 32768 is cut once: retried at 16 KiB from the
 #                same byte, then 49152 onward at 16 KiB (a retry at a smaller
 #                size across the old range boundary); 1 retry; sha256 matches
-#   floor        every chunk above 4 KiB is slow: 32768, 16384, 8192, then
-#                4096 and never below; final size 4096
+#   floor        every chunk above 4 KiB is cut: 32768, 16384, 8192 fail at
+#                byte 0, then 4096 and never below; final size 4096
 #   timeout      the chunk at byte 0 hangs past the 2 s timeout once: retried
 #                at 16 KiB
 #   exhausted    the chunk at byte 0 is cut every time: 5 tries (32768, 16384,
 #                8192, 4096, 4096), then exit non-zero and no copy left
 #   workers      COPY_WORKERS 9 and abc are refused; 6 works
+#   spdy         COPY_EXEC_SPDY=1: every kubectl call gets
+#                KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false and the output names
+#                spdy; unset: websockets, the variable not set; 2 is refused
 #   concurrent   4 workers, two cuts and one slow chunk at once: sha256 matches
 #
 # Exit: 0 all pass; 1 a case failed. Usage: infra/scripts/tests/copy-out/run.sh
@@ -90,9 +95,14 @@ else bad plain "rc ${RC}, final $(final_size), retries $(retries), sizes $(acks_
 case_run slow 1 "slow acks.jsonl 0 1"
 later="$(awk '$1 == "acks.jsonl" && $2 > 0 {print $3}' "${LOGF}" | sort -n | tail -n 1)"
 if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && grep -qx 'acks.jsonl 0 32768 slow' "${LOGF}" \
-   && [[ "${later}" -le 16384 && "$(final_size)" == 16384 ]] && grep -q 'chunk size 32768 -> 16384 bytes (acks.jsonl bytes 0-32768 took' "${OUT}"; then
-  ok slow "the 32768-byte chunk at 0 took over 1 s; later chunks at most ${later} bytes; final 16384"
+   && [[ "${later}" -eq 32768 && "$(final_size)" == 32768 ]] && ! grep -q 'chunk size .* ->' "${OUT}" && grep -q ' 1 slow chunks,' "${OUT}"; then
+  ok slow "the 32768-byte chunk at 0 took over 1 s and succeeded: counted as slow, size kept at 32768"
 else bad slow "rc ${RC}, largest later chunk ${later}, final $(final_size)"; fi
+
+case_run slow-all 4 "slowabove 0"
+if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && [[ "$(final_size)" == 32768 && "$(retries)" == 0 ]] && ! grep -q 'chunk size .* ->' "${OUT}"; then
+  ok slow-all "every chunk slow, none failed: size stays 32768, 0 retries"
+else bad slow-all "rc ${RC}, final $(final_size)"; fi
 
 case_run cut 1 "cut acks.jsonl 32768 1"
 if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && grep -qx 'acks.jsonl 0 32768 ok' "${LOGF}" \
@@ -102,12 +112,12 @@ if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && grep -qx 'acks.jsonl 0 32768 o
   ok cut "32768+32768 cut, retried as 32768+16384, then 49152+16384 (across the old boundary at 65536); 1 retry; sha256 matches"
 else bad cut "rc ${RC}, retries $(retries), final $(final_size); log: $(tr '\n' ';' < "${LOGF}")"; fi
 
-case_run floor 1 "slowabove 4096"
-seq_sizes="$(acks_sizes | head -n 4 | tr '\n' ' ')"
-rest_sizes="$(acks_sizes | tail -n +5 | sed '$d' | sort -u | tr '\n' ' ')"
+case_run floor 1 "cutabove 4096"
+seq_sizes="$(awk '$1 == "acks.jsonl" && $2 == 0 {print $3}' "${LOGF}" | tr '\n' ' ')"
+rest_sizes="$(acks_sizes | tail -n +2 | sed '$d' | sort -u | tr '\n' ' ')"
 if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && [[ "${seq_sizes}" == "32768 16384 8192 4096 " ]] \
    && [[ "${rest_sizes}" == "4096 " ]] && [[ "$(final_size)" == 4096 ]]; then
-  ok floor "sizes ${seq_sizes}then 4096 to the end (the last may be shorter); final 4096"
+  ok floor "at byte 0: ${seq_sizes}(three cuts, then a success), then 4096 to the end (the last may be shorter); final 4096"
 else bad floor "rc ${RC}, first sizes ${seq_sizes}, final $(final_size)"; fi
 # Never below the floor except a file's last, shorter piece.
 if awk '$1 == "acks.jsonl" && $3 < 4096 && $2 + $3 != '"${GZ}"' {f = 1} END {exit !f}' "${LOGF}"; then
@@ -134,6 +144,21 @@ for w in 9 abc 0; do
 done
 case_run workers-6 6
 if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && grep -q ', 6 workers,' "${OUT}"; then ok workers-6 "6 workers, sha256 matches"; else bad workers-6 "rc ${RC}"; fi
+
+case_run spdy 4
+COPY_EXEC_SPDY_SAVED="${COPY_EXEC_SPDY:-}"
+if [[ "${RC}" -eq 0 ]] && grep -q 'protocol websockets' "${OUT}" && [[ "$(sort -u "${LOGF}.env")" == unset ]]; then
+  ok spdy-default "websockets: KUBECTL_REMOTE_COMMAND_WEBSOCKETS not set on any call"
+else bad spdy-default "rc ${RC}, env $(sort -u "${LOGF}.env" | tr '\n' ' ')"; fi
+export COPY_EXEC_SPDY=1
+case_run spdy-on 4
+if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && [[ "$(grep -c 'protocol spdy' "${OUT}")" -eq 2 ]] && [[ "$(sort -u "${LOGF}.env")" == false ]]; then
+  ok spdy-on "COPY_EXEC_SPDY=1: every call ($(wc -l < "${LOGF}.env")) had KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false; output names spdy"
+else bad spdy-on "rc ${RC}, env $(sort -u "${LOGF}.env" | tr '\n' ' ')"; fi
+export COPY_EXEC_SPDY=2
+case_run spdy-bad 4
+if [[ "${RC}" -ne 0 ]] && grep -q 'COPY_EXEC_SPDY must be 0 or 1' "${OUT}" && [[ ! -s "${LOGF}" ]]; then ok spdy-bad "COPY_EXEC_SPDY=2 refused before any exec"; else bad spdy-bad "rc ${RC}"; fi
+if [[ -n "${COPY_EXEC_SPDY_SAVED}" ]]; then export COPY_EXEC_SPDY="${COPY_EXEC_SPDY_SAVED}"; else unset COPY_EXEC_SPDY; fi
 
 case_run concurrent 4 "cut acks.jsonl 0 1" "slow acks.jsonl 32768 1" "cut acks.jsonl 65536 1"
 if [[ "${RC}" -eq 0 ]] && same_files "${DEST}" && [[ "$(retries)" == 2 ]]; then

@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+# Fake kubectl for tests/link-probe/run.sh.
+#   config view ...          prints $LP_SERVER (the server URL)
+#   get --raw PATH ...       prints $LP_GET_BYTES zero bytes
+#   exec ... (tools script)  prints "tools-done"
+#   exec ... (stream script) sleeps $LP_T, then writes the requested bytes in
+#       1000-byte pieces at $LP_WS_RATE B/s (websockets) or $LP_SPDY_RATE B/s
+#       (KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false). With LP_SHARE=1 the rate is
+#       divided by the number of streams running at once (marker files in
+#       $LP_STATE), as a total cap would.
+import os, sys, time
+a = sys.argv[1:]
+if a[:2] == ["config", "view"]:
+    print(os.environ["LP_SERVER"]); sys.exit(0)
+if "--raw" in a:
+    sys.stdout.buffer.write(b"\0" * int(os.environ["LP_GET_BYTES"])); sys.exit(0)
+script = a[a.index("--") + 3]
+if "tools-done" in script:
+    print("tools-done"); sys.exit(0)
+n = int(a[-1])
+spdy = os.environ.get("KUBECTL_REMOTE_COMMAND_WEBSOCKETS") == "false"
+rate = float(os.environ["LP_SPDY_RATE" if spdy else "LP_WS_RATE"])
+mark = os.path.join(os.environ["LP_STATE"], str(os.getpid()))
+open(mark, "w").close()
+time.sleep(float(os.environ["LP_T"]))
+if os.environ.get("LP_SHARE") == "1":
+    time.sleep(0.2)
+    rate /= max(1, len(os.listdir(os.environ["LP_STATE"])))
+sent = 0
+while sent < n:
+    k = min(1000, n - sent)
+    sys.stdout.buffer.write(os.urandom(k)); sys.stdout.flush()
+    sent += k
+    time.sleep(k / rate)
+os.remove(mark)

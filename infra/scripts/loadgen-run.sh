@@ -72,7 +72,7 @@
 #      the count and md5 of the transfer rows' ids in the database against
 #      those of the acknowledged transfers' request_ids; on a difference the ids
 #      are fetched in keyset chunks (500 ids per exec under timeout 15, halved
-#      down to 100 after a slow or failed exec, correction 34.2) into
+#      down to 100 after a failed exec, corrections 34.2 and 39.1) into
 #      ${EV}.row-ids/ and acked-but-missing (the data loss) and
 #      present-but-never-acked are listed. data_loss goes into the verdict line
 #      and, for a crash run, ${EV}.envelope.txt.
@@ -104,9 +104,9 @@
 # file of runs/<run_id> is fetched gzipped in byte ranges, each one short
 # `kubectl exec` (gzip -nc FILE | tail -c +OFFSET | head -c SIZE: gzip -n gives
 # the same bytes every time) under a 15 s timeout, 4 at a time (COPY_WORKERS,
-# 1 to 8). SIZE starts at 32 KiB and halves, down to 4 KiB, after a chunk that
-# took more than 10 s or failed; a failed range is retried at the current
-# SIZE, up to 5 tries. Then the sha256 and size of every file and the
+# 1 to 8). SIZE starts at 32 KiB and halves, down to 4 KiB, after a failed try
+# (a slow success keeps it, correction 39.1); a failed range is retried at the
+# current SIZE, up to 5 tries. COPY_EXEC_SPDY=1 uses SPDY instead of websockets. Then the sha256 and size of every file and the
 # acks.jsonl line count are checked against the pod. Exec streams to EKS from
 # this machine are cut after about 17 s (item 97), and kubectl cp failed every
 # time on a 12 MB run (21 Nov).
@@ -592,16 +592,18 @@ copy_failed() { # reason
   echo "No verdicts were computed." >&2
   exit 1
 }
-# Chunk sizing (brief P5-S3 Section 10 correction 34.1): every exec should end
-# in about 10 s, well inside the 17 s cut. A chunk is a byte range of a file's
+# Chunk sizing (brief P5-S3 Section 10 corrections 34.1 and 39.1): every exec
+# should end well inside the 17 s cut. A chunk is a byte range of a file's
 # gzip stream. Ranges wait in one queue (all files); a worker takes the front
 # range and fetches its first SIZE bytes, putting the rest back at the front.
-# SIZE starts at 32 KiB and never grows; a chunk that took more than 10 s, or
-# failed (cut, timeout, short read), sets SIZE to half the size it asked for
-# (never below 4 KiB). A failed range goes back to the front and is retried at
-# the SIZE of that moment, so a retry may cover less than the first try did.
-# 15 s per exec, 5 tries per range start, COPY_WORKERS workers (1 to 8,
-# default 4).
+# SIZE starts at 32 KiB and never grows. A failed try (cut, timeout, short
+# read, kubectl error) sets SIZE to half the size it asked for (never below
+# 4 KiB); a slow success (over 10 s) keeps SIZE and is only counted. A failed
+# range goes back to the front and is retried at the SIZE of that moment, so
+# a retry may cover less than the first try did. 15 s per exec, 5 tries per
+# range start, COPY_WORKERS workers (1 to 8, default 4). COPY_EXEC_SPDY=1 runs
+# every exec over SPDY (KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false) instead of
+# kubectl's default websockets (correction 39.3).
 fetch_run() { # run_id dest
   python3 -I - "${NS}" "${POD}" "$1" "$2" <<'PY'
 import collections, gzip, hashlib, os, subprocess, sys, threading, time
@@ -614,13 +616,21 @@ except ValueError:
     WORKERS = 0
 if not 1 <= WORKERS <= 8:
     sys.exit(f"COPY_WORKERS must be 1 to 8, got {os.environ.get('COPY_WORKERS')!r}")
+SPDY = os.environ.get("COPY_EXEC_SPDY", "0") or "0"
+if SPDY not in ("0", "1"):
+    sys.exit(f"COPY_EXEC_SPDY must be 0 or 1, got {SPDY!r}")
+ENV = dict(os.environ)
+if SPDY == "1":
+    ENV["KUBECTL_REMOTE_COMMAND_WEBSOCKETS"] = "false"
+PROTO = "spdy" if SPDY == "1" else "websockets"
 base = f"/runs/{run_id}"
 retries = 0
+print(f"   copy-out over kubectl exec, protocol {PROTO}, {WORKERS} workers", flush=True)
 
 def kexec(script, *args, binary=False):
     cmd = ["kubectl", "-n", ns, "exec", "-c", "loadgen", pod, "--", "sh", "-c", script, "sh", *args]
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S)
+        r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S, env=ENV)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"timeout {TIMEOUT_S} s")
     if r.returncode != 0:
@@ -701,9 +711,8 @@ def worker():
                 parts[name][start] = b
                 st["done_bytes"] += want
                 st["chunks"] += 1
-                if dt > SLOW_S:
+                if dt > SLOW_S:   # counted only: a slow success keeps SIZE (39.1)
                     st["slow"] += 1
-                    shrink(asked, f"{name} bytes {start}-{stop} took {dt:.1f} s")
                 if time.monotonic() >= st["next_report"]:
                     st["next_report"] += 60
                     print(f"   progress: {st['done_bytes']} of {total_gz} bytes gzipped after {time.monotonic() - t0:.0f} s, chunk size {st['size']}", flush=True)
@@ -746,7 +755,7 @@ for name, (size, sha, gzsize) in info.items():
 os.rename(tmp, dest)
 el = time.monotonic() - t0
 print(f"   fetched {len(files)} files, {total_gz} bytes gzipped, in {el:.1f} s = {total_gz / max(el, 0.001):.0f} bytes/s; "
-      f"{st['chunks']} chunks, {WORKERS} workers, final chunk size {st['size']} bytes, {st['slow']} slow chunks, {retries} retries", flush=True)
+      f"{st['chunks']} chunks, {WORKERS} workers, protocol {PROTO}, final chunk size {st['size']} bytes, {st['slow']} slow chunks, {retries} retries", flush=True)
 PY
 }
 set +e
@@ -1247,10 +1256,11 @@ done < "${WORK}/step7.tsv"
 #
 # >>> keyset fetch (tests/row-identity/run.sh cuts this function out)
 # rows_by_id ARGS...: lib/row_identity.py as it stands (digest, lists,
-# verdict), with its keyset fetch replaced (correction 34.2): 500 ids per exec
-# (about 18 KB), each exec once under timeout 15; an exec that took more than
-# 10 s or failed halves the ids per exec for the rest, down to 100, and a
-# failed chunk is retried from the same key at the new size, up to 5 tries.
+# verdict), with its keyset fetch replaced (corrections 34.2 and 39.1): 500 ids
+# per exec (about 18 KB), each exec once under timeout 15; a failed exec
+# halves the ids per exec for the rest, down to 100 (a slow success keeps the
+# size), and a failed chunk is retried from the same key at the new size, up
+# to 5 tries. COPY_EXEC_SPDY=1: over SPDY, as the copy-out (39.3).
 # lib/row_identity.py itself is unchanged (correction 37.2's file list).
 rows_by_id() {
   python3 -I - "${SCRIPTS}/lib" --chunk 500 "$@" <<'PY'
@@ -1260,12 +1270,18 @@ sys.path.insert(0, sys.argv[1])
 import row_identity as ri
 
 FIRST, FLOOR, SLOW_S, TRIES, TIMEOUT_S = 500, 100, 10.0, 5, 15
+SPDY = os.environ.get("COPY_EXEC_SPDY", "0") or "0"
+if SPDY not in ("0", "1"):
+    sys.exit(f"COPY_EXEC_SPDY must be 0 or 1, got {SPDY!r}")
+ENV = dict(os.environ)
+if SPDY == "1":
+    ENV["KUBECTL_REMOTE_COMMAND_WEBSOCKETS"] = "false"
 
 def query_once(db, sql):
     cmd = ["kubectl", "-n", db.ns, "exec", "-i", db.pod, "-c", "patroni", "--", "sh", "-c", ri.POD_SH, "sh", sql]
     db.execs += 1
     try:
-        r = subprocess.run(cmd, input=db.secret, capture_output=True, timeout=TIMEOUT_S)
+        r = subprocess.run(cmd, input=db.secret, capture_output=True, timeout=TIMEOUT_S, env=ENV)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"timeout {TIMEOUT_S} s")
     if r.returncode != 0:
@@ -1285,12 +1301,13 @@ def fetch_ids(db, out_dir, chunk):
         except Exception as e:
             out, err = "", e
         dt = time.monotonic() - t
-        if err is not None or dt > SLOW_S:
+        if err is not None:
             new = max(FLOOR, asked // 2)
             if new < size:
-                why = f"failed: {str(err)[:120]}" if err is not None else f"took {dt:.1f} s"
-                print(f"   ids per exec {size} -> {new} (chunk {n + 1} {why})", flush=True)
+                print(f"   ids per exec {size} -> {new} (chunk {n + 1} failed: {str(err)[:120]})", flush=True)
                 size = new
+        elif dt > SLOW_S:   # a slow success keeps the size (39.1)
+            print(f"   chunk {n + 1} took {dt:.1f} s at {asked} ids (size kept)", flush=True)
         if err is not None:
             tries += 1
             if tries >= TRIES:
@@ -1311,7 +1328,7 @@ def fetch_ids(db, out_dir, chunk):
             fh.writelines(r + "\n" for r in rows)
         ids.extend(rows)
         if len(rows) < asked:
-            print(f"   keyset: {n} chunks, ids asked per exec: {' '.join(map(str, asked_log))}", flush=True)
+            print(f"   keyset: {n} chunks, protocol {'spdy' if SPDY == '1' else 'websockets'}, ids asked per exec: {' '.join(map(str, asked_log))}", flush=True)
             return ids, n
         last = rows[-1]
 

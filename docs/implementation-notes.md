@@ -914,3 +914,22 @@ Session 1 (23 Nov) aborted at bootstrap step 10; record `docs/checkpoints/p5-s3-
 - Through `kubectl proxy`, a kubectl 1.36 websocket exec whose output backlogs is closed about 10.35 s after it starts (`close 1006`); SPDY is not. The closer is unverified (kubectl's own timers ruled out).
 - The probe's stream rates were within 0 to 5% of the settings. Its copy-out estimate was 24% to 67% low, because it leaves out per-exec setup.
 - Docker rule passed at start, before creating and before deleting the sandbox; `fyp` not touched; kind-fyp server `https://127.0.0.1:37191` throughout.
+
+**Corrections 38 and 39 (24 Nov 2026, Part A, offline):**
+- 38.1: the c2 code was committed as it stood (`cd88702`), with correction 39 on top. The `worst` failure belongs to correction 35's simulator spec, which throttled plain GETs per connection, against 21 Nov's 195 KB/s GET; `tests/link-sim/README.md` records this.
+- 38.5: the keyset fetch stays in `loadgen-run.sh` (`rows_by_id`, which imports `lib/row_identity.py` unchanged and replaces its `fetch_ids`). A later step may move it into the library.
+- 38.6: D246 stays on the "Register IDs" line above.
+- 38.9: C0 starts only if at least 90 + (E - 3) min remain when C3's block ends. The 165-minute check before `eks-up.sh` stays at 165.
+- 39.1: copy-out and keyset halve only on a failed try; a slow success keeps its size and is counted. Tests: copy-out `slow`, `slow-all`, `floor` (by cuts); keyset `slow`, `floor` (by failures).
+- 39.3: `COPY_EXEC_SPDY=1` sets `KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false` on every copy-out and keyset exec; the default stays websockets, and each prints its protocol. `link-probe.sh` runs its 1-stream and 4-stream sets over both protocols, with each stream's end reason.
+- 39.2 and 39.4: `link-probe.sh` prints `COPY-OUT ESTIMATE (with setup)` and `RECOMMEND: COPY_WORKERS=` and `COPY_EXEC_SPDY=` lines. New suite `tests/link-probe/` (fake kubectl, and `estimate()` cut out of the script).
+- 39.2, recomputed from c2's probe files (`docs/evidence/p5-s3/c2-link/c2-estimate-with-setup.txt`); minutes per candidate:
+
+  | Profile | Old estimate | With setup, W=4 | With setup, recommended W | Measured, 4 workers |
+  |---|---|---|---|---|
+  | 21nov | 3.2 | 4.1 | 3.2 (W=6) | 4.3 |
+  | slow | 12.8 | 26.1 | 17.4 (W=6) | 38.7 (6 workers: 28.8), under the old rule that shrank 8 KiB chunks to 4 KiB |
+  | worst | 25.6 | 79.9 (no size fits 12 s) | 53.3 (W=6) | failed |
+  | worst-diag | 25.6 | 39.3 | 26.2 (W=6) | 33.7 |
+
+  With W=4 the setup estimate is within 5% (21nov) and 17% high (worst-diag) of the measured copies. On 21nov the 3.5x rule recommends 6 workers although the total (24 KB/s) binds there; the min() with the 4-stream rate then gives 3.2 min, against 4.3 measured.

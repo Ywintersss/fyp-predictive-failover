@@ -11,6 +11,9 @@
 #   cut   FILE START N   the first N calls at START print half the bytes and exit 1
 #   hang  FILE START N   the first N calls at START sleep $CO_HANG_S (past the timeout)
 #   slowabove SIZE       every call asking for more than SIZE bytes is slow
+#   cutabove SIZE        every call asking for more than SIZE bytes is cut
+# Every call (listing included) appends its KUBECTL_REMOTE_COMMAND_WEBSOCKETS
+# value (or "unset") to $CO_LOG.env.
 # FILE * matches any file. A rule's uses are claimed with O_EXCL marker files
 # in $CO_STATE, so concurrent calls never apply one use twice.
 import os, subprocess, sys, time
@@ -20,6 +23,8 @@ i = args.index("--")
 script, rest = args[i + 3], args[i + 5:]
 root = os.environ["CO_ROOT"]
 rest = [a.replace("/runs/", root + "/", 1) if a.startswith("/runs/") else a for a in rest]
+with open(os.environ["CO_LOG"] + ".env", "a") as fh:
+    fh.write(os.environ.get("KUBECTL_REMOTE_COMMAND_WEBSOCKETS", "unset") + "\n")
 
 def run():
     r = subprocess.run(["sh", "-c", script, "sh", *rest], capture_output=True)
@@ -48,9 +53,9 @@ for line in open(os.environ.get("CO_RULES", "/dev/null")):
     f = line.split()
     if not f:
         continue
-    if f[0] == "slowabove":
+    if f[0] in ("slowabove", "cutabove"):
         if size > int(f[1]):
-            action = "slow"
+            action = "slow" if f[0] == "slowabove" else "cut"
             break
         continue
     kind, fname, fstart, n = f

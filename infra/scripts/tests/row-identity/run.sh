@@ -16,7 +16,12 @@
 #                 every id fetched once, the keyset crosses each boundary.
 # Keyset sizes (correction 34.2), loadgen-run.sh's rows_by_id over 1200 ids:
 #   sizes:        500 ids per exec: LIMITs 500 500 500;
-#   floor:        every query above 100 slow: 500 250 125 then 100 to the end;
+#   slow:         every query above 100 slow but successful: 500 to the end
+#                 (correction 39.1: only a failed query halves);
+#   floor:        every query above 100 fails: 500 250 125 fail, then 100 to
+#                 the end (12 full chunks and an empty one);
+#   spdy:         COPY_EXEC_SPDY=1 sets KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false
+#                 on every keyset query;
 #   fail, hang:   the first query fails (or passes the timeout) once: retried
 #                 from the same key at 250, then 250 to the end.
 #
@@ -124,8 +129,15 @@ kcheck() { # name want-limits
 }
 krun sizes RI_NONE=1
 kcheck sizes "500 500 500 "
-krun floor RI_SLOW_ABOVE=100
-kcheck floor "500 250 125 100 100 100 100 "
+krun slow RI_SLOW_ABOVE=100
+kcheck slow "500 500 500 "
+grep -q 'took .* at 500 ids (size kept)' "${TMP}/k-slow.txt" && echo "PASS keyset-slow: slow successes keep 500" || { echo "FAIL keyset-slow: no size-kept line"; fail=1; }
+krun floor RI_FAIL_ABOVE=100
+kcheck floor "500 250 125 100 100 100 100 100 100 100 100 100 100 100 100 100 "
+krun spdy COPY_EXEC_SPDY=1 RI_ENVLOG="${TMP}/k-spdy.env"
+kcheck spdy "500 500 500 "
+[[ "$(sort -u "${TMP}/k-spdy.env")" == false ]] && grep -q 'protocol spdy' "${TMP}/k-spdy.txt" \
+  && echo "PASS keyset-spdy: every query had KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false" || { echo "FAIL keyset-spdy"; fail=1; }
 krun fail RI_FAIL_ONCE=fail
 kcheck fail "500 250 250 250 250 250 "
 first2="$(grep -v 'md5(' "${RI_LOG}" | head -n 2 | grep -c "id > '")"

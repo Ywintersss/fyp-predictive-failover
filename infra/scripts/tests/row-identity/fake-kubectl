@@ -17,6 +17,8 @@ lim = int(re.search(r"LIMIT (\d+)", sql).group(1))
 #   RI_FAIL_ONCE=fail|hang  the first keyset query exits 1, or sleeps
 #                           $RI_HANG_S (past the caller's timeout); marker in $RI_STATE
 #   RI_SLOW_ABOVE=N         a keyset query with LIMIT above N sleeps $RI_SLOW_S
+#   RI_FAIL_ABOVE=N         a keyset query with LIMIT above N exits 1 (cut)
+#   RI_ENVLOG=F             append KUBECTL_REMOTE_COMMAND_WEBSOCKETS (or unset) to F
 import time
 once = os.environ.get("RI_FAIL_ONCE")
 if once and not os.path.exists(os.path.join(os.environ["RI_STATE"], "failed-once")):
@@ -26,6 +28,12 @@ if once and not os.path.exists(os.path.join(os.environ["RI_STATE"], "failed-once
     else:
         sys.stderr.write("error: stream closed (cut)\n")
         sys.exit(1)
+if os.environ.get("RI_ENVLOG"):
+    with open(os.environ["RI_ENVLOG"], "a") as fh:
+        fh.write(os.environ.get("KUBECTL_REMOTE_COMMAND_WEBSOCKETS", "unset") + "\n")
+if os.environ.get("RI_FAIL_ABOVE") and lim > int(os.environ["RI_FAIL_ABOVE"]):
+    sys.stderr.write("error: stream closed (cut)\n")
+    sys.exit(1)
 if os.environ.get("RI_SLOW_ABOVE") and lim > int(os.environ["RI_SLOW_ABOVE"]):
     time.sleep(float(os.environ["RI_SLOW_S"]))
 rest = [i for i in ids if m is None or i > m.group(1)]
