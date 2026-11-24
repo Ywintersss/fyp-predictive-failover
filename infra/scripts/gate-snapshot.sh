@@ -13,8 +13,9 @@
 # Sections: nodes; namespace data (Patroni pods, patronictl list, etcd endpoint
 # status, the leader key, Patroni /cluster, HAProxy's Patroni servers);
 # namespace wallet (Deployments, service pods, db-reset Jobs and CronJob);
-# namespace experiment (loadgen status); helm list -A. A section that fails
-# prints its error and the script goes on.
+# namespace experiment (loadgen status); helm releases (EKS: the release
+# Secrets' labels; kind: helm list -A). A section that fails prints its error
+# and the script goes on.
 #
 # It tries each pod in turn with a short timeout, so it still works when one
 # node is paused (docker pause) and its pods stop answering.
@@ -128,7 +129,14 @@ wallet_resets() {
   section "wallet: Deployments and service pods" wallet_deployments
   section "wallet: db-reset CronJob and Jobs" wallet_resets
   section "experiment: loadgen status" kubectl -n experiment exec loadgen-0 -- loadgen status
-  section "helm list -A" helm list -A
+  # On EKS the release records come from the Secrets' labels (server-side
+  # table, no Secret data): `helm list -A` downloads every release Secret and
+  # the link reset those reads on 24 Nov 2026. On kind: helm list -A.
+  if [[ "${FYP_TARGET:-}" == eks ]]; then
+    section "helm releases (Secret labels)" kubectl get secrets -A -l owner=helm -L name,version,status
+  else
+    section "helm list -A" helm list -A
+  fi
 } 2>&1 | tee "$OUT"
 
 echo

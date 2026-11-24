@@ -429,7 +429,44 @@ out = {"environment": env,
        "nodes": {k: {"pod": f"{ns}/{name}", **node_facts(pod_node(ns, name))} for k, (ns, name) in placed.items()}}
 print(json.dumps(out))
 PY
-helm list -A -o json | jq '[.[] | {name, namespace, revision, status, chart, app_version}]' > "${WORK}/helm.json"
+# Releases. On EKS (24 Nov 2026, session 2): `helm list -A` downloads every
+# release Secret (chaos-mesh's is about 600 KB), and the link reset those
+# reads, killing two runs here before their load started. So on EKS the
+# release records come from the Secrets' labels through the server-side table
+# (no Secret data crosses the link), and chart and app_version from each
+# chart's Chart.yaml in this repository at HEAD, labelled as such (chaos-mesh:
+# the pinned VERSION in chaos-mesh-install.sh). On kind: helm list, as before.
+if [[ "${ENVIRONMENT}" == eks ]]; then
+  kubectl get secrets -A -l owner=helm -L name,version,status --no-headers > "${WORK}/helm-table.txt"
+  python3 -I - "${WORK}/helm-table.txt" "${REPO_ROOT}" "$(git -C "${REPO_ROOT}" rev-parse HEAD)" > "${WORK}/helm.json" <<'PY'
+import json, os, re, sys
+table, root, commit = sys.argv[1:4]
+def chart_meta(name):
+    p = os.path.join(root, "infra", "charts", name, "Chart.yaml")
+    if os.path.isfile(p):
+        y = {k: v.strip().strip('"') for k, v in re.findall(r"^(name|version|appVersion):\s*(.+)$", open(p).read(), re.M)}
+        return f"{y.get('name', name)}-{y.get('version', '?')}", y.get("appVersion")
+    if name == "chaos-mesh":
+        m = re.search(r'^VERSION="([^"]+)"', open(os.path.join(root, "infra", "scripts", "chaos-mesh-install.sh")).read(), re.M)
+        return f"chaos-mesh-{m.group(1) if m else '?'}", m.group(1) if m else None
+    return None, None
+out = []
+for line in open(table):
+    f = line.split()
+    if len(f) < 8:
+        continue
+    ns, rel, rev, status = f[0], f[5], f[6], f[7]
+    chart, app = chart_meta(rel)
+    out.append({"name": rel, "namespace": ns, "revision": int(rev) if rev.isdigit() else rev, "status": status,
+                "chart": chart, "app_version": app,
+                "source": f"status and revision from the release Secret labels; chart and app_version from the repo at {commit}"})
+if not out:
+    sys.exit("no helm release Secrets in the table")
+print(json.dumps(sorted(out, key=lambda r: (r["namespace"], r["name"], str(r["revision"])))))
+PY
+else
+  helm list -A -o json | jq '[.[] | {name, namespace, revision, status, chart, app_version}]' > "${WORK}/helm.json"
+fi
 jq -n \
   --arg commit "$(git -C "${REPO_ROOT}" rev-parse HEAD)" --argjson dirty "${dirty}" \
   --arg context "$(kubectl config current-context)" --arg mode "${MODE}" \
