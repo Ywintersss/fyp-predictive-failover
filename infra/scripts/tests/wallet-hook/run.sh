@@ -25,7 +25,9 @@
 # namespace wallet and the render's sha256.
 #
 # link_probe cases: fast (2,000,000 B at once: no warning), slow (50,000 B
-# after 1 s: warning), fail (kubectl exits 1: advisory line, exit 0).
+# after 1 s: warning), fail (kubectl exits 1, connection refused: advisory
+# line, exit 0), timed-out (kubectl exits 1 with a Client.Timeout message:
+# "LINK PROBE: below 13 KB/s (timed out ...)" and the warning, correction 33.4).
 #
 # Exit: 0 every case passed; 1 any failed.
 # Usage: infra/scripts/tests/wallet-hook/run.sh [-v]
@@ -209,10 +211,11 @@ wallet_case timeout         absent   absent              running  1 c_timeout WA
 wallet_case bad-render      absent   absent              complete 1 c_bad_render
 
 echo "link_probe"
-probe_case() { # name bytes delay rc want-pattern unwanted-pattern
+probe_case() { # name bytes delay rc want-pattern unwanted-pattern [error-text]
   local name="$1" work="${TMP}/probe-$1" ok=1
   setup "${work}" absent absent complete
   echo "$2" > "${work}/raw-bytes"; echo "$3" > "${work}/raw-delay"; echo "$4" > "${work}/raw-rc"
+  [[ -z "${7:-}" ]] || echo "$7" > "${work}/raw-err"
   run_body "${work}" 'link_probe'
   check "${name}" "exit 0" [ "$(cat "${work}/rc")" -eq 0 ] || ok=0
   check "${name}" "request timeout 120 s" has '^kubectl get --raw /openapi/v3/api/v1 --request-timeout=120s$' "${work}/calls" || ok=0
@@ -222,7 +225,13 @@ probe_case() { # name bytes delay rc want-pattern unwanted-pattern
 }
 probe_case fast 2000000 0 0 'LINK PROBE: GET /openapi/v3/api/v1: 2000000 bytes in' 'LINK WARNING'
 probe_case slow 50000   1 0 'LINK WARNING: .* is below 100 KB/s' ''
-probe_case fail 0       0 1 'failed after .* advisory only, carrying on' ''
+probe_case fail 0       0 1 'failed after .* advisory only, carrying on' 'below 13 KB/s' 'Unable to connect to the server: dial tcp: connect: connection refused'
+probe_case timed-out 0  0 1 'LINK PROBE: below 13 KB/s (timed out after' 'failed after'
+if grep -q 'LINK WARNING: below 100 KB/s' "${TMP}/probe-timed-out/out.txt"; then
+  echo "PASS probe-timed-out: warning printed"
+else
+  echo "FAIL probe-timed-out: no warning"; failed=1
+fi
 
 if [[ "${failed}" -eq 0 ]]; then echo "WALLET-HOOK TESTS: PASS"; else echo "WALLET-HOOK TESTS: FAIL"; fi
 exit "${failed}"

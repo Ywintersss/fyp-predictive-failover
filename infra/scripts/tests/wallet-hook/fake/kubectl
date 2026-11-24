@@ -5,7 +5,8 @@
 #   after-apply  the job state after an apply: complete | failed | running;
 #                the sha is read from the applied object's annotation
 #   complete-after  optional: a running job turns complete on this get (count)
-#   raw-bytes, raw-delay, raw-rc   the `get --raw` reply (link probe)
+#   raw-bytes, raw-delay, raw-rc   the `get --raw` reply (link probe);
+#   raw-err      optional: its error text (default: a Client.Timeout message)
 # An applied object is saved to ${FAKE_DIR}/applied.yaml.
 set -uo pipefail
 printf 'kubectl %s\n' "$*" >> "${FAKE_DIR}/calls"
@@ -24,7 +25,10 @@ case "${args}" in
     sleep_s="$(cat "${FAKE_DIR}/raw-delay" 2>/dev/null || echo 0)"
     command -p sleep "${sleep_s}"
     rc="$(cat "${FAKE_DIR}/raw-rc" 2>/dev/null || echo 0)"
-    if [[ "${rc}" -ne 0 ]]; then echo "Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded)" >&2; exit "${rc}"; fi
+    if [[ "${rc}" -ne 0 ]]; then
+      cat "${FAKE_DIR}/raw-err" >&2 2>/dev/null || echo "Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded)" >&2
+      exit "${rc}"
+    fi
     head -c "$(cat "${FAKE_DIR}/raw-bytes")" /dev/zero ;;
   *" get job db-init "*)
     st="$(cat "${FAKE_DIR}/job")"

@@ -71,9 +71,11 @@
 #      Every mode also judges "rows by id" (correction 19, lib/row_identity.py):
 #      the count and md5 of the transfer rows' ids in the database against
 #      those of the acknowledged transfers' request_ids; on a difference the ids
-#      are fetched in chunks of 2000 into ${EV}.row-ids/ and acked-but-missing
-#      (the data loss) and present-but-never-acked are listed. data_loss goes
-#      into the verdict line and, for a crash run, ${EV}.envelope.txt.
+#      are fetched in keyset chunks (500 ids per exec under timeout 15, halved
+#      down to 100 after a slow or failed exec, correction 34.2) into
+#      ${EV}.row-ids/ and acked-but-missing (the data loss) and
+#      present-but-never-acked are listed. data_loss goes into the verdict line
+#      and, for a crash run, ${EV}.envelope.txt.
 #
 # Rate 50/s (D109). Seed 20261105 unless LOADGEN_SEED is set. Intervals use
 # `sleep` and the monotonic clock (D178); the wall clock only labels evidence.
@@ -98,13 +100,16 @@
 # the verdicts. Host clockwatch cannot be resumed: exit check 5 is printed as
 # NOT JUDGED and does not count.
 #
-# Copy-out (correction 14): each file of runs/<run_id> is fetched gzipped in
-# 32 KiB chunks, each chunk one short `kubectl exec` (gzip -nc FILE | tail -c
-# +OFFSET | head -c 32768: gzip -n gives the same bytes every time), 4 at a
-# time, each chunk retried up to 5 times; then the sha256 and size of every
-# file and the acks.jsonl line count are checked against the pod. Exec
-# streams to EKS from this machine were cut after about 17 s on 21 Nov, and
-# kubectl cp failed every time on a 12 MB run.
+# Copy-out (correction 14; sizes from P5-S3 Section 10 correction 34.1): each
+# file of runs/<run_id> is fetched gzipped in byte ranges, each one short
+# `kubectl exec` (gzip -nc FILE | tail -c +OFFSET | head -c SIZE: gzip -n gives
+# the same bytes every time) under a 15 s timeout, 4 at a time (COPY_WORKERS,
+# 1 to 8). SIZE starts at 32 KiB and halves, down to 4 KiB, after a chunk that
+# took more than 10 s or failed; a failed range is retried at the current
+# SIZE, up to 5 tries. Then the sha256 and size of every file and the
+# acks.jsonl line count are checked against the pod. Exec streams to EKS from
+# this machine are cut after about 17 s (item 97), and kubectl cp failed every
+# time on a 12 MB run (21 Nov).
 #
 # Usage (from anywhere inside the repo):
 #   infra/scripts/loadgen-run.sh steady|switchover|crash [SECONDS]
@@ -587,18 +592,37 @@ copy_failed() { # reason
   echo "No verdicts were computed." >&2
   exit 1
 }
+# Chunk sizing (brief P5-S3 Section 10 correction 34.1): every exec should end
+# in about 10 s, well inside the 17 s cut. A chunk is a byte range of a file's
+# gzip stream. Ranges wait in one queue (all files); a worker takes the front
+# range and fetches its first SIZE bytes, putting the rest back at the front.
+# SIZE starts at 32 KiB and never grows; a chunk that took more than 10 s, or
+# failed (cut, timeout, short read), sets SIZE to half the size it asked for
+# (never below 4 KiB). A failed range goes back to the front and is retried at
+# the SIZE of that moment, so a retry may cover less than the first try did.
+# 15 s per exec, 5 tries per range start, COPY_WORKERS workers (1 to 8,
+# default 4).
 fetch_run() { # run_id dest
   python3 -I - "${NS}" "${POD}" "$1" "$2" <<'PY'
-import concurrent.futures, gzip, hashlib, os, subprocess, sys, time
+import collections, gzip, hashlib, os, subprocess, sys, threading, time
 
 ns, pod, run_id, dest = sys.argv[1:5]
-CHUNK, WORKERS, TRIES, TIMEOUT_S = 32768, 4, 5, 25
+CHUNK_MAX, CHUNK_MIN, SLOW_S, TRIES, TIMEOUT_S = 32768, 4096, 10.0, 5, 15
+try:
+    WORKERS = int(os.environ.get("COPY_WORKERS", "4"))
+except ValueError:
+    WORKERS = 0
+if not 1 <= WORKERS <= 8:
+    sys.exit(f"COPY_WORKERS must be 1 to 8, got {os.environ.get('COPY_WORKERS')!r}")
 base = f"/runs/{run_id}"
 retries = 0
 
 def kexec(script, *args, binary=False):
     cmd = ["kubectl", "-n", ns, "exec", "-c", "loadgen", pod, "--", "sh", "-c", script, "sh", *args]
-    r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"timeout {TIMEOUT_S} s")
     if r.returncode != 0:
         raise RuntimeError(f"exit {r.returncode}: {r.stderr.decode(errors='replace').strip()[-200:]}")
     return r.stdout if binary else r.stdout.decode()
@@ -631,30 +655,98 @@ if reuse:  # --finish after an earlier copy: keep it only if it matches the pod
     sys.exit(0)
 tmp = dest + ".fetching"
 os.makedirs(tmp)
-total_gz = 0
-for name, size, sha, gzsize in files:
-    size, gzsize = int(size), int(gzsize)
-    n = (gzsize + CHUNK - 1) // CHUNK
-    def chunk(i, name=name, gzsize=gzsize):
-        want = min(CHUNK, gzsize - i * CHUNK)
-        def get():
-            b = kexec('gzip -nc "$1" | tail -c +"$2" | head -c "$3"', f"{base}/{name}", str(i * CHUNK + 1), str(CHUNK), binary=True)
+info = {name: (int(size), sha, int(gzsize)) for name, size, sha, gzsize in files}
+total_gz = sum(g for _, _, g in info.values())
+queue = collections.deque((name, 0, g) for name, (_, _, g) in info.items() if g > 0)
+parts = {name: {} for name in info}   # name -> {start: bytes}
+tries = collections.Counter()         # (name, start) -> failed tries
+lock = threading.Condition()
+st = {"size": CHUNK_MAX, "busy": 0, "error": None, "done_bytes": 0, "chunks": 0, "slow": 0, "next_report": time.monotonic() + 60}
+
+def shrink(asked, why):
+    # Half the size this chunk asked for, never below the floor and never
+    # above the current size (another worker may have halved already).
+    new = max(CHUNK_MIN, min(st["size"], asked // 2))
+    if new < st["size"]:
+        print(f"   chunk size {st['size']} -> {new} bytes ({why})", flush=True)
+        st["size"] = new
+
+def worker():
+    global retries
+    while True:
+        with lock:
+            while not queue and st["busy"] and st["error"] is None:
+                lock.wait()
+            if st["error"] is not None or not queue:
+                return
+            name, start, end = queue.popleft()
+            asked = st["size"]
+            stop = min(end, start + asked)
+            if stop < end:
+                queue.appendleft((name, stop, end))
+            st["busy"] += 1
+        want = stop - start
+        t = time.monotonic()
+        try:
+            b = kexec('gzip -nc "$1" | tail -c +"$2" | head -c "$3"', f"{base}/{name}", str(start + 1), str(want), binary=True)
             if len(b) != want:
                 raise RuntimeError(f"short chunk: {len(b)} of {want} bytes")
-            return b
-        return tried(f"{name} chunk {i + 1}/{n}", get)
-    with concurrent.futures.ThreadPoolExecutor(WORKERS) as ex:
-        parts = list(ex.map(chunk, range(n)))
-    raw = gzip.decompress(b"".join(parts))
+            err = None
+        except Exception as e:
+            err = e
+        dt = time.monotonic() - t
+        with lock:
+            st["busy"] -= 1
+            if err is None:
+                parts[name][start] = b
+                st["done_bytes"] += want
+                st["chunks"] += 1
+                if dt > SLOW_S:
+                    st["slow"] += 1
+                    shrink(asked, f"{name} bytes {start}-{stop} took {dt:.1f} s")
+                if time.monotonic() >= st["next_report"]:
+                    st["next_report"] += 60
+                    print(f"   progress: {st['done_bytes']} of {total_gz} bytes gzipped after {time.monotonic() - t0:.0f} s, chunk size {st['size']}", flush=True)
+            else:
+                tries[(name, start)] += 1
+                n = tries[(name, start)]
+                if n >= TRIES:
+                    st["error"] = f"{name} bytes {start}-{stop}: {TRIES} attempts failed, last: {err}"
+                else:
+                    retries += 1
+                    print(f"   retry {n}/{TRIES - 1} {name} bytes {start}-{stop} after {dt:.1f} s: {str(err)[:160]}", flush=True)
+                    shrink(asked, f"{name} bytes {start}-{stop} failed")
+                    queue.appendleft((name, start, stop))
+            lock.notify_all()
+        if err is not None:
+            time.sleep(1)
+
+threads = [threading.Thread(target=worker, daemon=True) for _ in range(WORKERS)]
+for th in threads:
+    th.start()
+for th in threads:
+    th.join()
+if st["error"] is not None:
+    sys.exit(st["error"])
+for name, (size, sha, gzsize) in info.items():
+    got_parts, pos = parts[name], 0
+    for start in sorted(got_parts):
+        if start != pos:
+            sys.exit(f"{name}: gap in the fetched ranges at byte {pos}")
+        pos += len(got_parts[start])
+    if pos != gzsize:
+        sys.exit(f"{name}: fetched {pos} of {gzsize} gzipped bytes")
+    raw = gzip.decompress(b"".join(got_parts[s] for s in sorted(got_parts)))
     got = hashlib.sha256(raw).hexdigest()
     if len(raw) != size or got != sha:
         sys.exit(f"{name}: {len(raw)} bytes sha256 {got[:16]}, pod has {size} bytes sha256 {sha[:16]}")
     with open(os.path.join(tmp, name), "wb") as fh:
         fh.write(raw)
-    total_gz += gzsize
-    print(f"   {name}: {size} bytes ({gzsize} gzipped, {n} chunks), sha256 {sha[:16]} matches the pod", flush=True)
+    print(f"   {name}: {size} bytes ({gzsize} gzipped, {len(got_parts)} chunks), sha256 {sha[:16]} matches the pod", flush=True)
 os.rename(tmp, dest)
-print(f"   fetched {len(files)} files, {total_gz} bytes gzipped, in {time.monotonic() - t0:.1f} s, {retries} chunk retries", flush=True)
+el = time.monotonic() - t0
+print(f"   fetched {len(files)} files, {total_gz} bytes gzipped, in {el:.1f} s = {total_gz / max(el, 0.001):.0f} bytes/s; "
+      f"{st['chunks']} chunks, {WORKERS} workers, final chunk size {st['size']} bytes, {st['slow']} slow chunks, {retries} retries", flush=True)
 PY
 }
 set +e
@@ -721,14 +813,19 @@ elif [[ "${MODE}" == crash ]]; then
       break
     fi
   done
+  # kubectl logs without -f is a plain GET, not cut at 17 s like an exec
+  # (correction 33.1): timeout 90, and each file's size printed (34.3).
   for m in patroni-0 patroni-1 patroni-2; do
     since_arg=(); [[ -z "${SINCE}" ]] || since_arg=(--since-time="${SINCE}")
     if [[ "${m}" == "${FAULT_LEADER}" ]]; then
-      timeout 30 kubectl -n data logs "${m}" -c patroni --previous "${since_arg[@]}" > "${PD}/${m}-previous.log" 2>&1 || echo "(logs --previous failed: exit $?)" >> "${PD}/${m}-previous.log"
-      timeout 30 kubectl -n data logs "${m}" -c patroni "${since_arg[@]}" > "${PD}/${m}-current.log" 2>&1 || echo "(logs failed: exit $?)" >> "${PD}/${m}-current.log"
+      timeout 90 kubectl -n data logs "${m}" -c patroni --previous "${since_arg[@]}" > "${PD}/${m}-previous.log" 2>&1 || echo "(logs --previous failed: exit $?)" >> "${PD}/${m}-previous.log"
+      timeout 90 kubectl -n data logs "${m}" -c patroni "${since_arg[@]}" > "${PD}/${m}-current.log" 2>&1 || echo "(logs failed: exit $?)" >> "${PD}/${m}-current.log"
     else
-      timeout 30 kubectl -n data logs "${m}" -c patroni "${since_arg[@]}" > "${PD}/${m}.log" 2>&1 || echo "(logs failed: exit $?)" >> "${PD}/${m}.log"
+      timeout 90 kubectl -n data logs "${m}" -c patroni "${since_arg[@]}" > "${PD}/${m}.log" 2>&1 || echo "(logs failed: exit $?)" >> "${PD}/${m}.log"
     fi
+  done
+  for f in "${PD}"/patroni-*.log; do
+    printf '   Patroni log %s: %s bytes%s\n' "${f##*/}" "$(wc -c < "${f}" | tr -d ' ')" "$(grep -q '^(logs.*failed: exit' "${f}" && echo ', READ FAILED (see the file)')"
   done
   kubectl -n data get pods -l app.kubernetes.io/name=patroni -o wide > "${PD}/pods.txt" 2>&1 || true
   # The promotion: the first patronictl history row after the freeze whose
@@ -1144,8 +1241,85 @@ done < "${WORK}/step7.tsv"
 
 # ---------------------------------------------------------------- 7a. rows by id (correction 19)
 # The per-row loss check: lib/row_identity.py, one digest exec (timeout 20),
-# and on a difference a chunked keyset fetch of the ids into ${EV}.row-ids/.
+# and on a difference a chunked keyset fetch of the ids into ${EV}.row-ids/
+# (rows_by_id below: 500 ids per exec, halving to 100, correction 34.2).
 # The password reaches the pod on stdin only, as in db_counts.
+#
+# >>> keyset fetch (tests/row-identity/run.sh cuts this function out)
+# rows_by_id ARGS...: lib/row_identity.py as it stands (digest, lists,
+# verdict), with its keyset fetch replaced (correction 34.2): 500 ids per exec
+# (about 18 KB), each exec once under timeout 15; an exec that took more than
+# 10 s or failed halves the ids per exec for the rest, down to 100, and a
+# failed chunk is retried from the same key at the new size, up to 5 tries.
+# lib/row_identity.py itself is unchanged (correction 37.2's file list).
+rows_by_id() {
+  python3 -I - "${SCRIPTS}/lib" --chunk 500 "$@" <<'PY'
+import os, subprocess, sys, time
+sys.dont_write_bytecode = True   # no __pycache__ in infra/scripts/lib
+sys.path.insert(0, sys.argv[1])
+import row_identity as ri
+
+FIRST, FLOOR, SLOW_S, TRIES, TIMEOUT_S = 500, 100, 10.0, 5, 15
+
+def query_once(db, sql):
+    cmd = ["kubectl", "-n", db.ns, "exec", "-i", db.pod, "-c", "patroni", "--", "sh", "-c", ri.POD_SH, "sh", sql]
+    db.execs += 1
+    try:
+        r = subprocess.run(cmd, input=db.secret, capture_output=True, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"timeout {TIMEOUT_S} s")
+    if r.returncode != 0:
+        raise RuntimeError(f"exit {r.returncode}: {r.stderr.decode(errors='replace').strip()[-200:]}")
+    return r.stdout.decode()
+
+def fetch_ids(db, out_dir, chunk):
+    size = min(chunk, FIRST)
+    ids, last, n, tries, asked_log = [], None, 0, 0, []
+    while True:
+        asked = size
+        cond = f" AND id > '{last}'::uuid" if last else ""
+        sql = f"SELECT lower(id::text) FROM transactions WHERE kind = 'transfer'{cond} ORDER BY id LIMIT {asked}"
+        t = time.monotonic()
+        try:
+            out, err = query_once(db, sql), None
+        except Exception as e:
+            out, err = "", e
+        dt = time.monotonic() - t
+        if err is not None or dt > SLOW_S:
+            new = max(FLOOR, asked // 2)
+            if new < size:
+                why = f"failed: {str(err)[:120]}" if err is not None else f"took {dt:.1f} s"
+                print(f"   ids per exec {size} -> {new} (chunk {n + 1} {why})", flush=True)
+                size = new
+        if err is not None:
+            tries += 1
+            if tries >= TRIES:
+                raise RuntimeError(f"chunk {n + 1}: {TRIES} attempts failed, last: {err}")
+            print(f"   retry {tries}/{TRIES - 1} chunk {n + 1}", flush=True)
+            time.sleep(1)
+            continue
+        tries = 0
+        rows = [l.strip() for l in out.splitlines() if l.strip()]
+        bad = [r for r in rows if not ri.UUID.match(r)]
+        if bad:
+            raise RuntimeError(f"chunk {n + 1}: not a lower-case uuid: {bad[0]!r}")
+        if rows and last and rows[0] <= last:
+            raise RuntimeError(f"chunk {n + 1}: keyset did not advance ({rows[0]} after {last})")
+        n += 1
+        asked_log.append(asked)
+        with open(os.path.join(out_dir, f"chunk-{n:04d}.txt"), "w", encoding="utf-8") as fh:
+            fh.writelines(r + "\n" for r in rows)
+        ids.extend(rows)
+        if len(rows) < asked:
+            print(f"   keyset: {n} chunks, ids asked per exec: {' '.join(map(str, asked_log))}", flush=True)
+            return ids, n
+        last = rows[-1]
+
+ri.fetch_ids = fetch_ids
+sys.exit(ri.main(sys.argv[2:]))
+PY
+}
+# <<< keyset fetch
 DATA_LOSS=unknown
 ROWS_LINE="ROWS BY ID: NOT CHECKED (the database after the run was not read)"
 if [[ "${DB_AFTER_OK}" == true ]]; then
@@ -1155,7 +1329,7 @@ if [[ "${DB_AFTER_OK}" == true ]]; then
     | awk '{print "*:*:*:postgres:" $0}' > "${WORK}/pgpass-line" || : > "${WORK}/pgpass-line"
   if [[ -n "${rpod}" && -s "${WORK}/pgpass-line" ]]; then
     set +e
-    python3 -I "${SCRIPTS}/lib/row_identity.py" --acks "${DEST}/acks.jsonl" --pod "${rpod}" \
+    rows_by_id --acks "${DEST}/acks.jsonl" --pod "${rpod}" \
       --pass-file "${WORK}/pgpass-line" --out-dir "${EV}.row-ids" > "${EV}.row-ids.txt" 2>&1
     set -e
     rm -f "${WORK}/pgpass-line"

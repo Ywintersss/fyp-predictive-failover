@@ -14,6 +14,11 @@
 #   foreign:      the 7 plus an id not in the run: FAIL;
 #   chunks:       chunk size 3 over 8 rows (3, 3, 2) and over 6 rows (3, 3, 0):
 #                 every id fetched once, the keyset crosses each boundary.
+# Keyset sizes (correction 34.2), loadgen-run.sh's rows_by_id over 1200 ids:
+#   sizes:        500 ids per exec: LIMITs 500 500 500;
+#   floor:        every query above 100 slow: 500 250 125 then 100 to the end;
+#   fail, hang:   the first query fails (or passes the timeout) once: retried
+#                 from the same key at 250, then 250 to the end.
 #
 # Exit: 0 all pass; 1 a case failed. Usage: infra/scripts/tests/row-identity/run.sh
 # echo always returns 0, so `A && echo || { ...; }` is if-then-else here.
@@ -84,5 +89,52 @@ all="$(cat "${TMP}/out-chunks-8"/chunk-*.txt | sort | uniq | wc -l)"
 run chunks-6   six       3    1 1 4
 sizes="$(for f in "${TMP}/out-chunks-6"/chunk-*.txt; do wc -l < "$f"; done | tr '\n' ' ')"
 [[ "${sizes}" == "3 3 0 " ]] && echo "PASS chunks-6: an exact multiple ends with an empty chunk (${sizes% })" || { echo "FAIL chunks-6: ${sizes}"; fail=1; }
+# ---- keyset sizes (correction 34.2): loadgen-run.sh's rows_by_id, cut out
+# between its "keyset fetch" markers, over a database of 1200 transfer ids.
+# Time is scaled: the constants line (checked as written) gets SLOW_S 1.0 and
+# TIMEOUT_S 2; a slow query sleeps 1.3 s, a hanging one 3 s.
+KCONSTS='FIRST, FLOOR, SLOW_S, TRIES, TIMEOUT_S = 500, 100, 10.0, 5, 15'
+sed -n '/^# >>> keyset fetch/,/^# <<< keyset fetch/p' "${HERE}/../../loadgen-run.sh" > "${TMP}/rows_by_id.sh"
+if grep -qxF "${KCONSTS}" "${TMP}/rows_by_id.sh" && grep -q '^rows_by_id() {' "${TMP}/rows_by_id.sh"; then
+  sed -i "s/^${KCONSTS}\$/FIRST, FLOOR, SLOW_S, TRIES, TIMEOUT_S = 500, 100, 1.0, 5, 2/" "${TMP}/rows_by_id.sh"
+  echo "PASS keyset: rows_by_id cut out of loadgen-run.sh; constants as written (500, 100, 10.0, 5, 15)"
+else
+  echo "FAIL keyset: rows_by_id or its constants line not found in loadgen-run.sh"; fail=1
+fi
+python3 -I -c 'import sys, uuid
+open(sys.argv[1], "w").writelines(str(uuid.UUID(int=(k * 0x9e3779b97f4a7c15 + 7) % (1 << 128))) + "\n" for k in range(1, 1201))' "${TMP}/db-big.txt"
+krun() { # name env... : runs rows_by_id; prints the LIMITs asked, in order
+  local name="$1"; shift
+  : > "${RI_LOG}"; mkdir -p "${TMP}/state-${name}"
+  # shellcheck disable=SC2163,SC2034  # "$@" holds NAME=VALUE pairs; SCRIPTS is read by rows_by_id
+  ( export PATH="${TMP}/bin:${PATH}" RI_DB="${TMP}/db-big.txt" RI_STATE="${TMP}/state-${name}" RI_SLOW_S=1.3 RI_HANG_S=3 "$@"
+    SCRIPTS="${HERE}/../.."
+    # shellcheck source=/dev/null
+    source "${TMP}/rows_by_id.sh"
+    rows_by_id --acks "${TMP}/acks.jsonl" --pod patroni-0 --pass-file "${TMP}/pass" --out-dir "${TMP}/k-${name}" ) > "${TMP}/k-${name}.txt" 2>&1
+  KLIMITS="$(grep -v 'md5(' "${RI_LOG}" | sed -n 's/.*LIMIT \([0-9]*\)$/\1/p' | tr '\n' ' ')"
+  KIDS="$(cat "${TMP}/k-${name}"/chunk-*.txt 2>/dev/null | sort -u | wc -l)"
+}
+kcheck() { # name want-limits
+  if [[ "${KLIMITS}" == "$2" && "${KIDS}" -eq 1200 ]] && grep -q '^fetched 1200 ids' "${TMP}/k-$1.txt"; then
+    echo "PASS keyset-$1: LIMITs ${KLIMITS% }; 1200 distinct ids fetched"
+  else
+    echo "FAIL keyset-$1: LIMITs ${KLIMITS} (want $2), ${KIDS} ids"; sed 's/^/    | /' "${TMP}/k-$1.txt"; fail=1
+  fi
+}
+krun sizes RI_NONE=1
+kcheck sizes "500 500 500 "
+krun floor RI_SLOW_ABOVE=100
+kcheck floor "500 250 125 100 100 100 100 "
+krun fail RI_FAIL_ONCE=fail
+kcheck fail "500 250 250 250 250 250 "
+first2="$(grep -v 'md5(' "${RI_LOG}" | head -n 2 | grep -c "id > '")"
+if [[ "${first2}" -eq 0 ]] && grep -q 'ids per exec 500 -> 250 (chunk 1 failed' "${TMP}/k-fail.txt"; then
+  echo "PASS keyset-fail: the failed first chunk was retried from the same key at 250"
+else echo "FAIL keyset-fail: retry not from the same key at 250"; fail=1; fi
+krun hang RI_FAIL_ONCE=hang
+kcheck hang "500 250 250 250 250 250 "
+grep -q 'timeout 2 s' "${TMP}/k-hang.txt" && echo "PASS keyset-hang: a query past the 2 s timeout counts as a failed try" || { echo "FAIL keyset-hang: no timeout"; fail=1; }
+
 if [[ "${fail}" -eq 0 ]]; then echo "ROW-IDENTITY TESTS: ALL PASS"; else echo "ROW-IDENTITY TESTS: FAIL"; fi
 exit "${fail}"
