@@ -479,3 +479,58 @@ Corrections 22 to 27 still stand for the next EKS session, which starts from a f
        - every parked question with your proposed answer.
 
        Commit it and wait.
+
+### 24 Nov 2026, after c2
+
+38. **Answers to c2's parked questions.**
+    1. Option (a): commit the c2 code, with correction 39 on top. The `worst` failure comes from correction 35's simulator spec, which throttled plain GETs per connection. That contradicts 21 Nov, when a plain GET ran at 195 KB/s beside exec streams at about 6 KB/s. Record this in the `link-sim` README.
+    2. The 10 s websocket close: the probe measures both protocols (39.3). `kubectl proxy` was in the sandbox path but is not in the EKS path, so the close may be a sandbox effect.
+    3. Yes, an estimate that includes setup (39.2). Correction 36.2 uses it.
+    4. Workers come from the probe's recommendation (39.4).
+    5. The keyset fetch stays in `loadgen-run.sh` for now. Note it in the implementation notes.
+    6. D246 stays in the notes' "Register IDs" line. Correction 32.1 assumed a decision-log file that does not exist.
+    7, 8, 10, 13 and 14: keep as proposed. 11: noted.
+    9. Your reading is confirmed for C0: it starts only if at least 90 + (E - 3) min remain when C3's block ends. The 165-minute check before `eks-up.sh` stays at 165, because E only exists after the bootstrap's probe.
+    12. Confirmed: judge the 4-stream figure against min(4R, A).
+
+39. **Part A, offline, before anything else.**
+    1. **Halve only on a failed try** (a cut, a timeout, a short read, a kubectl error). A slow success keeps its size. This applies to both the copy-out (floor 4 KiB, timeout 15 s) and the keyset (floor 100). On `slow`, 8 KiB chunks took 11.2 s and succeeded, and pushing them down to 4 KiB cut throughput from about 2.9 to 2.0 KB/s. Update the tests: a slow chunk keeps its size, a failed chunk halves.
+    2. **Estimate with setup.** From the 1-stream probe, take the time to first byte T and the stream rate r. Choose S as the largest of 32, 16, 8 and 4 KiB with T + S/r <= 12 s. The total rate is min(W * S / (T + S/r), the measured 4-stream rate). Print `COPY-OUT ESTIMATE (with setup): <m> min per candidate, chunk <S>, workers <W>` beside the old line. Recompute it offline from c2's probe files for every profile and compare it with the measured copy-outs. Report both columns.
+    3. **Protocol.** The probe runs its 1-stream and 4-stream exec sets twice: over websockets (the default) and over SPDY (`KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false`). It prints both, with each stream's end reason. Setting `COPY_EXEC_SPDY=1` makes every copy-out and keyset exec use SPDY. The default stays websockets. The copy-out prints which protocol it used.
+    4. **Workers.** The probe prints `RECOMMEND: COPY_WORKERS=6` when the 4-stream rate is at least 3.5 times the 1-stream rate (the total is not binding). Otherwise it prints `COPY_WORKERS=4`. It also prints `RECOMMEND: COPY_EXEC_SPDY=1` when SPDY's 4-stream rate beats websockets' by 20% or more.
+    5. Every suite passes and `shellcheck` is clean. Commit the c2 code as it is, then 39 on top. Commit `link-sim`, with `--plain-unpaced` and a README stating what it models and what contradicts it (38.1).
+    6. Then print `PART A DONE <commit>`. That is my signal to start the lab and run `eks-up.sh`.
+
+40. **Part B, copy-out over plain GETs, time-boxed.** The reason: every exec figure we have is 2 to 24 KB/s, every plain GET figure is 30 to 195 KB/s, and plain GETs are not cut at 17 s.
+    1. **Serve.** One short exec into `loadgen-0` starts a detached job (`setsid nohup`) that:
+       - gzips each file of the run folder to `/tmp/fyp-get-<run>/`, as `fetch_run` gzips them;
+       - writes a size and sha256 list;
+       - starts `python3 -m http.server <port> --bind 0.0.0.0 --directory /tmp/fyp-get-<run>`, with its pid in a file.
+
+       Choose the port from evidence, read-only:
+       - how `prom-export.sh` reached Prometheus on EKS in step 2 (pod proxy or port-forward);
+       - the node security group rules in the `cluster` Terraform root for traffic from the control plane;
+       - any NetworkPolicy in namespace `experiment`.
+
+       If no port is shown to be reachable from the EKS control plane, report that and stop Part B.
+    2. **Fetch.** `kubectl get --raw "/api/v1/namespaces/experiment/pods/loadgen-0:<port>/proxy/<file>" --request-timeout=600s`, up to 4 files at a time, 3 tries each, written to the local file. Run the same integrity checks as `fetch_run` against the pod's list. First confirm in the sandbox that `get --raw` passes binary bytes unchanged (the sha256 of a urandom file).
+    3. **Stop the server.** Always end it by its pid file, with one short exec, pass or fail, and delete `/tmp/fyp-get-<run>`. Never use `pkill`.
+    4. **Selection.** `COPY_METHOD=auto|get|exec`, default `auto`: try GET. On any failure, print why and copy that run with the exec path. Nothing else in the run's verdicts changes.
+    5. **Probe.** `link-probe.sh` adds a pod-proxy GET of 1 MB of urandom, served the same way, and prints its time and KB/s. The estimate in 39.2 then uses the method the copy-out will use.
+    6. **Tests.** A fake kubectl for the fallback cases. The kind sandbox `p5s3-link` (Docker rule first; its own kubeconfig; no simulator needed): both c2 run folders with matching checksums, no server process left afterwards, and a fallback to exec forced by a wrong port.
+    7. **Timebox.** Part B ends at the earlier of two events: it passes and is committed, or I send `EKS READY`. If it isn't committed by then:
+       - run `git stash push -u -m p5s3-c2-get-wip -- <Part B paths>`;
+       - confirm with `git status` that the tree equals Part A's commit;
+       - delete the sandbox with the Docker rule repeated;
+       - go to Part C.
+
+       Never run unfinished Part B code against EKS.
+
+41. **Part C, EKS session 2 (exit checks 10 to 18).**
+    1. My `EKS READY` message carries the lab end time and the last 5 lines of `eks-up.sh` with `echo $?`. Corrections 22 to 27 and 36 stand, with 38.9 and 39.2.
+    2. Before the bootstrap, run session 1's read-only step 1 checks: the new cold-start line, the `aws-times-up` file with both OQ61 fields, 5 Ready nodes, `local-path` as the default.
+    3. Run `bootstrap-eks.sh`: step 10 is D246's, the probe is step 1 and step 16.
+    4. After the bootstrap, read `link-probe.sh` and set `COPY_METHOD`, `COPY_WORKERS` and `COPY_EXEC_SPDY` from its figures and recommendations. Record them, and use them for the whole session. If the estimate for the chosen method is above 25.6 min per candidate, start no candidate: finish the exports and tell me to run `eks-down.sh`.
+    5. Run the probe again before C0's `patroni-config.sh` (36.1). If the link changed, recompute C0's block.
+    6. Open the Grafana port-forward and give me its URL during C3's steady run, so the browser loads the assets before the first crash run (proposal 5).
+    7. Stop 3 as written. Add the link figures from both probes, the copy method, protocol and workers each run used, and every copy-out's wall time against its estimate.
