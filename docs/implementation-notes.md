@@ -898,3 +898,19 @@ Kind rehearsal on `fyp`, unattended (corrections 15 and 21), 11:08 to 11:30Z, ev
 Session 1 (23 Nov) aborted at bootstrap step 10; record `docs/checkpoints/p5-s3-c1.md`. Brief Section 10 gains corrections 32 to 37 (24 Nov, after c1).
 - Register IDs: OQ64 (the wallet `db-init` hook rendered on its own, applied through `eks_apply` and waited for, then `helm install wallet --no-hooks --disable-openapi-validation`; commit `84a5f97`) is accepted as D246 (correction 32). This repository keeps no separate decision log; register IDs are recorded here, as D227 to D231 were.
 - `wallet` is never upgraded on EKS (D176, D246). The release records the `db-init` hook, so `helm upgrade wallet` would run it as a `pre-upgrade` hook, and Helm 4.2.2 builds every hook with schema validation forced on (`pkg/action/hooks.go:84`), which brings back the OpenAPI schema download that failed on 23 Nov. An upgrade made on purpose passes `--no-hooks` and runs `db-init` the way `bootstrap-eks.sh` step 10 does: render the hook with `--show-only templates/db-init-job.yaml`, apply it through `eks_apply`, wait for the Job to complete.
+
+**Corrections 33 to 37 (24 Nov 2026), unattended; report `docs/checkpoints/p5-s3-c2.md`:**
+- Correction 34 written and tested offline:
+  - copy-out in byte ranges: 32 KiB halving to 4 KiB after a chunk over 10 s or a failed try; 15 s per exec; 5 tries; `COPY_WORKERS` 1 to 8;
+  - keyset 500 halving to 100 ids, 15 s, in `loadgen-run.sh`'s `rows_by_id` over the unchanged `lib/row_identity.py`;
+  - Patroni logs `timeout 90` with sizes;
+  - `link-probe.sh`; bootstrap step 16/17; the step 1 timed-out line.
+  
+  All 11 suites pass. **Not committed:** correction 35's rehearsal failed on `worst` (35.7).
+- Rehearsal in kind sandbox `p5s3-link` behind `tests/link-sim/linksim.py` (client, simulator, `kubectl proxy`, API server):
+  - `21nov`: old and new pass, about 18 KB/s effective.
+  - `slow`: old fails, new passes at about 2.0 KB/s (2.7 KB/s with 6 workers).
+  - `worst`: both fail. The new code fails because every exec's pod GET (6.2 KB) is paced at R, so a 4 KiB chunk needs 16.7 s against the 15 s timeout. With plain GETs unpaced (diagnostic) the new code passes `worst`.
+- Through `kubectl proxy`, a kubectl 1.36 websocket exec whose output backlogs is closed about 10.35 s after it starts (`close 1006`); SPDY is not. The closer is unverified (kubectl's own timers ruled out).
+- The probe's stream rates were within 0 to 5% of the settings. Its copy-out estimate was 24% to 67% low, because it leaves out per-exec setup.
+- Docker rule passed at start, before creating and before deleting the sandbox; `fyp` not touched; kind-fyp server `https://127.0.0.1:37191` throughout.
