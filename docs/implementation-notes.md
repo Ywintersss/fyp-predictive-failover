@@ -933,3 +933,14 @@ Session 1 (23 Nov) aborted at bootstrap step 10; record `docs/checkpoints/p5-s3-
   | worst-diag | 25.6 | 39.3 | 26.2 (W=6) | 33.7 |
 
   With W=4 the setup estimate is within 5% (21nov) and 17% high (worst-diag) of the measured copies. On 21nov the 3.5x rule recommends 6 workers although the total (24 KB/s) binds there; the min() with the 4-stream rate then gives 3.2 min, against 4.3 measured.
+
+## 2026-11-24 · P5-S3 · Phase C, session 2
+
+EKS session, 13:13 to 17:32Z; Stop 3 report `docs/checkpoints/p5-s3-c.md`.
+- **C3 only**, as a trial on the user's override of correction 41.4: the bootstrap probe's estimate with setup was 41.5 min; a second probe gave 2.9 min. C0 and the Grafana screenshots were dropped for the night; the screenshots are still owed.
+- **Steady run cef6:** every verdict PASS, `STABLE: PASS`, data loss 0.
+- **Crash run 1 e9f0:** every crash verdict PASS, envelope 22.976 s, MTTR 20.950 s, data loss 0. `SPURIOUS: 0`. Crash runs 2 and 3 never ran: Claude Code's permission check refused the launch.
+- **Mid-session commit `e674176`:** release records on EKS come from the release Secrets' labels; two steady attempts had died at `helm list -A` or a TLS handshake timeout before their load started.
+- **Copy-outs:** steady 324.9 s, crash 61.2 s, both within G1, with 6 workers over websockets.
+- **The link:** large plain GETs (0.6 to 1.6 MB) were reset with HTTP/2 `INTERNAL_ERROR`; SPDY was worse than websockets.
+- **Destroy:** `eks-down.sh` started 17:03:57Z (after the 16:22Z deadline); 13 destroyed, `LEFTOVERS: NONE`.
