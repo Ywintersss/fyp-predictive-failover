@@ -953,3 +953,13 @@ Brief Section 10 gains corrections 42 to 50 (25 Nov, after Stop 3).
 - 46: `loadgen-run.sh` exports `COPY_WORKERS=6` when `FYP_TARGET=eks` and none is set; kind keeps `fetch_run`'s 4.
 - 47.1: for crash runs, `loadgen-run.sh` prints `exit check 1 (rate and lag): n/a, steady runs only` in place of the report's check 1 line and its criteria. The report file and report.json stay loadgen's own; no verdict changes (crash verdicts never judged check 1). Switchover runs keep the old note. New suite `tests/report-print/` (print_report and the workers lines cut out of the script).
 - Every suite passes (15, with the loadgen pytest suite: 37 passed); `shellcheck -x` clean. `tests/freeze-kill/` failed once in 6 runs on case "B confirmed" (kill gap 3.6 s against a 1 s delay, a timing flake on a loaded machine); `freeze-kill.sh` and its test are unchanged.
+
+## 2026-11-25 · P5-S3 · Phase C, session 3
+
+EKS session, 05:49 to 09:41Z; Stop 4 report `docs/checkpoints/p5-s3-d.md`.
+- **C3 finished:** steady e15e and crash runs b602 (envelope 22.714 s) and 7b46 (23.041 s), every verdict PASS. With e9f0 (24 Nov): largest envelope 23.041 s, **observation window 83.041 s, final for step 3**. Data loss 0.
+- **C3 replacement:** crash run 1b11 was invalid. The link reset `freeze-kill.sh --run`'s exec, though the issuer froze and killed in full (its `--result` record is in `p5-s3/routing-1b11/`). `candidate-summary.sh C3` printed `SPURIOUS: 1` for that failover; the user accepted it as explained by the issuer record (22.115 s after the freeze).
+- **C0:** steady 1d46 and crash runs 6d08, e516 and 84ae, envelopes 26.801, 28.633 and 31.391 s, `SPURIOUS: 0`. e516's post-run database exec was reset and the run was finished with `loadgen-run.sh --finish`; every verdict PASS.
+- **Correction 27 confirmed on EKS:** read 503s come only when PgBouncer's one read session sits on the promoted replica (2 of 6 runs today, 25 and 33 reads), until HAProxy marks it DOWN 1.4 to 1.8 s later.
+- **Copy-outs:** 38.8 to 114.8 s, 6 workers, websockets; every 1.6 MB GET probe failed (`INTERNAL_ERROR`). Live Grafana over a port-forward failed; the user took one whole-session screenshot.
+- **`eks-down.sh`:** the new Helm step carried on past chaos-mesh's failed uninstall (`HELM: 1 problems`). The script then died in the PV wait loop (`TLS handshake timeout`, outside correction 43). The second run destroyed 13 resources; `LEFTOVERS: NONE`.
