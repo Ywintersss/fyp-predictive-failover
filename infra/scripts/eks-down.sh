@@ -4,7 +4,9 @@
 #   1. lab_guard
 #   2. if the cluster exists and its API answers through $HOME/.kube/fyp-eks:
 #      a. any Service of type LoadBalancer: stop, list them, delete nothing
-#      b. helm uninstall every release in every namespace
+#      b. helm uninstall every release in every namespace, read from the
+#         release Secrets' label table; no Helm failure stops the script
+#         (correction 43, D251)
 #      c. delete every PVC (and namespace p5-smoke), wait up to 5 min until no
 #         PersistentVolume is left; each PV's node and path are recorded. PVs
 #         still there after 5 min are listed and written to
@@ -92,15 +94,65 @@ if [[ "${api_ok}" -eq 1 ]]; then
   fi
   echo "none"
 
+  # Correction 43 (D251). The release records come from the release Secrets'
+  # labels through the server-side table (D248), never helm list: on 24 Nov
+  # one Helm read was reset and the script stopped before terraform destroy.
+  # No Helm read or uninstall failure stops the script here; each is counted
+  # and printed, and the PVC step and the destroy (behind its confirm) follow.
+  # No release creates an AWS object (no load balancer, no EBS volume; D220,
+  # D230), and eks-leftovers.sh runs after the destroy.
   step "Helm releases"
-  releases="$(helm list -A -o json | jq -r '.[] | "\(.namespace) \(.name)"')"
-  if [[ -z "${releases}" ]]; then
-    echo "none"
+  helm_problems=0
+  table=""; table_ok=0
+  for try in 1 2 3; do
+    if table="$(kubectl get secrets -A -l owner=helm -L name,status,version --no-headers --request-timeout=30s 2>"${WORK}/helm-table.err")"; then
+      table_ok=1; break
+    fi
+    echo "release table read ${try}/3 failed: $(head -n 3 "${WORK}/helm-table.err" | tr '\n' ' ')"
+    if [[ "${try}" -lt 3 ]]; then sleep 10; fi
+  done
+  if [[ "${table_ok}" -ne 1 ]]; then
+    echo "the release table could not be read in 3 tries: skipping the uninstalls (no release owns an AWS object; eks-leftovers.sh runs after the destroy)"
+    helm_problems=$((helm_problems + 1))
   else
-    while read -r ns name; do
-      echo "uninstall ${ns}/${name}"
-      helm uninstall "${name}" -n "${ns}" --wait --timeout 5m
-    done <<< "${releases}"
+    # Columns: NAMESPACE NAME TYPE DATA AGE NAME(release) STATUS VERSION.
+    releases="$(awk 'NF >= 8 {print $1, $6}' <<< "${table}" | sort -u)"
+    if [[ -z "${releases}" ]]; then
+      echo "none"
+    else
+      while read -r ns name; do
+        echo "uninstall ${ns}/${name}"
+        out=""
+        if out="$(helm uninstall "${name}" -n "${ns}" --wait --timeout 5m 2>&1)"; then
+          printf '%s\n' "${out}"; continue
+        fi
+        printf '%s\n' "${out}"
+        if grep -q 'Failed to purge the release' <<< "${out}"; then
+          # The release's objects are gone; only its record Secrets are left.
+          mapfile -t secrets < <(awk -v ns="${ns}" -v rel="${name}" \
+            '$1 == ns && $6 == rel && $2 ~ /^sh\.helm\.release\.v1\./ {print $2}' <<< "${table}")
+          echo "purge failed: deleting the release Secrets ${secrets[*]:-none}"
+          if [[ "${#secrets[@]}" -gt 0 ]] \
+            && ! kubectl delete secret -n "${ns}" "${secrets[@]}" --ignore-not-found --request-timeout=30s; then
+            echo "PROBLEM: could not delete the release Secrets of ${ns}/${name}"
+            helm_problems=$((helm_problems + 1))
+          fi
+          continue
+        fi
+        echo "uninstall ${ns}/${name} failed: retrying once"
+        if out="$(helm uninstall "${name}" -n "${ns}" --wait --timeout 5m 2>&1)"; then
+          printf '%s\n' "${out}"; continue
+        fi
+        printf '%s\n' "${out}"
+        echo "PROBLEM: uninstall ${ns}/${name} failed twice; carrying on"
+        helm_problems=$((helm_problems + 1))
+      done <<< "${releases}"
+    fi
+  fi
+  if [[ "${helm_problems}" -eq 0 ]]; then
+    echo "HELM: 0 problems"
+  else
+    echo "HELM: ${helm_problems} problems, see above"
   fi
 
   step "PersistentVolumeClaims and PersistentVolumes"

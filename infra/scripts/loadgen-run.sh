@@ -103,8 +103,8 @@
 # Copy-out (correction 14; sizes from P5-S3 Section 10 correction 34.1): each
 # file of runs/<run_id> is fetched gzipped in byte ranges, each one short
 # `kubectl exec` (gzip -nc FILE | tail -c +OFFSET | head -c SIZE: gzip -n gives
-# the same bytes every time) under a 15 s timeout, 4 at a time (COPY_WORKERS,
-# 1 to 8). SIZE starts at 32 KiB and halves, down to 4 KiB, after a failed try
+# the same bytes every time) under a 15 s timeout, 4 at a time on kind and 6 on
+# EKS (COPY_WORKERS, 1 to 8; correction 46). SIZE starts at 32 KiB and halves, down to 4 KiB, after a failed try
 # (a slow success keeps it, correction 39.1); a failed range is retried at the
 # current SIZE, up to 5 tries. COPY_EXEC_SPDY=1 uses SPDY instead of websockets. Then the sha256 and size of every file and the
 # acks.jsonl line count are checked against the pod. Exec streams to EKS from
@@ -130,6 +130,10 @@ EV_TAG="${EV_TAG:-p4s7}"   # evidence prefix; eks-run.sh sets p5s3
 [[ "${EV_TAG}" =~ ^[a-z0-9]+$ ]] || { echo "ERROR: EV_TAG must be lower-case letters and digits, got '${EV_TAG}'" >&2; exit 2; }
 readonly EV_TAG
 ENVIRONMENT=kind; [[ "${FYP_TARGET:-}" == eks ]] && ENVIRONMENT=eks
+# Copy-out workers (correction 46): 6 on EKS, where both copy-outs of 24 Nov
+# used 6 and both probes recommended it; kind keeps fetch_run's default of 4.
+# A COPY_WORKERS already set wins.
+if [[ "${ENVIRONMENT}" == eks ]]; then export COPY_WORKERS="${COPY_WORKERS:-6}"; fi
 WALLET_SERVICES="account transaction query notification"
 # Past the run's end: request drain (bounded at 45 s by the program) plus margin.
 END_MARGIN_S=120
@@ -638,7 +642,7 @@ copy_failed() { # reason
 # 4 KiB); a slow success (over 10 s) keeps SIZE and is only counted. A failed
 # range goes back to the front and is retried at the SIZE of that moment, so
 # a retry may cover less than the first try did. 15 s per exec, 5 tries per
-# range start, COPY_WORKERS workers (1 to 8, default 4). COPY_EXEC_SPDY=1 runs
+# range start, COPY_WORKERS workers (1 to 8, default 4; 6 on EKS, set above). COPY_EXEC_SPDY=1 runs
 # every exec over SPDY (KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false) instead of
 # kubectl's default websockets (correction 39.3).
 fetch_run() { # run_id dest
@@ -965,6 +969,23 @@ fi
 SNAP_POST="$(snapshot "${EV_TAG}-loadgen-${MODE}-post")" || SNAP_POST="FAILED"
 echo "6c. snapshot (post): ${SNAP_POST}"
 
+# >>> report print
+# Prints loadgen's report. For a crash run, exit check 1 (rate and lag) is a
+# steady-run check (correction 47.1): its line reads "n/a, steady runs only"
+# instead of PASS or FAIL, and its criteria lines are left out of the print.
+# No verdict changes: the report file on disk and report.json are loadgen's
+# own, unchanged, and the verdicts below never judge check 1 for crash runs.
+print_report() { # mode report.txt
+  if [[ "$1" == crash ]]; then
+    awk '/^exit check 1 \(rate and lag\): /{print "exit check 1 (rate and lag): n/a, steady runs only"; skip=1; next}
+         skip && /^   /{next}
+         {skip=0; print}' "$2"
+  else
+    cat "$2"
+  fi
+}
+# <<< report print
+
 # ---------------------------------------------------------------- 7. compare and report
 service_pods > "${EV}.pods-after.txt"
 echo "-- services' pods after (name uid restarts)"; cat "${EV}.pods-after.txt"
@@ -977,10 +998,10 @@ REPORT_RC=$?
 uv run --quiet --frozen --project "${REPO_ROOT}/infra/loadgen" loadgen report --json "${DEST}" > "${EV}.report.json" 2>/dev/null
 set -e
 echo "7. loadgen report exit ${REPORT_RC}"
-if [[ "${MODE}" == switchover || "${MODE}" == crash ]]; then
+if [[ "${MODE}" == switchover ]]; then
   echo 'note: the report'"'"'s "exit check 1 (rate and lag)" verdict applies to steady runs; ignore it for this run'
 fi
-cat "${EV}.report.txt"
+print_report "${MODE}" "${EV}.report.txt"
 
 R="${EV}.report.json"
 jq -e . "${R}" > /dev/null 2>&1 || die "loadgen report gave no JSON"

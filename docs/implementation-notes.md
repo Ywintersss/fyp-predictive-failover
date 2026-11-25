@@ -944,3 +944,12 @@ EKS session, 13:13 to 17:32Z; Stop 3 report `docs/checkpoints/p5-s3-c.md`.
 - **Copy-outs:** steady 324.9 s, crash 61.2 s, both within G1, with 6 workers over websockets.
 - **The link:** large plain GETs (0.6 to 1.6 MB) were reset with HTTP/2 `INTERNAL_ERROR`; SPDY was worse than websockets.
 - **Destroy:** `eks-down.sh` started 17:03:57Z (after the 16:22Z deadline); 13 destroyed, `LEFTOVERS: NONE`.
+
+## 2026-11-25 · P5-S3 · after Stop 3, Part A (offline)
+
+Brief Section 10 gains corrections 42 to 50 (25 Nov, after Stop 3).
+- Register IDs: Register Volume 3 v1.7 records D246 to D252 (correction 42). D246 is the wallet `db-init` hook (above); D248 the release records from the Secrets' labels (`e674176`); D250 the recording; D251 `eks-down.sh`'s Helm step (correction 43); D252 the copy-out gate and the time plan (corrections 44 and 45). No tag yet: `p5-s3-baseline` waits for C3's third crash run.
+- 43 (`eks-down.sh`, D251): the label table (`kubectl get secrets -A -l owner=helm -L name,status,version`, 3 tries, 10 s apart) is the script's only read of release records. A failure only at `Failed to purge the release` deletes that release's `sh.helm.release.v1.*` Secrets in one `kubectl delete secret`; any other uninstall failure is retried once. A table that cannot be read skips the uninstalls. No Helm failure stops the script: it prints `HELM: <n> problems`, then the PVC step and the destroy's `confirm`. Retries that recover and handled purge failures are printed but not counted. New suite `tests/eks-down/` runs the whole script under `setsid` (no terminal, so the confirm answers no) with fake `aws`, `kubectl`, `helm`, `terraform` and `sleep`: clean, table reset twice, purge failure, other failure once and twice, table failing 3 times.
+- 46: `loadgen-run.sh` exports `COPY_WORKERS=6` when `FYP_TARGET=eks` and none is set; kind keeps `fetch_run`'s 4.
+- 47.1: for crash runs, `loadgen-run.sh` prints `exit check 1 (rate and lag): n/a, steady runs only` in place of the report's check 1 line and its criteria. The report file and report.json stay loadgen's own; no verdict changes (crash verdicts never judged check 1). Switchover runs keep the old note. New suite `tests/report-print/` (print_report and the workers lines cut out of the script).
+- Every suite passes (15, with the loadgen pytest suite: 37 passed); `shellcheck -x` clean. `tests/freeze-kill/` failed once in 6 runs on case "B confirmed" (kill gap 3.6 s against a 1 s delay, a timing flake on a loaded machine); `freeze-kill.sh` and its test are unchanged.

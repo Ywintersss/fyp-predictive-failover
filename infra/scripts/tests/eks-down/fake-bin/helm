@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Fake helm for the eks-down.sh tests. Only `helm uninstall` is answered; any
+# other call (helm list, helm status) exits 99, so a read of release records
+# through helm fails the test. Logged to $FAKE_DIR/helm-calls.
+#   HELM_PURGE_FAIL=<name>   that release's uninstall fails at the purge
+#   HELM_FAIL=<name>:<k>     that release's first k uninstalls fail otherwise
+set -u
+dir="${FAKE_DIR:?}"
+printf '%s\n' "$*" >> "${dir}/helm-calls"
+[[ "${1:-}" == uninstall ]] || { echo "fake helm: unexpected call: $*" >&2; exit 99; }
+name="$2"
+if [[ "${HELM_PURGE_FAIL:-}" == "${name}" ]]; then
+  echo "Error: uninstall: Failed to purge the release: Delete \"https://x.eks.amazonaws.com/api/v1/namespaces/ns/secrets/sh.helm.release.v1.${name}.v1\": read: connection reset by peer" >&2
+  exit 1
+fi
+if [[ "${HELM_FAIL:-}" == "${name}:"* ]]; then
+  k="${HELM_FAIL#*:}"
+  n="$(grep -c "^uninstall ${name} " "${dir}/helm-calls")"
+  if [[ "${n}" -le "${k}" ]]; then
+    echo "Error: uninstallation completed with 1 error(s): context deadline exceeded" >&2
+    exit 1
+  fi
+fi
+echo "release \"${name}\" uninstalled"

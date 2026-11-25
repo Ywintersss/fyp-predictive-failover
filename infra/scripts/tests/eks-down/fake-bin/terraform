@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fake terraform for the eks-down.sh tests: init succeeds, plan -destroy has
+# changes (exit 2), apply is logged (the tests never answer yes, so it must
+# not be reached).
+set -u
+printf '%s\n' "$*" >> "${FAKE_DIR:?}/terraform-calls"
+case "$*" in
+  *" init "*) echo "Terraform initialized" ;;
+  *" plan "*) echo "Plan: 0 to add, 0 to change, 42 to destroy."; exit 2 ;;
+  *" apply "*) echo "fake terraform: apply reached" >&2; exit 98 ;;
+  *) exit 0 ;;
+esac

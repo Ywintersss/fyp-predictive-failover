@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake aws for the eks-down.sh tests: the lab account, an empty
+# list-clusters, and a cluster that exists. Every call is logged.
+set -u
+printf '%s\n' "$*" >> "${FAKE_DIR:?}/aws-calls"
+case "$*" in
+  "sts get-caller-identity"*) echo '{"Account": "111122223333"}' ;;
+  "eks list-clusters"*)       echo '{"clusters": ["fyp"]}' ;;
+  "eks describe-cluster"*)    echo ACTIVE ;;
+  *) echo "fake aws: unexpected call: $*" >&2; exit 99 ;;
+esac

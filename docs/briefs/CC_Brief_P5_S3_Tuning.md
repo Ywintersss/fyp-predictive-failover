@@ -534,3 +534,56 @@ Corrections 22 to 27 still stand for the next EKS session, which starts from a f
     5. Run the probe again before C0's `patroni-config.sh` (36.1). If the link changed, recompute C0's block.
     6. Open the Grafana port-forward and give me its URL during C3's steady run, so the browser loads the assets before the first crash run (proposal 5).
     7. Stop 3 as written. Add the link figures from both probes, the copy method, protocol and workers each run used, and every copy-out's wall time against its estimate.
+
+### 25 Nov 2026, after Stop 3
+
+42. **Stop 3 is accepted.** So far C3 has steady run cef6 and crash run e9f0, every verdict PASS. Register Volume 3 v1.7 (Project Knowledge) records D246 to D252; add those IDs to the notes' "Register IDs" line. There's no tag yet: `p5-s3-baseline` waits until C3 has three crash runs.
+
+43. **`eks-down.sh` (D251; reopens correction 14 for this change only).** On 24 Nov the script stopped before `terraform destroy` because one Helm purge read was reset.
+    1. Read the releases with D248's label table (`kubectl get secrets -A -l owner=helm -L name,status,version`), up to 3 tries, 10 s apart. Make it the script's only read of release records.
+    2. Uninstall each release as now. If an uninstall fails only at `Failed to purge the release`, delete that release's `sh.helm.release.v1.<name>.v<rev>` Secrets with one short `kubectl delete secret` and carry on. On any other uninstall failure, retry once, then print it and carry on.
+    3. If the table read fails 3 times, skip the uninstalls and say so. No release creates an AWS object (no load balancer, no EBS volume; D220, D230), and `eks-leftovers.sh` still runs after the destroy.
+    4. No Helm read or uninstall failure stops the script before `terraform destroy`. It prints `HELM: <n> problems, see above`, then runs the PVC step and the destroy behind the usual `confirm` (D218).
+    5. Tests with a fake `helm` and `kubectl`: the clean path; the table read reset twice, then succeeding; a purge failure; the table read failing 3 times, with the destroy still offered. `shellcheck` clean. Nothing else in `eks-down.sh` changes.
+
+44. **The copy-out gate replaces correction 41.4 (D252).**
+    - `link-probe.sh` stays in the bootstrap and before each candidate, for information only. Its estimate no longer stops anything; on 24 Nov two probes 19 min apart differed 14-fold.
+    - The gate is each candidate's steady copy-out. It must finish within 25 min with every integrity check passing. If it doesn't, stop the candidate, export what is local, and tell me to run `eks-down.sh`.
+
+45. **Time plan (D252),** measured from the lab end time E that I give you:
+    1. **The hard stop is E minus 45 min.** No run starts after it, and a running one is stopped. Then do the step 4 exports.
+    2. **`eks-down.sh` must start by E minus 25 min.** Tell me at the hard stop, and again at E minus 30 min, even if exports are still running.
+    3. Budget 25 min for the bootstrap.
+    4. A crash run starts only if the time left before the hard stop is at least 11 + 0.5 * C + 5 min, where C is that candidate's steady copy-out wall time in minutes.
+    5. C0 starts only if at least 75 min remain before the hard stop when C3's block ends.
+
+46. **Permissions and workers.** Before this session I'll add one allow rule: `Bash(infra/scripts/eks-run.sh loadgen-run.sh:*)`.
+    - So a launch matches it, make `COPY_WORKERS` default to 6 when `FYP_TARGET` is `eks` (both EKS copy-outs used 6, and both probes recommended it). Kind keeps 4.
+    - Launch every run as the bare command from the repository root, with no `cd` and no environment prefix.
+    - If a launch is still refused, stop and tell me. Don't try another form of the command, and don't change any permission setting.
+
+47. **Crash-run output and the routing checks.**
+    1. For crash runs, print `exit check 1 (rate and lag): n/a, steady runs only` instead of `FAIL`. No verdict changes. Add a test.
+    2. During today's first crash run, do correction 27's read-only checks inside the run's window, with short reads only: HAProxy's timestamped state changes for `patroni_replicas`, `wallet_query_refused_total`, and `scur` for each backend server. Report them in Stop 4.
+
+48. **The recording (D250).**
+    1. When C3's steady run starts, start the Grafana port-forward (restart it whenever it's cut) and give me the URL, so my browser caches the dashboard before the crash run.
+    2. Before today's first C3 crash run, print in plain words, in UTC and +08: the run's start time, the freeze time (start + 120 s), the kill time (freeze + 30 s), and the two Grafana views to watch (panel 4 and the `Services during a run` row). I'll screen-record the terminal and Grafana.
+    3. After that run, give me the time range for the D209 screenshots and remind me to take them. If I don't, record them as still owed.
+    4. The wallet UI isn't on EKS (D230). I'll record it on kind in Part D.
+
+49. **C3 across two clusters.** C3's three crash runs are e9f0 (24 Nov) and today's two.
+    - Each session's `SPURIOUS: 0` covers the time C3 was applied in that session, and both must hold.
+    - Stop 4 gives the largest envelope over all three runs and the observation window (largest envelope + 60 s), marked final for step 3.
+    - Today's C3 steady run counts as that session's stability run.
+
+50. **Session runs, approved in advance, in order.** Corrections 22 to 27, 36 and 41 stand except where 43 to 49 change them; 41.4 is replaced by 44.
+    1. The read-only step 1 checks.
+    2. `bootstrap-eks.sh`.
+    3. Through `eks-run.sh`:
+       - `node-clock-check.sh pre-runs`, then `link-probe.sh`;
+       - **C3:** `patroni-config.sh C3`; `loadgen-run.sh steady 600` (gate 44); `loadgen-run.sh crash 300` twice, plus one replacement under correction 25.2; `candidate-summary.sh C3 <today's C3 start>`; `prom-export.sh p5-s3/c3b <start> <end>`;
+       - **C0, if 45.5 allows:** `link-probe.sh`; `patroni-config.sh C0`; `loadgen-run.sh steady 600`; `loadgen-run.sh crash 300` three times, plus one replacement; `candidate-summary.sh C0 <start>`; `prom-export.sh p5-s3/c0 <start> <end>`;
+       - `node-clock-check.sh post-runs`.
+
+    Read-only `kubectl`, `helm` and `aws` calls and the Grafana port-forward need no approval.

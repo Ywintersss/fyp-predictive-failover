@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Fake kubectl for the eks-down.sh tests. Every call is logged to
+# $FAKE_DIR/kubectl-calls. The release table read (get secrets -l owner=helm)
+# exits with the next code from $TABLE_RCS (space-separated, one per read; 0
+# once the list is used up) and prints table.txt on success, a reset on
+# failure. Everything else answers as an empty, healthy cluster.
+set -u
+dir="${FAKE_DIR:?}"
+printf '%s\n' "$*" >> "${dir}/kubectl-calls"
+case "$*" in
+  "get --raw /readyz"*) echo ok ;;
+  "get services -A -o json"*) echo '{"items": []}' ;;
+  "get secrets -A -l owner=helm -L name,status,version --no-headers"*)
+    n="$(grep -c '^get secrets -A -l owner=helm' "${dir}/kubectl-calls")"
+    read -r -a rcs <<< "${TABLE_RCS:-}"
+    rc="${rcs[$((n - 1))]:-0}"
+    if [[ "${rc}" -ne 0 ]]; then
+      echo "Unable to connect to the server: read tcp 10.0.0.1:50000->1.2.3.4:443: read: connection reset by peer" >&2
+      exit "${rc}"
+    fi
+    cat "${dir}/table.txt" ;;
+  "delete secret "*) echo "secret deleted" ;;
+  "get pv -o json"*) echo '{"items": []}' ;;
+  "get pv -o name"*) ;;
+  "delete pvc --all"*) echo "no PVCs" ;;
+  "get namespace p5-smoke"*) exit 1 ;;
+  *) echo "fake kubectl: unexpected call: $*" >&2; exit 99 ;;
+esac
