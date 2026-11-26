@@ -7,7 +7,7 @@ Guards, checked on every render (D64 and D79 patterns):
 {{- if ne .Release.Namespace "monitoring" -}}
 {{- fail (printf "observability must be installed into namespace 'monitoring' (got '%s'). Run infra/scripts/create-grafana-secret.sh, then pass -n monitoring." .Release.Namespace) -}}
 {{- end -}}
-{{- range $name, $img := dict "prometheus" .Values.prometheus.image "grafana" .Values.grafana.image -}}
+{{- range $name, $img := dict "prometheus" .Values.prometheus.image "grafana" .Values.grafana.image "postgresExporter" .Values.postgresExporter.image -}}
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (toString $img.digest)) -}}
 {{- fail (printf "%s.image.digest must be sha256: followed by 64 hex characters (got '%s'). Set it in values-local.yaml." $name (toString $img.digest)) -}}
 {{- end -}}

@@ -47,7 +47,52 @@ grafana:
     limits:
       memory: 1Gi
 
-# Pod placement for both Prometheus and Grafana.
+# postgres_exporter (D269): the leader's own pg_stat_replication as
+# fyp_pg_replication_* through HAProxy's write port, for the control plane's
+# repl_lag. Every default collector is off; only the custom query runs.
+postgresExporter:
+  image:
+    repository: quay.io/prometheuscommunity/postgres-exporter
+    digest: ""
+  # The image runs as `nobody`. Set explicitly (as Prometheus above).
+  uid: 65534
+  # HAProxy's write port always reaches the leader (db-routing haproxy.cfg:67-68);
+  # on-marked-down shutdown-sessions (:87) cuts the session to a demoted
+  # leader, and the exporter pings its one pooled connection at every scrape
+  # and reconnects (brief P6 correction 3).
+  datasourceUri: haproxy.data.svc.cluster.local:5000/postgres?sslmode=disable&connect_timeout=2
+  # The Patroni superuser (data-layer patroni.yaml:49); its password is copied
+  # into this Secret by infra/scripts/create-exporter-secret.sh (item 108).
+  user: postgres
+  secretName: postgres-exporter
+  # Every collector that v0.21.1 enables by default (config/config.go
+  # DefaultCollectorConfig), each turned off with --no-collector.<name>
+  # (brief P6 correction 2).
+  disabledCollectors:
+    - database
+    - locks
+    - replication
+    - replication_slots
+    - roles
+    - settings
+    - stat_activity
+    - stat_archiver
+    - stat_bgwriter
+    - stat_database
+    - stat_progress_vacuum
+    - stat_replication
+    - stat_user_tables
+    - statio_user_tables
+    - wal
+  # P2.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
+# Pod placement for Prometheus, Grafana and postgres_exporter.
 # Empty by default. D92 (control-plane node) is kind-only, so it is set in
 # values-local.yaml and must never leak into EKS values.
 placement:

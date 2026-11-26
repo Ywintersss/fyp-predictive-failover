@@ -34,6 +34,17 @@
 #   complete  every Secret present and consistent: nothing written
 #   differ    wallet-db-credentials holds an old superuser-password: replaced
 #
+#   4. create-exporter-secret.sh (brief P6 4.4 item 2, correction 6), its own
+#      stores so sections 1 to 3 are unchanged:
+#        exp-empty   patroni-credentials only: created, one create -f
+#        exp-same    postgres-exporter holds the superuser password: unchanged
+#        exp-differ  postgres-exporter holds an old password: replaced
+#        exp-nosrc   no patroni-credentials: exit 1, nothing applied or created
+#      each on kind and on eks (eks: the namespace server-side with
+#      --validate=false, create/replace -f with --validate=false); the
+#      password never appears in an argument or the output; and the four
+#      refusals of section 3.
+#
 # Exit: 0 all passed; 1 any failed.
 # Usage: infra/scripts/tests/secret-scripts/run.sh [-v] [BASE]
 set -euo pipefail
@@ -155,6 +166,54 @@ for s in "${SCRIPTS[@]}"; do
     grep -q 'Nothing written' "${TMP}/w/ref/out.txt" || v=FAIL
     report "${v}" "${s} FYP_TARGET=${label} target=${ctx}: exit ${rc}, ${calls} calls: $(grep -m1 'Nothing written' "${TMP}/w/ref/out.txt" || echo '?')" "${TMP}/w/ref"
   done
+done
+
+echo "== 4. create-exporter-secret.sh (brief P6 correction 6)"
+cp "${REPO}/infra/scripts/create-exporter-secret.sh" "${R}/infra/scripts/"
+chmod +x "${R}/infra/scripts/create-exporter-secret.sh"
+make_exp_store() { # name exporter-password|-
+  local d="${TMP}/stores/$1"
+  mkdir -p "${d}/data" "${d}/monitoring"
+  [[ "$1" == exp-nosrc ]] || printf 'replication-password %s\nsuperuser-password %s\n' "$(b64 rep1)" "$(b64 super1)" > "${d}/data/patroni-credentials"
+  [[ "$2" == - ]] || printf 'password %s\n' "$(b64 "$2")" > "${d}/monitoring/postgres-exporter"
+}
+make_exp_store exp-empty -; make_exp_store exp-same super1; make_exp_store exp-differ super0; make_exp_store exp-nosrc -
+for tgt in kind eks; do
+  ft=""; [[ "${tgt}" == eks ]] && ft=eks
+  for st in exp-empty exp-same exp-differ exp-nosrc; do
+    rc="$(run_one "${TMP}/w/exp" create-exporter-secret.sh "${st}" "${tgt}" "${ft}")"
+    L="${TMP}/w/exp/kubectl.log"; O="${TMP}/w/exp/out.txt"
+    creates="$(grep -cE '^create (--validate=false )?-f ' "${L}" || true)"
+    replaces="$(grep -cE '^replace (--validate=false )?-f ' "${L}" || true)"
+    applies="$(grep -cE '^(-n [^ ]+ )?apply ' "${L}" || true)"
+    case "${st}" in
+      exp-empty)  want_rc=0 want="created"   want_c=1 want_r=0 want_a=1 ;;
+      exp-same)   want_rc=0 want="unchanged" want_c=0 want_r=0 want_a=1 ;;
+      exp-differ) want_rc=0 want="updated"   want_c=0 want_r=1 want_a=1 ;;
+      exp-nosrc)  want_rc=1 want="Nothing written" want_c=0 want_r=0 want_a=0 ;;
+    esac
+    v=PASS
+    [[ "${rc}" -eq "${want_rc}" && "${creates}" -eq "${want_c}" && "${replaces}" -eq "${want_r}" && "${applies}" -eq "${want_a}" ]] || v=FAIL
+    grep -qF -- "${want}" "${O}" || v=FAIL
+    # The password (super1, super0) never in an argument or the output.
+    if grep -qE 'super[01]' "${L}" "${O}"; then v=FAIL; fi
+    if [[ "${tgt}" == eks ]]; then
+      bad="$(grep -E '^(-n [^ ]+ )?apply ' "${L}" | grep -vE -- '--server-side .*--validate=false' || true)"
+      bad+="$(grep -E '^(create|replace) .*-f ' "${L}" | grep -v -- '--validate=false' || true)"
+      [[ -z "${bad}" ]] || v=FAIL
+    else
+      if grep -qE -- '--validate=false|--server-side' "${L}"; then v=FAIL; fi
+    fi
+    report "${v}" "create-exporter-secret.sh ${tgt} store=${st}: exit ${rc}, ${applies} apply, ${creates} create -f, ${replaces} replace -f: $(grep -m1 -E 'Secret monitoring|Nothing written' "${O}" || echo '?')" "${TMP}/w/exp"
+  done
+done
+for combo in "unset|eks|" "kind|eks|kind" "eks|kind|eks" "eks|arn-kind|eks"; do
+  IFS='|' read -r label ctx target <<< "${combo}"
+  rc="$(run_one "${TMP}/w/ref" create-exporter-secret.sh exp-empty "${ctx}" "${target}")"
+  calls="$(wc -l < "${TMP}/w/ref/kubectl.log")"
+  v=PASS; [[ "${rc}" -ne 0 && "${calls}" -eq 2 ]] || v=FAIL
+  grep -q 'Nothing written' "${TMP}/w/ref/out.txt" || v=FAIL
+  report "${v}" "create-exporter-secret.sh FYP_TARGET=${label} target=${ctx}: exit ${rc}, ${calls} calls" "${TMP}/w/ref"
 done
 
 if [[ "${failed}" -eq 0 ]]; then echo "ALL PASS"; else echo "FAILED"; fi

@@ -19,6 +19,12 @@ grafana:
   # Grafana is only reachable through `kubectl port-forward` on this machine.
   anonymousViewer: true
 
+postgresExporter:
+  image:
+    # quay.io/prometheuscommunity/postgres-exporter:v0.21.1, index lists linux/amd64 + linux/arm64.
+    # Checked with an anonymous quay.io manifest read (body sha256 = docker-content-digest) on 27 Nov 2026.
+    digest: sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
+
 # D92: run on fyp-control-plane, which hosts no Patroni or etcd pod,
 # so pausing a worker never takes monitoring down with it.
 placement:

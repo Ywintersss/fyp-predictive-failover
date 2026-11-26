@@ -1,0 +1,31 @@
+# postgres_exporter custom query (D269; brief P6 4.4 item 1), mounted from
+# ConfigMap `postgres-exporter-queries` at /etc/postgres-exporter/queries.yaml
+# and read with --extend.query-path (still supported in v0.21.1, marked
+# DEPRECATED in its --help; record kept in the P6 Stop 1 report).
+#
+# The leader's own pg_stat_replication, one row per replica, through HAProxy's
+# write port, so one scrape gives every replica's lag as the leader sees it.
+# Metric names: <namespace>_<column>, e.g. fyp_pg_replication_replay_lag_seconds.
+# replay_lag and write_lag are NULL once a standby has caught up on an idle
+# primary, hence coalesce(..., 0). cache_seconds 0: never a cached value.
+fyp_pg_replication:
+  query: >-
+    SELECT application_name,
+           coalesce(extract(epoch from replay_lag), 0) AS replay_lag_seconds,
+           coalesce(extract(epoch from write_lag), 0)  AS write_lag_seconds,
+           pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_lag_bytes
+    FROM pg_stat_replication
+  cache_seconds: 0
+  metrics:
+    - application_name:
+        usage: LABEL
+        description: Replica name (Patroni sets it to the member name).
+    - replay_lag_seconds:
+        usage: GAUGE
+        description: Replay lag in seconds as the leader sees it (0 when caught up and idle).
+    - write_lag_seconds:
+        usage: GAUGE
+        description: Write lag in seconds as the leader sees it (0 when caught up and idle).
+    - replay_lag_bytes:
+        usage: GAUGE
+        description: Bytes between the leader's current WAL position and the replica's replay position.

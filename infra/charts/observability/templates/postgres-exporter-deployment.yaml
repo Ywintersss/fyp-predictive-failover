@@ -1,0 +1,88 @@
+{{- include "observability.guards" . -}}
+# postgres_exporter (D269): one replica, no state. It connects to Postgres
+# through HAProxy's write port as the Patroni superuser (password from the
+# Secret, by environment variable, never on the command line) and runs only
+# the custom query: every default collector is off (brief P6 correction 2).
+# db-routing and data-layer are not changed (D83).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-exporter
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "postgres-exporter") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "observability.selectorLabels" (dict "root" . "component" "postgres-exporter") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "observability.labels" (dict "root" . "component" "postgres-exporter") | nindent 8 }}
+      annotations:
+        checksum/queries: {{ .Files.Get "files/postgres-exporter-queries.yaml" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Placement: as Prometheus and Grafana (D92 on kind, the instruments node on EKS).
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.postgresExporter.uid }}
+        runAsGroup: {{ .Values.postgresExporter.uid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres-exporter
+          image: {{ include "observability.image" .Values.postgresExporter.image }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --web.listen-address=:9187
+            - --disable-default-metrics
+            {{- range .Values.postgresExporter.disabledCollectors }}
+            - --no-collector.{{ . }}
+            {{- end }}
+            - --extend.query-path=/etc/postgres-exporter/queries.yaml
+            - --datasource.uri={{ .Values.postgresExporter.datasourceUri }}
+          env:
+            - name: DATA_SOURCE_USER
+              value: {{ .Values.postgresExporter.user | quote }}
+            - name: DATA_SOURCE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgresExporter.secretName }}
+                  key: password
+          ports:
+            - name: http
+              containerPort: 9187
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.postgresExporter.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: queries
+              mountPath: /etc/postgres-exporter
+              readOnly: true
+      volumes:
+        - name: queries
+          configMap:
+            name: postgres-exporter-queries

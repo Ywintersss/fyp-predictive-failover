@@ -7,8 +7,9 @@
 #      at most 3 times per query, each retry printed.
 #   2. /api/v1/query_range, step 5 s, start..end, for every panel query in
 #      infra/charts/observability/files/dashboards/failover-overview.json and
-#      for the raw series patroni_xlog_location, patroni_xlog_replayed_location
-#      and patroni_replica.
+#      for the raw series patroni_xlog_location, patroni_xlog_replayed_location,
+#      patroni_replica, fyp_cp_score, fyp_cp_threshold, fyp_cp_signal,
+#      fyp_cp_armed and fyp_pg_replication_replay_lag_seconds.
 #   3. Each answer to docs/evidence/<label>/series/<file>.json, and an
 #      index.tsv: file, panel, refId, title, expression, status, series, points.
 #   4. Prints the series count per query, a warning for any query that
@@ -126,7 +127,10 @@ for p in walk(d.get("panels", [])):
         if t.get("expr"):
             slug = re.sub(r"[^a-z0-9]+", "-", p.get("title", "").lower()).strip("-")
             queries.append((f"panel{p['id']:02d}-{t.get('refId', 'A')}-{slug}.json", str(p["id"]), t.get("refId", "A"), p.get("title", ""), t["expr"]))
-for name in ("patroni_xlog_location", "patroni_xlog_replayed_location", "patroni_replica"):
+for name in ("patroni_xlog_location", "patroni_xlog_replayed_location", "patroni_replica",
+             # The control plane and the leader's own lag (brief P6 4.4 item 5).
+             "fyp_cp_score", "fyp_cp_threshold", "fyp_cp_signal", "fyp_cp_armed",
+             "fyp_pg_replication_replay_lag_seconds"):
     queries.append((f"raw-{name}.json", "-", "-", f"raw {name}", name))
 
 PROXY_PATH = "/api/v1/namespaces/monitoring/pods/prometheus-0:9090/proxy/api/v1/query_range"

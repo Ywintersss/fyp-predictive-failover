@@ -21,6 +21,11 @@ grafana:
   # Grafana is a ClusterIP Service, reached only through kubectl port-forward (P2).
   anonymousViewer: true
 
+postgresExporter:
+  image:
+    # Same as values-local.yaml postgresExporter.image.digest (postgres-exporter:v0.21.1 index).
+    digest: sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
+
 # The instruments node (tainted fyp.io/role=instruments:NoSchedule) hosts no
 # Patroni or etcd pod (D216).
 placement:

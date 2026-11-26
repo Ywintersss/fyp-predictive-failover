@@ -1,0 +1,11 @@
+{{- include "observability.guards" . -}}
+# The exporter's one custom query (D269), from files/postgres-exporter-queries.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-exporter-queries
+  labels:
+    {{- include "observability.labels" (dict "root" . "component" "postgres-exporter") | nindent 4 }}
+data:
+  queries.yaml: |-
+    {{- .Files.Get "files/postgres-exporter-queries.yaml" | nindent 4 }}

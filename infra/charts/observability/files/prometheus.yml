@@ -6,7 +6,8 @@
 # stable (D77, D83) and the cluster always has exactly 3 Patroni + 3 etcd pods.
 # Each target gets a `pod` label so panels can show "patroni-0" instead of
 # the full DNS name. The wallet, loadgen and haproxy jobs (D130, D203) scrape
-# one Service name each, with a `service` or `pod` label for the panels.
+# one Service name each, with a `service` or `pod` label for the panels; so do
+# postgres-exporter (D269) and control-plane (D265).
 
 global:
   # 5 s so a leader change shows on the dashboard within about 5 to 10 s.
@@ -82,3 +83,18 @@ scrape_configs:
     static_configs:
       - targets: ["haproxy.data.svc.cluster.local:8404"]
         labels: {service: haproxy}
+
+  # postgres_exporter, one replica (D269): the leader's own pg_stat_replication
+  # as fyp_pg_replication_* (the control plane's repl_lag).
+  - job_name: postgres-exporter
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["postgres-exporter.monitoring.svc.cluster.local:9187"]
+        labels: {pod: postgres-exporter}
+
+  # The control plane, headless Service, one pod (D265): fyp_cp_* for panel 13.
+  - job_name: control-plane
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["control-plane.experiment.svc.cluster.local:8080"]
+        labels: {pod: control-plane-0}
