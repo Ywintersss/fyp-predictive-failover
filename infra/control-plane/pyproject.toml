@@ -1,0 +1,39 @@
+[project]
+name = "fyp-control-plane"
+# The image tag is <this version>-<sha7> (D184, D266); bump it when the program changes.
+version = "0.1.0"
+description = "Predictive control plane for the FYP failover experiment (D259 to D271)."
+requires-python = "==3.13.*"
+# No core dependencies: fyp_control_plane.score is standard library only, so
+# infra/analysis can depend on this project without pulling in the server
+# (D261, D266; context pass B.6).
+dependencies = []
+
+[project.optional-dependencies]
+# The service, at the Load Generator's pins (infra/loadgen/pyproject.toml; P1).
+# Plain uvicorn, never uvicorn[standard]: the extra installs uvloop (D159).
+server = [
+    "starlette==1.7.0",
+    "uvicorn==0.54.0",
+    "httpx2==2.13.1",
+    "prometheus-client==0.26.0",
+]
+
+[project.scripts]
+fyp-cp = "fyp_control_plane.cli:main"
+
+[build-system]
+requires = ["hatchling==1.32.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fyp_control_plane"]
+
+[dependency-groups]
+# pytest at the Load Generator's pin.
+dev = [
+    "pytest==9.1.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
