@@ -974,3 +974,13 @@ Brief Section 10 corrections 51 to 53 (25 Nov, after Stop 4), committed as `e97b
 - Every suite passes (17; outputs in `docs/evidence/p6/p0-suite-*.txt`); `shellcheck -x` and `bash -n` clean on every touched script.
 - `TIDY DONE 1a4e91d`. `main` and the tags `p5-s3-a-code` and `p5-s3-baseline` are ready for the user to push.
 - Accepted on 26 Nov (P6 brief correction 1): the LoadBalancer read carries on as "unknown" after 3 failed tries, with a loud line, and a LoadBalancer Service that is seen still stops the script; correction 12's extra confirm stays dropped.
+
+## 2026-11-27 · P6 · Phase A (code, no cluster changes)
+
+Brief `docs/briefs/CC_Brief_P6_ControlPlane.md`, corrections 1 to 13 (26 Nov). Stop 1 report `docs/checkpoints/p6-a.md`.
+- 4.2 `infra/control-plane/` (`6200880`): fyp-control-plane 0.1.0, Starlette stack at loadgen's pins (P1), stdlib-only `score.py` (tested under `python -I -S`). Scheduled switchover to the first streaming replica, latch before sending, background confirm and cancel (D271). Stale judged per signal (D260, D270). 56 tests.
+- 4.3 `infra/charts/control-plane/` (`9814234`): StatefulSet with a retained 1Gi `data` volume, params ConfigMap with checksum restart, digest placeholder (all zeros) until CI builds the image. `check-eks-values.sh` covers six charts.
+- 4.4 observability (`0187b4f`): postgres_exporter v0.21.1 pinned by index digest. Only the custom query runs; the 15 default collectors are off; it connects through HAProxy's write port. Scrape jobs `postgres-exporter` and `control-plane`, panels 13 and 14. `create-exporter-secret.sh` with cases in `tests/secret-scripts/`. The `--extend.query-path` flag is deprecated in v0.21.1.
+- 4.5 image (`4657def`): Dockerfile with loadgen's base and uv and no SSH mount; workflow `control-plane-image`; IAM records list `fyp/control-plane`; `pin-image.sh` row.
+- 4.6 scripts (`af14568`): `lib/copy_out.py` (fetch_run's method unchanged, generic), `cp-ctl.sh`, `issue_time.py jsonl`, `loadgen-run.sh` `CP_ARM` hook with `${EV}.control-plane.json`, both bootstraps (14 and 18 steps), `eks-run.sh` list.
+- Exit checks 1 to 3 pass; outputs in `docs/evidence/p6/a-*`.
