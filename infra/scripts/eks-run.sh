@@ -20,7 +20,7 @@
 #             candidate-summary.sh link-probe.sh
 set -euo pipefail
 
-ALLOWED="loadgen-run.sh pre-run-gate.sh gate-snapshot.sh routing-check.sh switchover.sh db-reset.sh wallet-check.sh node-clock-check.sh prom-export.sh patroni-config.sh freeze-kill.sh candidate-summary.sh link-probe.sh"
+ALLOWED="loadgen-run.sh pre-run-gate.sh gate-snapshot.sh routing-check.sh switchover.sh db-reset.sh wallet-check.sh node-clock-check.sh prom-export.sh patroni-config.sh freeze-kill.sh candidate-summary.sh link-probe.sh cp-ctl.sh create-exporter-secret.sh"
 
 usage() { printf 'usage: %s <script> [args...]\n  <script>: %s\n' "$0" "${ALLOWED}" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage

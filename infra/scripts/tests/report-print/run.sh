@@ -81,7 +81,8 @@ workers() { # FYP_TARGET preset -> prints COPY_WORKERS or "unset"
 check "eks: COPY_WORKERS 6 ($(workers eks ""))" test "$(workers eks "")" = 6
 check "kind: COPY_WORKERS left to fetch_run, default 4 ($(workers "" ""))" test "$(workers "" "")" = unset
 check "eks: a preset COPY_WORKERS wins ($(workers eks 3))" test "$(workers eks 3)" = 3
-check "fetch_run default still 4" grep -q 'os.environ.get("COPY_WORKERS", "4")' "${SRC}"
+# Since P6 the copy-out lives in lib/copy_out.py (brief P6 4.6 item 1).
+check "fetch_run default still 4" grep -q 'os.environ.get("COPY_WORKERS", "4")' "$(dirname "${SRC}")/lib/copy_out.py"
 
 if [[ "${fail}" -eq 0 ]]; then echo "REPORT PRINT AND WORKERS: ALL PASS"; else echo "REPORT PRINT AND WORKERS: FAIL"; fi
 exit "${fail}"

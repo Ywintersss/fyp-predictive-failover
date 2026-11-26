@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests of loadgen-run.sh's copy-out, fetch_run (brief P5-S3 Section 10
 # correction 34.1 and 34.6). No cluster: fetch_run is cut out of
-# loadgen-run.sh (from `fetch_run() {` to the closing `}`) and run against a
+# loadgen-run.sh (from `fetch_run() {` to the closing `}`; since P6 one call
+# to lib/copy_out.py, which is copied and scaled) and run against a
 # fake kubectl (fake-kubectl) that runs the real chunk pipeline on local files
 # and injects slow, cut and hanging chunks.
 #
@@ -45,12 +46,25 @@ cp "${HERE}/fake-kubectl" "${TMP}/bin/kubectl"
 chmod +x "${TMP}/bin/kubectl"
 
 CONSTS='CHUNK_MAX, CHUNK_MIN, SLOW_S, TRIES, TIMEOUT_S = 32768, 4096, 10.0, 5, 15'
-sed -n '/^fetch_run() {/,/^}/p' "${SCRIPT}" > "${TMP}/fetch_run.sh"
-if ! grep -qxF "${CONSTS}" "${TMP}/fetch_run.sh"; then
-  echo "FAIL: fetch_run's constants line is not '${CONSTS}'"; exit 1
+# Since P6 (brief 4.6 item 1, correction 5) the method lives in
+# lib/copy_out.py and loadgen-run.sh's fetch_run is one call to it: the test
+# copies the library, scales the same constants line, and uses fetch_run as
+# loadgen-run.sh has it, pointed at the copy.
+LIB="${HERE}/../../lib/copy_out.py"
+cp "${LIB}" "${TMP}/copy_out.py"
+if ! grep -qxF "${CONSTS}" "${TMP}/copy_out.py"; then
+  echo "FAIL: copy_out.py's constants line is not '${CONSTS}'"; exit 1
 fi
-sed -i "s/^${CONSTS}\$/CHUNK_MAX, CHUNK_MIN, SLOW_S, TRIES, TIMEOUT_S = 32768, 4096, 1.0, 5, 2/" "${TMP}/fetch_run.sh"
-echo "fetch_run cut out of loadgen-run.sh ($(wc -l < "${TMP}/fetch_run.sh") lines); constants as written, scaled: SLOW_S 1.0, TIMEOUT_S 2"
+sed -i "s/^${CONSTS}\$/CHUNK_MAX, CHUNK_MIN, SLOW_S, TRIES, TIMEOUT_S = 32768, 4096, 1.0, 5, 2/" "${TMP}/copy_out.py"
+sed -n '/^fetch_run() {/,/^}/p' "${SCRIPT}" > "${TMP}/fetch_run.sh"
+# shellcheck disable=SC2016  # the literal line in loadgen-run.sh
+WANT_CALL='  python3 -I "${SCRIPTS}/lib/copy_out.py" "${NS}" "${POD}" loadgen "/runs/$1" "$2"'
+if ! grep -qxF "${WANT_CALL}" "${TMP}/fetch_run.sh"; then
+  echo "FAIL: loadgen-run.sh's fetch_run is not the one call to lib/copy_out.py"; exit 1
+fi
+# shellcheck disable=SC2016  # literal text replaced in the cut-out copy
+sed -i 's|"${SCRIPTS}/lib/copy_out.py"|"${TMP}/copy_out.py"|' "${TMP}/fetch_run.sh"
+echo "copy_out.py copied from lib ($(wc -l < "${TMP}/copy_out.py") lines); constants as written, scaled: SLOW_S 1.0, TIMEOUT_S 2; fetch_run as in loadgen-run.sh"
 
 python3 -I -c 'import os, sys; open(sys.argv[1], "wb").write(os.urandom(100000))' "${TMP}/root/r-test/acks.jsonl"
 printf '{"run_id": "r-test"}\n' > "${TMP}/root/r-test/manifest.json"

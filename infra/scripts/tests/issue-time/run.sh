@@ -17,7 +17,10 @@
 #
 # The evidence is git-ignored, so this test runs only on a machine that has it.
 #
-# Exit: 0 both cases pass; 1 not; 2 usage or missing files.
+# Case 3: the jsonl mode (brief P6 4.6 item 3) on a synthetic run folder with
+# known answers, a +250 ms wall clock step included (jsonl_case.py).
+#
+# Exit: 0 every case passes; 1 not; 2 usage or missing files.
 # Usage: infra/scripts/tests/issue-time/run.sh [EV_PREFIX RUN_DIR EXPECTED_S [TOL_MS]]
 #        (the arguments replace case 1; case 2 always runs)
 set -euo pipefail
@@ -70,6 +73,11 @@ ok = round(v["issue_t_s"], 3) == 129.266 and round(v["return_t_s"], 3) == 132.00
 i, r = v["issue_t_s"], v["return_t_s"]
 print(f"--json: issue_t_s {i:.6f}, return_t_s {r:.6f}: " + ("PASS" if ok else "FAIL"))
 sys.exit(0 if ok else 1)' "${TMP}/v.json" || rc=1
+
+echo
+echo "== case 3: the jsonl mode on a synthetic run (brief P6 4.6 item 3)"
+mkdir -p "${TMP}/jsonl"
+python3 -I "$(dirname "${LIB}")/../tests/issue-time/jsonl_case.py" "$(dirname "${LIB}")" "${TMP}/jsonl" || rc=1
 
 echo
 if [[ "${rc}" -eq 0 ]]; then echo "ISSUE-TIME TESTS: ALL PASS"; else echo "ISSUE-TIME TESTS: FAIL"; fi

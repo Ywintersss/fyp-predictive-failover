@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+# Fake kubectl for tests/cp-ctl/run.sh. Logs every call to $FAKE_DIR/calls.
+#   config current-context / config view ...   a kind context and server
+#   ... exec ... -- fyp-cp ctl <what> ...      prints {"http_status": 200, "body": <$FAKE_DIR/status.json>}
+#                                              for status; {"http_status": 200, "body": {"ok": true}} otherwise
+#   ... exec ... -- sh -c SCRIPT sh ARGS...    runs SCRIPT locally with /data/evals/ mapped to $FAKE_DIR/evals/
+import json, os, subprocess, sys
+
+d = os.environ["FAKE_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(d, "calls"), "a") as fh:
+    fh.write(" ".join(args) + "\n")
+if args[:2] == ["config", "current-context"]:
+    print("kind-fyp"); sys.exit(0)
+if args[:2] == ["config", "view"]:
+    print("https://127.0.0.1:37191"); sys.exit(0)
+if "exec" in args and "--" in args:
+    rest = args[args.index("--") + 1:]
+    if rest[:2] == ["fyp-cp", "ctl"]:
+        if rest[2] == "status":
+            print(json.dumps({"http_status": 200, "body": json.load(open(os.path.join(d, "status.json")))}))
+        else:
+            print(json.dumps({"http_status": 200, "body": {"ok": True, "what": rest[2:]}}))
+        sys.exit(0)
+    if rest[:2] == ["sh", "-c"]:
+        root = os.path.join(d, "evals")
+        sargs = [a.replace("/data/evals", root, 1) if a.startswith("/data/evals") else a for a in rest[3:]]
+        r = subprocess.run(["sh", "-c", rest[2], *sargs], capture_output=True)
+        sys.stdout.buffer.write(r.stdout); sys.stderr.buffer.write(r.stderr)
+        sys.exit(r.returncode)
+print("fake kubectl: unexpected call: " + " ".join(args), file=sys.stderr)
+sys.exit(99)

@@ -129,6 +129,10 @@ POLL_S=2
 EV_TAG="${EV_TAG:-p4s7}"   # evidence prefix; eks-run.sh sets p5s3
 [[ "${EV_TAG}" =~ ^[a-z0-9]+$ ]] || { echo "ERROR: EV_TAG must be lower-case letters and digits, got '${EV_TAG}'" >&2; exit 2; }
 readonly EV_TAG
+# The control plane hook (brief P6 4.6 item 4, P3): CP_ARM=1 arms the control
+# plane for this run; unset or 0 changes nothing.
+CP_ARM="${CP_ARM:-0}"
+[[ "${CP_ARM}" =~ ^[01]$ ]] || { echo "ERROR: CP_ARM must be 0 or 1, got '${CP_ARM}'" >&2; exit 2; }
 ENVIRONMENT=kind; [[ "${FYP_TARGET:-}" == eks ]] && ENVIRONMENT=eks
 # Copy-out workers (correction 46): 6 on EKS, where both copy-outs of 24 Nov
 # used 6 and both probes recommended it; kind keeps fetch_run's default of 4.
@@ -346,6 +350,43 @@ db_counts_retry() { # outfile
 }
 # <<< correction 53.3
 
+# >>> control plane hook
+# Brief P6 4.6 item 4 (P3) and correction 7, used only with CP_ARM=1:
+#   cp_pre      before the run: the control plane must answer and be idle; its
+#               pre-arm mode, threshold and params_id go into ${EV}.meta.json
+#               as control_plane {armed: false, ...}
+#   cp_arm      right after the start: arm with the run ID, then the armed
+#               status into ${EV}.control-plane.json
+#   cp_disarm   after the run ends
+#   cp_fetch    after the copy-out: the run's evaluation log into the run
+#               folder (cp-ctl.sh fetch: size, sha256, lines) and its stamps on
+#               t_s (issue_time.py jsonl)
+cp_pre() {
+  local st
+  st="$("${SCRIPTS}/cp-ctl.sh" status 2>&1)" || { echo "cp-ctl.sh status failed: ${st}" >&2; return 1; }
+  [[ "$(jq -r '.body.armed' <<< "${st}")" == false ]] \
+    || { echo "the control plane is not idle (armed: $(jq -r '.body.armed' <<< "${st}"), run $(jq -r '.body.run_id' <<< "${st}"))" >&2; return 1; }
+  jq --argjson s "${st}" '. + {control_plane: {armed: false, mode: $s.body.mode, threshold: $s.body.threshold,
+      params_id: $s.body.params.params_id}}' "${EV}.meta.json" > "${WORK}/meta-cp.json" \
+    && mv "${WORK}/meta-cp.json" "${EV}.meta.json"
+}
+cp_arm() { # run_id
+  local out
+  out="$("${SCRIPTS}/cp-ctl.sh" arm "$1" 2>&1)" || { echo "cp-ctl.sh arm $1 failed: ${out}" >&2; return 1; }
+  "${SCRIPTS}/cp-ctl.sh" status 2>/dev/null | jq '.body' > "${EV}.control-plane.json" \
+    || { echo "cp-ctl.sh status after the arm failed" >&2; return 1; }
+  [[ "$(jq -r '.run_id' "${EV}.control-plane.json")" == "$1" && "$(jq -r '.armed' "${EV}.control-plane.json")" == true ]] \
+    || { echo "the status after the arm does not show $1 armed" >&2; return 1; }
+}
+cp_disarm() {
+  "${SCRIPTS}/cp-ctl.sh" disarm 2>&1
+}
+cp_fetch() { # run_id run_dir
+  "${SCRIPTS}/cp-ctl.sh" fetch "$1" "$2/control-plane.jsonl" \
+    && python3 -I "${SCRIPTS}/lib/issue_time.py" jsonl "$2" "$2/control-plane.jsonl" "$2/control-plane-t_s.jsonl"
+}
+# <<< control plane hook
+
 if [[ -z "${FINISH}" ]]; then
 echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, ${ENVIRONMENT}, $(wall) (host timings are operational, not measurements)"
 echo "Kubernetes context: $(kubectl config current-context)"
@@ -525,9 +566,15 @@ jq -n \
     services_pods_before: ($pods | split("\n") | map(select(length > 0))),
     reset_job: $reset_job, gate_pass_s: ($gate_pass_s | tonumber? // null), snapshot_pre: $snap_pre,
     db_reset_suspend: ($suspend == "true")} + $envinfo[0]' > "${EV}.meta.json"
+if [[ "${CP_ARM}" == 1 ]]; then
+  cp_pre || die "control plane (CP_ARM=1): not ready; no run started"
+fi
 echo "2. meta: commit $(jq -r .infra_commit "${EV}.meta.json" | cut -c1-12), dirty ${dirty}, $(jq '.images | length' "${EV}.meta.json") containers, $(jq '.helm_releases | length' "${EV}.meta.json") releases, environment $(jq -r .environment "${EV}.meta.json"), server $(jq -r .kubernetes_server_version "${EV}.meta.json"), db_reset_suspend $(jq -r .db_reset_suspend "${EV}.meta.json")"
 jq -r '.nodes | to_entries[] | "   \(.key): \(.value.pod) on \(.value.node) (\(.value.role // "-"), \(.value.zone // "-"), \(.value.instance_type // "-"), kubelet \(.value.kubelet // "-"), node image \(.value.node_image // "-"))"' "${EV}.meta.json"
 echo "-- services' pods before (name uid restarts)"; cat "${EV}.pods-before.txt"
+if [[ "${CP_ARM}" == 1 ]]; then
+  echo "2b. control plane (CP_ARM=1), before the arm: $(jq -c .control_plane "${EV}.meta.json")"
+fi
 
 # ---------------------------------------------------------------- 3. clockwatch
 python3 -I "${SCRIPTS}/clockwatch.py" "$(( SECONDS_ARG + END_MARGIN_S ))" "${EV}.clock.txt" > /dev/null 2>&1 &
@@ -541,6 +588,15 @@ RUN_ID="$(lg -i "${POD}" -- loadgen start --seconds "${SECONDS_ARG}" --rate "${R
 T_START="$(mono_ns)"
 [[ "${RUN_ID}" =~ ^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$ ]] || die "unexpected run ID: ${RUN_ID}"
 echo "4. run ${RUN_ID} started at $(wall)"
+if [[ "${CP_ARM}" == 1 ]]; then
+  if cp_arm "${RUN_ID}"; then
+    echo "4b. control plane armed for ${RUN_ID} at $(wall): mode $(jq -r .mode "${EV}.control-plane.json"), threshold $(jq -r .threshold "${EV}.control-plane.json"), params $(jq -r .params.params_id "${EV}.control-plane.json") (${EV#"${REPO_ROOT}"/}.control-plane.json)"
+  else
+    # A failed arm stops the run before its fault or switchover.
+    timeout 20 kubectl -n "${NS}" exec "${POD}" -- loadgen stop >/dev/null 2>&1 || true
+    die "control plane arm failed: run ${RUN_ID} was stopped before its fault or switchover"
+  fi
+fi
 
 # ---------------------------------------------------------------- 5. alongside
 SIDE_RC=0
@@ -669,6 +725,13 @@ while :; do
   sleep "${POLL_S}"
 done
 echo "6. run ended at $(wall): ${END_REASON}"
+if [[ "${CP_ARM}" == 1 ]]; then
+  if out="$(cp_disarm)"; then
+    echo "6b. control plane disarmed: $(jq -c '.body' <<< "${out}" 2>/dev/null || echo "${out}")"
+  else
+    echo "6b. control plane disarm FAILED (reported; the run's verdicts do not depend on it): ${out}"
+  fi
+fi
 DEST="${EVIDENCE}/runs/${RUN_ID}"
 # --finish may find the folder from an earlier --finish; fetch_run reuses it
 # only if every file matches the pod's size and sha256.
@@ -700,158 +763,9 @@ copy_failed() { # reason
 # every exec over SPDY (KUBECTL_REMOTE_COMMAND_WEBSOCKETS=false) instead of
 # kubectl's default websockets (correction 39.3).
 fetch_run() { # run_id dest
-  python3 -I - "${NS}" "${POD}" "$1" "$2" <<'PY'
-import collections, gzip, hashlib, os, subprocess, sys, threading, time
-
-ns, pod, run_id, dest = sys.argv[1:5]
-CHUNK_MAX, CHUNK_MIN, SLOW_S, TRIES, TIMEOUT_S = 32768, 4096, 10.0, 5, 15
-try:
-    WORKERS = int(os.environ.get("COPY_WORKERS", "4"))
-except ValueError:
-    WORKERS = 0
-if not 1 <= WORKERS <= 8:
-    sys.exit(f"COPY_WORKERS must be 1 to 8, got {os.environ.get('COPY_WORKERS')!r}")
-SPDY = os.environ.get("COPY_EXEC_SPDY", "0") or "0"
-if SPDY not in ("0", "1"):
-    sys.exit(f"COPY_EXEC_SPDY must be 0 or 1, got {SPDY!r}")
-ENV = dict(os.environ)
-if SPDY == "1":
-    ENV["KUBECTL_REMOTE_COMMAND_WEBSOCKETS"] = "false"
-PROTO = "spdy" if SPDY == "1" else "websockets"
-base = f"/runs/{run_id}"
-retries = 0
-print(f"   copy-out over kubectl exec, protocol {PROTO}, {WORKERS} workers", flush=True)
-
-def kexec(script, *args, binary=False):
-    cmd = ["kubectl", "-n", ns, "exec", "-c", "loadgen", pod, "--", "sh", "-c", script, "sh", *args]
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S, env=ENV)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"timeout {TIMEOUT_S} s")
-    if r.returncode != 0:
-        raise RuntimeError(f"exit {r.returncode}: {r.stderr.decode(errors='replace').strip()[-200:]}")
-    return r.stdout if binary else r.stdout.decode()
-
-def tried(what, fn):
-    global retries
-    for n in range(1, TRIES + 1):
-        try:
-            return fn()
-        except Exception as e:
-            if n == TRIES:
-                raise RuntimeError(f"{what}: {TRIES} attempts failed, last: {e}")
-            retries += 1
-            print(f"   retry {n}/{TRIES - 1} {what}: {str(e)[:160]}", flush=True)
-            time.sleep(1)
-
-t0 = time.monotonic()
-reuse = os.path.isdir(dest)
-listing = tried("list", lambda: kexec('cd "$1" && for f in *; do [ -f "$f" ] && printf "%s %s %s %s\n" "$f" "$(wc -c < "$f")" "$(sha256sum < "$f" | cut -d" " -f1)" "$(gzip -nc "$f" | wc -c)"; done', base))
-files = [l.split() for l in listing.splitlines() if l.strip()]
-if not files:
-    sys.exit(f"no files in {base}")
-if reuse:  # --finish after an earlier copy: keep it only if it matches the pod
-    for name, size, sha, _ in files:
-        path = os.path.join(dest, name)
-        h = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.isfile(path) else "missing"
-        if h != sha or os.path.getsize(path) != int(size):
-            sys.exit(f"{dest} exists and {name} does not match the pod ({h[:16]} vs {sha[:16]})")
-        print(f"   {name}: already copied, {size} bytes, sha256 {sha[:16]} matches the pod", flush=True)
-    sys.exit(0)
-tmp = dest + ".fetching"
-os.makedirs(tmp)
-info = {name: (int(size), sha, int(gzsize)) for name, size, sha, gzsize in files}
-total_gz = sum(g for _, _, g in info.values())
-queue = collections.deque((name, 0, g) for name, (_, _, g) in info.items() if g > 0)
-parts = {name: {} for name in info}   # name -> {start: bytes}
-tries = collections.Counter()         # (name, start) -> failed tries
-lock = threading.Condition()
-st = {"size": CHUNK_MAX, "busy": 0, "error": None, "done_bytes": 0, "chunks": 0, "slow": 0, "next_report": time.monotonic() + 60}
-
-def shrink(asked, why):
-    # Half the size this chunk asked for, never below the floor and never
-    # above the current size (another worker may have halved already).
-    new = max(CHUNK_MIN, min(st["size"], asked // 2))
-    if new < st["size"]:
-        print(f"   chunk size {st['size']} -> {new} bytes ({why})", flush=True)
-        st["size"] = new
-
-def worker():
-    global retries
-    while True:
-        with lock:
-            while not queue and st["busy"] and st["error"] is None:
-                lock.wait()
-            if st["error"] is not None or not queue:
-                return
-            name, start, end = queue.popleft()
-            asked = st["size"]
-            stop = min(end, start + asked)
-            if stop < end:
-                queue.appendleft((name, stop, end))
-            st["busy"] += 1
-        want = stop - start
-        t = time.monotonic()
-        try:
-            b = kexec('gzip -nc "$1" | tail -c +"$2" | head -c "$3"', f"{base}/{name}", str(start + 1), str(want), binary=True)
-            if len(b) != want:
-                raise RuntimeError(f"short chunk: {len(b)} of {want} bytes")
-            err = None
-        except Exception as e:
-            err = e
-        dt = time.monotonic() - t
-        with lock:
-            st["busy"] -= 1
-            if err is None:
-                parts[name][start] = b
-                st["done_bytes"] += want
-                st["chunks"] += 1
-                if dt > SLOW_S:   # counted only: a slow success keeps SIZE (39.1)
-                    st["slow"] += 1
-                if time.monotonic() >= st["next_report"]:
-                    st["next_report"] += 60
-                    print(f"   progress: {st['done_bytes']} of {total_gz} bytes gzipped after {time.monotonic() - t0:.0f} s, chunk size {st['size']}", flush=True)
-            else:
-                tries[(name, start)] += 1
-                n = tries[(name, start)]
-                if n >= TRIES:
-                    st["error"] = f"{name} bytes {start}-{stop}: {TRIES} attempts failed, last: {err}"
-                else:
-                    retries += 1
-                    print(f"   retry {n}/{TRIES - 1} {name} bytes {start}-{stop} after {dt:.1f} s: {str(err)[:160]}", flush=True)
-                    shrink(asked, f"{name} bytes {start}-{stop} failed")
-                    queue.appendleft((name, start, stop))
-            lock.notify_all()
-        if err is not None:
-            time.sleep(1)
-
-threads = [threading.Thread(target=worker, daemon=True) for _ in range(WORKERS)]
-for th in threads:
-    th.start()
-for th in threads:
-    th.join()
-if st["error"] is not None:
-    sys.exit(st["error"])
-for name, (size, sha, gzsize) in info.items():
-    got_parts, pos = parts[name], 0
-    for start in sorted(got_parts):
-        if start != pos:
-            sys.exit(f"{name}: gap in the fetched ranges at byte {pos}")
-        pos += len(got_parts[start])
-    if pos != gzsize:
-        sys.exit(f"{name}: fetched {pos} of {gzsize} gzipped bytes")
-    raw = gzip.decompress(b"".join(got_parts[s] for s in sorted(got_parts)))
-    got = hashlib.sha256(raw).hexdigest()
-    if len(raw) != size or got != sha:
-        sys.exit(f"{name}: {len(raw)} bytes sha256 {got[:16]}, pod has {size} bytes sha256 {sha[:16]}")
-    with open(os.path.join(tmp, name), "wb") as fh:
-        fh.write(raw)
-    print(f"   {name}: {size} bytes ({gzsize} gzipped, {len(got_parts)} chunks), sha256 {sha[:16]} matches the pod", flush=True)
-os.rename(tmp, dest)
-el = time.monotonic() - t0
-print(f"   fetched {len(files)} files, {total_gz} bytes gzipped, in {el:.1f} s = {total_gz / max(el, 0.001):.0f} bytes/s; "
-      f"{st['chunks']} chunks, {WORKERS} workers, protocol {PROTO}, final chunk size {st['size']} bytes, {st['slow']} slow chunks, {retries} retries", flush=True)
-PY
+  # lib/copy_out.py (brief P6 4.6 item 1): the same method, moved out so
+  # cp-ctl.sh fetches the control plane's evaluation log the same way.
+  python3 -I "${SCRIPTS}/lib/copy_out.py" "${NS}" "${POD}" loadgen "/runs/$1" "$2"
 }
 set +e
 fetch_run "${RUN_ID}" "${DEST}"
@@ -864,6 +778,13 @@ LOCAL_LINES="$(wc -l < "${DEST}/acks.jsonl" 2>/dev/null)" || LOCAL_LINES=""
 [[ -n "${POD_LINES}" && "${POD_LINES}" == "${LOCAL_LINES}" ]] \
   || copy_failed "acks.jsonl has ${POD_LINES:-?} lines in the pod and ${LOCAL_LINES:-?} in the copy"
 echo "   copied to ${DEST#"${REPO_ROOT}"/}: $(find "${DEST}" -type f -printf '%f ' | sort); acks.jsonl ${LOCAL_LINES} lines, as in the pod"
+if [[ "${CP_ARM}" == 1 ]]; then
+  if cp_fetch "${RUN_ID}" "${DEST}" > "${EV}.control-plane-fetch.txt" 2>&1; then
+    echo "   control plane: $(grep '^FETCH:' "${EV}.control-plane-fetch.txt"); $(grep '^lines ' "${EV}.control-plane-fetch.txt")"
+  else
+    echo "   control plane fetch FAILED (reported; the run's verdicts do not depend on it): $(tail -n 2 "${EV}.control-plane-fetch.txt" | tr '\n' ' ')"
+  fi
+fi
 
 if [[ "${MODE}" == steady && -z "${FINISH}" ]]; then
   set +e

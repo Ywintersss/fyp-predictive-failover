@@ -26,9 +26,19 @@ up to P5-S2, moved here unchanged in method so both run modes share it:
         any KEY=<wall ns> lines of SRC; each is printed as KEY with "_wall_ns"
         dropped and "_t_s" added (promotion_wall_ns -> promotion_t_s).
 
+    python3 -I issue_time.py jsonl RUN_DIR IN.jsonl OUT.jsonl
+        brief P6 4.6 item 3: every line of IN.jsonl (the control plane's
+        evaluation log) with a wall_ns gets t_s and t_s_method on the run in
+        RUN_DIR (its manifest.json and acks.jsonl): "near" through the offset
+        near the stamp, as above; "anchor" through the start anchors where no
+        acks row lies within 5 s, or where the stamp is outside the run's
+        first and last send. Never silently mixed: the method is on every
+        line, and a summary line counts each.
+
 --json OUT merges {name: t_s value at full precision} into the JSON object in
 OUT (created if absent), for lib/fault_timing.py. The text goes to stdout.
 """
+import bisect
 import json
 import os
 import statistics
@@ -82,6 +92,27 @@ class Placer:
                     sw_ns = ns_of(r["sent_at"])
                     self.rows.append((sw_ns, sw_ns - r["sent_mono_ns"]))
         self.values = {}
+
+    def locate(self, wall_ns):
+        """(t_s, method, rows, window) for one stamp, printing nothing (the
+        jsonl mode). Same offset rule as place(); "anchor" when no row lies
+        within 5 s or the stamp is outside the run's first and last send."""
+        by_anchor = (wall_ns - self.anchor - self.s0) / NS
+        if not self.rows:
+            return by_anchor, "anchor", 0, None
+        if not hasattr(self, "_sorted"):
+            self._sorted = sorted(self.rows)
+            self._times = [t for t, _ in self._sorted]
+        if wall_ns < self._times[0] or wall_ns > self._times[-1]:
+            return by_anchor, "anchor", 0, None
+        for window in (1, 5):
+            lo = bisect.bisect_left(self._times, wall_ns - window * NS)
+            hi = bisect.bisect_right(self._times, wall_ns + window * NS)
+            near = [off for _, off in self._sorted[lo:hi]]
+            if len(near) >= MIN_ROWS or (window == 5 and near):
+                off = statistics.median(near)
+                return (wall_ns - off - self.s0) / NS, "near", len(near), window
+        return by_anchor, "anchor", 0, None
 
     def header(self):
         return (f"start anchors: wall_ns {self.w0}, mono_ns {self.m0}; schedule_start_mono_ns {self.s0}; "
@@ -165,6 +196,33 @@ def place_keys(src, manifest, acks, keys, spec=None):
     return p.values
 
 
+def place_jsonl(run_dir, src, out):
+    """The jsonl mode: copies every line of src to out with t_s, t_s_method,
+    t_s_rows and t_s_window added; prints a summary. Lines without an integer
+    wall_ns are copied with t_s null and t_s_method "none"."""
+    p = Placer(os.path.join(run_dir, "manifest.json"), os.path.join(run_dir, "acks.jsonl"))
+    counts = {"near": 0, "anchor": 0, "none": 0}
+    with open(src, encoding="utf-8") as fin, open(out, "w", encoding="utf-8") as fout:
+        for line in fin:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            w = rec.get("wall_ns")
+            if isinstance(w, int) and not isinstance(w, bool):
+                t, method, rows, window = p.locate(w)
+                rec.update(t_s=round(t, 6), t_s_method=method, t_s_rows=rows, t_s_window=window)
+            else:
+                rec.update(t_s=None, t_s_method="none", t_s_rows=0, t_s_window=None)
+                method = "none"
+            counts[method] += 1
+            fout.write(json.dumps(rec, sort_keys=True) + "\n")
+    print(f"# {os.path.basename(src)} on t_s (D224, brief P6 4.6 item 3): {p.header()}")
+    print(f"lines {sum(counts.values())}: near {counts['near']}, anchor {counts['anchor']}"
+          + (" (FLAGGED: through the start anchors, not the near offset)" if counts["anchor"] else "")
+          + f", none {counts['none']}; written to {out}")
+    return counts
+
+
 def main(argv):
     args = list(argv)
     out_json = None
@@ -172,9 +230,15 @@ def main(argv):
         i = args.index("--json")
         out_json = args[i + 1]
         del args[i:i + 2]
+    if args[:1] == ["jsonl"]:
+        if len(args) != 4 or out_json:
+            sys.exit("usage: issue_time.py jsonl RUN_DIR IN.jsonl OUT.jsonl")
+        place_jsonl(*args[1:4])
+        return
     if len(args) < 4 or args[0] not in ("switchover", "crash", "keys") or (args[0] == "keys" and len(args) < 5):
         sys.exit("usage: issue_time.py switchover|crash SRC MANIFEST ACKS [--json OUT]\n"
-                 "       issue_time.py keys SRC MANIFEST ACKS KEY... [--json OUT]")
+                 "       issue_time.py keys SRC MANIFEST ACKS KEY... [--json OUT]\n"
+                 "       issue_time.py jsonl RUN_DIR IN.jsonl OUT.jsonl")
     mode, src, manifest, acks = args[:4]
     if mode == "switchover":
         values = place_keys(src, manifest, acks, [k for k, _, _ in SWITCHOVER["keys"]], SWITCHOVER)

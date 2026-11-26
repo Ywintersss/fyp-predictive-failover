@@ -13,25 +13,29 @@
 #    4. namespace data + Patroni Secret             (create-secrets.sh)
 #    5. Helm release data-layer: etcd + Patroni     (values-eks.yaml)
 #    6. wait for one Patroni leader and two streaming replicas
-#    7. namespace monitoring + Grafana Secret, Helm release observability
+#    7. namespace monitoring + Grafana Secret + postgres_exporter Secret
+#       (create-exporter-secret.sh, D269, brief P6 correction 4), Helm
+#       release observability
 #    8. namespace experiment                        (eks_apply, D226)
 #    9. namespace wallet + wallet Secrets, Helm release db-routing
 #   10. Helm release wallet (OQ64): the db-init hook rendered on its own and
 #       applied through eks_apply, its Job waited for (600 s), then
 #       helm install wallet --no-hooks (wallet_install below)
 #   11. Helm release loadgen, --timeout 10m
-#   12. Chaos Mesh 2.8.8                            (chaos-mesh-install.sh, D240:
+#   12. Helm release control-plane, --timeout 10m (D266): mode log, threshold
+#       1.0; cp-ctl.sh status must say so
+#   13. Chaos Mesh 2.8.8                            (chaos-mesh-install.sh, D240:
 #       sha256-checked chart, render check, namespace through eks_apply,
 #       install once, webhook check with a PodChaos that selects no pod)
-#   13. freeze-kill.sh --check, then --drill, on one streaming Patroni replica
+#   14. freeze-kill.sh --check, then --drill, on one streaming Patroni replica
 #       (brief P5-S3 P1, Section 10 correction 6): a real freeze and kill on
 #       this cluster's nodes before any run; the replica restarts once
-#   14. evidence snapshot                           (gate-snapshot.sh bootstrap-eks)
-#   15. node record: docs/evidence/${EV_DIR_NAME}/nodes-<utc>.txt
-#   16. link-probe.sh (brief P5-S3 Section 10 correction 34.5): the GET rate,
+#   15. evidence snapshot                           (gate-snapshot.sh bootstrap-eks)
+#   16. node record: docs/evidence/${EV_DIR_NAME}/nodes-<utc>.txt
+#   17. link-probe.sh (brief P5-S3 Section 10 correction 34.5): the GET rate,
 #       the exec rate on 1 and 4 streams, and the copy-out estimate per
 #       candidate; advisory, never a failure
-#   17. total time, the release check from the release Secrets' label table
+#   18. total time, the release check from the release Secrets' label table
 #       (release_table_check in lib/helm-release.sh, D248; P5-S3 correction
 #       53.2: never helm list -A), and the port-forward commands. Exit 0 only
 #       when every release's highest revision is deployed; 1 when one is not;
@@ -257,7 +261,7 @@ wallet_install() { # chart values
 # <<< wallet-hook functions
 
 # ---------------------------------------------------------------- 1. checks
-estep "1/17 Checks"
+estep "1/18 Checks"
 need_tools aws kubectl helm jq python3 openssl git
 lab_guard
 use_eks_kubeconfig
@@ -267,13 +271,13 @@ link_probe
 echo "Evidence: ${LOG#"${REPO_ROOT}/"}"
 
 # ---------------------------------------------------------------- 2. values
-estep "2/17 check-eks-values.sh"
+estep "2/18 check-eks-values.sh"
 "${SCRIPTS}/check-eks-values.sh" > "${EV_DIR}/check-eks-values-${STAMP}.txt" \
   || { cat "${EV_DIR}/check-eks-values-${STAMP}.txt"; die "check-eks-values.sh failed; nothing installed"; }
 grep -E '^(== |IMAGES:|CHART:|CHECK-EKS-VALUES:)' "${EV_DIR}/check-eks-values-${STAMP}.txt"
 
 # ---------------------------------------------------------------- 3. nodes
-estep "3/17 Waiting up to 180 s for 5 Ready nodes"
+estep "3/18 Waiting up to 180 s for 5 Ready nodes"
 deadline=$(( $(mono_ns) + 180 * 1000000000 ))
 while :; do
   ready="$(kubectl get nodes -o json | jq '[.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length')" || ready=0
@@ -285,11 +289,11 @@ done
 kubectl get nodes -L fyp.io/role -L topology.kubernetes.io/zone
 
 # ---------------------------------------------------------------- 4. data secret
-estep "4/17 Namespace 'data' and Patroni Secret"
+estep "4/18 Namespace 'data' and Patroni Secret"
 "${SCRIPTS}/create-secrets.sh"
 
 # ---------------------------------------------------------------- 5. data-layer
-estep "5/17 Helm release 'data-layer'"
+estep "5/18 Helm release 'data-layer'"
 # Never upgraded: any data-layer upgrade rolls the Patroni pods (D83).
 if needs_install data-layer data; then
   helm install data-layer "${CHARTS}/data-layer" -n data \
@@ -297,7 +301,7 @@ if needs_install data-layer data; then
 fi
 
 # ---------------------------------------------------------------- 6. Patroni
-estep "6/17 Waiting for etcd and Patroni"
+estep "6/18 Waiting for etcd and Patroni"
 kubectl -n data rollout status statefulset/etcd --timeout=300s
 kubectl -n data rollout status statefulset/patroni --timeout="${PATRONI_WAIT_SECONDS}s"
 # As bootstrap-local.sh:127-148: ask Patroni (REST /cluster through the API
@@ -322,21 +326,25 @@ while :; do
 done
 
 # ---------------------------------------------------------------- 7. observability
-estep "7/17 Namespace 'monitoring', Grafana Secret, Helm release 'observability'"
+estep "7/18 Namespace 'monitoring', Grafana Secret, Helm release 'observability'"
 "${SCRIPTS}/create-grafana-secret.sh"
+# Before the observability install, so postgres-exporter starts with its
+# Secret (brief P6 correction 4). FYP_TARGET=eks is exported above.
+"${SCRIPTS}/create-exporter-secret.sh"
 if needs_install observability monitoring; then
   helm install observability "${CHARTS}/observability" -n monitoring \
     -f "${CHARTS}/observability/values-eks.yaml" --disable-openapi-validation
 fi
 kubectl -n monitoring rollout status statefulset/prometheus --timeout=300s
 kubectl -n monitoring rollout status deployment/grafana --timeout=300s
+kubectl -n monitoring rollout status deployment/postgres-exporter --timeout=300s
 
 # ---------------------------------------------------------------- 8. experiment
-estep "8/17 Namespace 'experiment'"
+estep "8/18 Namespace 'experiment'"
 eks_apply "${MANIFESTS}/namespace-experiment.yaml"
 
 # ---------------------------------------------------------------- 9. db-routing
-estep "9/17 Namespace 'wallet', wallet Secrets, Helm release 'db-routing'"
+estep "9/18 Namespace 'wallet', wallet Secrets, Helm release 'db-routing'"
 "${SCRIPTS}/create-wallet-secrets.sh"
 if needs_install db-routing data; then
   helm install db-routing "${CHARTS}/db-routing" -n data \
@@ -346,7 +354,7 @@ kubectl -n data rollout status deployment/haproxy --timeout=300s
 kubectl -n data rollout status deployment/pgbouncer --timeout=300s
 
 # ---------------------------------------------------------------- 10. wallet
-estep "10/17 Helm release 'wallet' (db-init through eks_apply, OQ64)"
+estep "10/18 Helm release 'wallet' (db-init through eks_apply, OQ64)"
 # db-init still runs first (D172), but as a Job this script applies and waits
 # for, not as a helm hook: see wallet_install above.
 wallet_install "${CHARTS}/wallet" "${CHARTS}/wallet/values-eks.yaml"
@@ -355,7 +363,7 @@ for deploy in account transaction query notification; do
 done
 
 # ---------------------------------------------------------------- 11. loadgen
-estep "11/17 Helm release 'loadgen'"
+estep "11/18 Helm release 'loadgen'"
 # Never upgraded here: an upgrade restarts loadgen-0 and would end a run.
 if needs_install loadgen experiment; then
   helm install loadgen "${CHARTS}/loadgen" -n experiment \
@@ -363,12 +371,25 @@ if needs_install loadgen experiment; then
 fi
 kubectl -n experiment rollout status statefulset/loadgen --timeout=600s
 
-# ---------------------------------------------------------------- 12. Chaos Mesh
-estep "12/17 Chaos Mesh (chaos-mesh-install.sh)"
+# ---------------------------------------------------------------- 12. control plane
+estep "12/18 Helm release 'control-plane'"
+# Never upgraded here (D176); a parameter change is a deliberate, approved
+# helm upgrade (brief P6 correction 8).
+if needs_install control-plane experiment; then
+  helm install control-plane "${CHARTS}/control-plane" -n experiment \
+    -f "${CHARTS}/control-plane/values-eks.yaml" --timeout 10m --disable-openapi-validation
+fi
+kubectl -n experiment rollout status statefulset/control-plane --timeout=600s
+CP_STATUS="$("${SCRIPTS}/cp-ctl.sh" status)" || die "cp-ctl.sh status failed: ${CP_STATUS}"
+echo "control plane: $(jq -c '.body | {mode, threshold, armed, params_id: .params.params_id}' <<< "${CP_STATUS}")"
+[[ "$(jq -r '.body.mode' <<< "${CP_STATUS}")" == log ]] || die "the control plane is not in mode log after the install"
+
+# ---------------------------------------------------------------- 13. Chaos Mesh
+estep "13/18 Chaos Mesh (chaos-mesh-install.sh)"
 FYP_TARGET=eks "${SCRIPTS}/chaos-mesh-install.sh"
 
-# ---------------------------------------------------------------- 13. freeze-kill check and drill
-estep "13/17 freeze-kill.sh --check and --drill on one Patroni replica"
+# ---------------------------------------------------------------- 14. freeze-kill check and drill
+estep "14/18 freeze-kill.sh --check and --drill on one Patroni replica"
 # A streaming replica from Patroni /cluster (any member answers). The drill
 # freezes it, kills it 5 s later and waits until it streams again; never the
 # leader (freeze-kill.sh refuses it).
@@ -384,12 +405,12 @@ echo "replica: ${REPLICA}"
 "${SCRIPTS}/freeze-kill.sh" --check "${REPLICA}" || die "freeze-kill.sh --check ${REPLICA} failed: no fault can be issued on this cluster"
 "${SCRIPTS}/freeze-kill.sh" --drill "${REPLICA}" || die "freeze-kill.sh --drill ${REPLICA} failed (if a container is left frozen: freeze-kill.sh --kill-frozen ${REPLICA}, never a thaw)"
 
-# ---------------------------------------------------------------- 14. snapshot
-estep "14/17 Evidence snapshot"
+# ---------------------------------------------------------------- 15. snapshot
+estep "15/18 Evidence snapshot"
 "${SCRIPTS}/gate-snapshot.sh" bootstrap-eks
 
-# ---------------------------------------------------------------- 15. node record
-estep "15/17 Node record"
+# ---------------------------------------------------------------- 16. node record
+estep "16/18 Node record"
 NODES_OUT="${EV_DIR}/nodes-${STAMP}.txt"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
@@ -437,14 +458,14 @@ PY
 grep -E '^(== |role |label eks.amazonaws.com/nodegroup=)' "${NODES_OUT}" | grep -v '^== pods\|^== kubectl' || true
 echo "Node record: ${NODES_OUT#"${REPO_ROOT}/"}"
 
-# ---------------------------------------------------------------- 16. link probe
-estep "16/17 Link probe (link-probe.sh, advisory)"
+# ---------------------------------------------------------------- 17. link probe
+estep "17/18 Link probe (link-probe.sh, advisory)"
 # The GET rate and the exec rate (1 stream, 4 at once) with the copy-out
 # estimate per candidate (correction 34.5). Advisory: never fails the bootstrap.
 "${SCRIPTS}/link-probe.sh" || echo "link-probe.sh exit $? (advisory only, carrying on)"
 
-# ---------------------------------------------------------------- 17. done
-estep "17/17 Done"
+# ---------------------------------------------------------------- 18. done
+estep "18/18 Done"
 echo "Total: $(wsecs "${W0}" "$(wall_s)") s wall, $(secs "${T0}" "$(mono_ns)") s monotonic"
 # Correction 53.2: the label table (3 reads, 10 s apart), never helm list -A.
 RELEASES_RC=0
