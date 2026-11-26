@@ -306,6 +306,46 @@ fault_result() {
   [[ -n "${SIDE_RC}" ]] || SIDE_RC=1
 }
 
+# >>> correction 53.3
+# Brief P5-S3 Section 10 correction 53.3. A failed `freeze-kill.sh --run`
+# exec does not prove that nothing was frozen: the detached issuer may have
+# started before the exec was cut. So the issuer's own record is read first,
+# up to ISSUER_TRIES times, ISSUER_RETRY_S apart, and the run is judged from
+# it. Sets ISSUER_STATE:
+#   started  the record exists (issuer_pid= or issuer_started_wall_ns=): the
+#            fault was issued; the caller goes on polling with fault_result
+#   missing  freeze-kill.sh printed result=missing: no issuer ran on the
+#            node, nothing was frozen
+#   unknown  no read worked: whether the leader is frozen is not known
+# Every read is appended to ${EV}.fault.txt.
+ISSUER_TRIES=3
+ISSUER_RETRY_S=10
+issuer_record() {
+  local try
+  ISSUER_STATE=unknown
+  for ((try = 1; try <= ISSUER_TRIES; try++)); do
+    "${SCRIPTS}/freeze-kill.sh" --result "${RUN_ID}" "${FAULT_LEADER}" > "${WORK}/fk-record.txt" 2>&1 || true
+    { echo "# freeze-kill.sh --result ${RUN_ID} ${FAULT_LEADER} (record read ${try}/${ISSUER_TRIES}), $(wall)"; cat "${WORK}/fk-record.txt"; } >> "${EV}.fault.txt"
+    if grep -qE '^(issuer_pid|issuer_started_wall_ns)=' "${WORK}/fk-record.txt"; then
+      ISSUER_STATE=started; return 0
+    fi
+    if grep -q '^result=missing' "${WORK}/fk-record.txt"; then
+      ISSUER_STATE=missing; return 0
+    fi
+    echo "   issuer record read ${try}/${ISSUER_TRIES} failed: $(tail -n 2 "${WORK}/fk-record.txt" | tr '\n' ' ')"
+    if [[ "${try}" -lt "${ISSUER_TRIES}" ]]; then sleep "${ISSUER_RETRY_S}"; fi
+  done
+}
+
+# Step 6a's database read, retried once after 10 s (correction 53.3).
+db_counts_retry() { # outfile
+  db_counts "$1" && return 0
+  echo "   6a. database read failed; retrying once in 10 s"
+  sleep 10
+  db_counts "$1"
+}
+# <<< correction 53.3
+
 if [[ -z "${FINISH}" ]]; then
 echo "# loadgen-run.sh ${MODE} ${SECONDS_ARG} s, rate ${RATE}/s, seed ${SEED}, ${ENVIRONMENT}, $(wall) (host timings are operational, not measurements)"
 echo "Kubernetes context: $(kubectl config current-context)"
@@ -537,8 +577,22 @@ elif [[ "${MODE}" == crash ]]; then
       fault_result
       sed -n '/^# freeze-kill.sh --result/,$p' "${EV}.fault.txt" | sed 's/^/   /'
     else
-      echo "   freeze-kill.sh --run exit ${START_RC}: no fault issued"
-      SIDE_RC=1
+      # Correction 53.3: judge from the issuer's record, not from the exec.
+      echo "   freeze-kill.sh --run exit ${START_RC}: reading the issuer's record before judging"
+      issuer_record
+      case "${ISSUER_STATE}" in
+        started)
+          echo "   the issuer's record exists: the fault was issued; freeze-kill.sh --result every ${FAULT_POLL_S} s"
+          fault_result
+          sed -n '/^# freeze-kill.sh --result [^(]*, /,$p' "${EV}.fault.txt" | sed 's/^/   /' ;;
+        missing)
+          echo "   no issuer record on the node (result=missing): nothing frozen, no fault issued"
+          SIDE_RC=1 ;;
+        *)
+          echo "   the issuer's record could not be read in ${ISSUER_TRIES} tries: unknown whether ${FAULT_LEADER} is frozen; no fault time"
+          echo "   check with freeze-kill.sh --result ${RUN_ID} ${FAULT_LEADER}; if it is frozen, end it with freeze-kill.sh --kill-frozen ${FAULT_LEADER}"
+          SIDE_RC=1 ;;
+      esac
     fi
   fi
   echo "   freeze-kill.sh exit ${SIDE_RC}"
@@ -955,7 +1009,7 @@ fi
 # A failure here is recorded and fails the verdicts that need it; the run's
 # evidence is already copied.
 DB_AFTER_OK=true
-if db_counts "${EV}.db-after.txt"; then
+if db_counts_retry "${EV}.db-after.txt"; then
   echo "6a. database after: $(tr '\n' ' ' < "${EV}.db-after.txt")"
 else
   DB_AFTER_OK=false; echo "6a. database after: FAILED to read"

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Fake kubectl for release_table_check. Logs every call to $FAKE_DIR/calls.
+# The label table read exits with the next code of $RCS (space-separated, one
+# per read, 0 once used up): $FAKE_DIR/table.txt on success, a TLS handshake
+# timeout on failure.
+set -u
+dir="${FAKE_DIR:?}"
+printf '%s\n' "$*" >> "${dir}/calls"
+case "$*" in
+  "get secrets -A -l owner=helm -L name,status,version --no-headers"*)
+    n="$(grep -c '^get secrets -A -l owner=helm' "${dir}/calls")"
+    read -r -a rcs <<< "${RCS:-}"
+    rc="${rcs[$((n - 1))]:-0}"
+    if [[ "${rc}" -ne 0 ]]; then
+      echo "Unable to connect to the server: net/http: TLS handshake timeout" >&2
+      exit "${rc}"
+    fi
+    cat "${dir}/table.txt" ;;
+  *) echo "fake kubectl: unexpected call: $*" >&2; exit 99 ;;
+esac

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Any helm call is a failure of the test: the check must not read release records with helm.
+printf '%s\n' "$*" >> "${FAKE_DIR:?}/helm-calls"
+exit 99

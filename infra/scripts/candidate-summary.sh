@@ -10,6 +10,11 @@
 #      (freeze_wall_ns_before, the node's wall clock) is at or after
 #      <from-utc>; each run's ttl from its ${EV}.meta.json
 #      (patroni_config.ttl), or delay_s - 10 from the fault file.
+#      A fault file without a freeze stamp (the run lost the issuer's output,
+#      as 1b11 on 25 Nov) falls back to the issuer's own record: one short
+#      `freeze-kill.sh --result <run_id> <fault_leader>` (P5-S3 correction
+#      53.4), with the run ID from ${EV}.txt. The record is printed. Each
+#      explained change names its source: "fault file" or "issuer record".
 #   3. For each history row timed at or after <from-utc>: its time, the new
 #      leader, and whether a freeze explains it: the change comes within
 #      ttl + 15 s after a freeze stamp. Any other change is a spurious
@@ -54,6 +59,7 @@ EKS=false; [[ "${FYP_TARGET:-}" == eks ]] && EKS=true
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 EVIDENCE="${REPO_ROOT}/docs/evidence"
+SCRIPTS="${REPO_ROOT}/infra/scripts"
 EV_DIR="${EVIDENCE}/${EV_DIR_NAME:-p5-s3}"
 mkdir -p "${EV_DIR}"
 OUT="${EV_DIR}/candidate-${NAME}-$(date -u +%Y%m%dT%H%M%SZ).txt"
@@ -93,7 +99,26 @@ shopt -s nullglob
 for f in "${EVIDENCE}"/*-"${EV_TAG}"-loadgen-crash.fault.txt; do
   ev="${f%.fault.txt}"
   freeze="$(sed -n 's/^freeze_wall_ns_before=\([0-9]*\)$/\1/p' "${f}" | tail -n 1)"
-  [[ -n "${freeze}" ]] || { echo "fault file without a freeze stamp, ignored: ${f#"${REPO_ROOT}/"}"; continue; }
+  src="fault file"
+  if [[ -z "${freeze}" ]]; then
+    # Correction 53.4: the issuer's own record on the target's node.
+    run_id="$(sed -n 's/^4\. run \(r-[0-9]\{8\}T[0-9]\{6\}Z-[0-9a-f]\{4\}\) started at.*/\1/p' "${ev}.txt" 2>/dev/null | head -n 1 || true)"
+    leader="$(sed -n 's/^fault_leader=//p' "${f}" | head -n 1)"
+    if [[ -z "${run_id}" || -z "${leader}" ]]; then
+      echo "fault file without a freeze stamp, and no run ID or fault_leader to read the issuer's record with, ignored: ${f#"${REPO_ROOT}/"}"
+      continue
+    fi
+    if timeout 60 "${SCRIPTS}/freeze-kill.sh" --result "${run_id}" "${leader}" > "${WORK}/record.txt" 2>&1; then
+      freeze="$(sed -n 's/^freeze_wall_ns_before=\([0-9]*\)$/\1/p' "${WORK}/record.txt" | tail -n 1)"
+    fi
+    if [[ -z "${freeze}" ]]; then
+      echo "fault file without a freeze stamp, and the issuer's record has none either (freeze-kill.sh --result ${run_id} ${leader}: $(tail -n 2 "${WORK}/record.txt" | tr '\n' ' ')), ignored: ${f#"${REPO_ROOT}/"}"
+      continue
+    fi
+    src="issuer record"
+    echo "fault file without a freeze stamp: ${f#"${REPO_ROOT}/"}; the issuer's record (freeze-kill.sh --result ${run_id} ${leader}):"
+    sed 's/^/  | /' "${WORK}/record.txt"
+  fi
   (( freeze >= FROM_NS )) || continue
   ttl="$(jq -r '.patroni_config.ttl // ""' "${ev}.meta.json" 2>/dev/null || true)"
   if [[ ! "${ttl}" =~ ^[0-9]+$ ]]; then
@@ -101,7 +126,7 @@ for f in "${EVIDENCE}"/*-"${EV_TAG}"-loadgen-crash.fault.txt; do
     [[ -n "${d}" ]] && ttl=$(( d - 10 ))
   fi
   [[ "${ttl}" =~ ^[0-9]+$ ]] || { echo "no ttl for ${f#"${REPO_ROOT}/"}, ignored"; continue; }
-  printf '%s\t%s\t%s\t%s\n' "${freeze}" "${ttl}" "$(sed -n 's/^fault_leader=//p' "${f}" | head -n 1)" "${f#"${REPO_ROOT}/"}" >> "${WORK}/faults.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\n' "${freeze}" "${ttl}" "$(sed -n 's/^fault_leader=//p' "${f}" | head -n 1)" "${f#"${REPO_ROOT}/"}" "${src}" >> "${WORK}/faults.tsv"
 done
 echo "crash runs with a freeze at or after ${FROM}: $(grep -c . "${WORK}/faults.tsv" || true)"
 
@@ -117,10 +142,10 @@ iso = lambda n: datetime.fromtimestamp(n / 1e9, tz=timezone.utc).strftime("%Y-%m
 faults = []
 for line in open(faults_p, encoding="utf-8"):
     if line.strip():
-        fz, ttl, leader, path = line.rstrip("\n").split("\t")
-        faults.append((int(fz), int(ttl), leader, path))
-for fz, ttl, leader, path in sorted(faults):
-    print(f"freeze {iso(fz)}  leader {leader or '?'}  ttl {ttl}  window to +{ttl + margin} s  {path}")
+        fz, ttl, leader, path, src = line.rstrip("\n").split("\t")
+        faults.append((int(fz), int(ttl), leader, path, src))
+for fz, ttl, leader, path, src in sorted(faults):
+    print(f"freeze {iso(fz)}  leader {leader or '?'}  ttl {ttl}  window to +{ttl + margin} s  {path}  (stamp from the {src})")
 rows = []
 for h in json.load(open(hist_p, encoding="utf-8")):
     if isinstance(h, dict):
@@ -139,7 +164,7 @@ for t, ts, tl, leader, reason in sorted(rows):
     if by:
         f = by[-1]
         print(f"  {ts}  timeline {tl} -> {int(tl) + 1 if str(tl).isdigit() else '?'}  new leader {leader}  "
-              f"explained: {(t - f[0]) / 1e9:.3f} s after the freeze of {f[2] or '?'} ({f[3]})")
+              f"explained: {(t - f[0]) / 1e9:.3f} s after the freeze of {f[2] or '?'} ({f[3]}; source: {f[4]})")
     else:
         print(f"  {ts}  timeline {tl} -> {int(tl) + 1 if str(tl).isdigit() else '?'}  new leader {leader}  "
               f"UNEXPLAINED (reason: {reason})")

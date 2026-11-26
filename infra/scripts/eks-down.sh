@@ -8,13 +8,20 @@
 #         release Secrets' label table; no Helm failure stops the script
 #         (correction 43, D251)
 #      c. delete every PVC (and namespace p5-smoke), wait up to 5 min until no
-#         PersistentVolume is left; each PV's node and path are recorded. PVs
-#         still there after 5 min are listed and written to
-#         orphan-volumes-<utc>.txt, and a confirm decides whether to destroy
-#         anyway (correction 12); no destroys nothing.
+#         PersistentVolume is left; each PV's node and path are recorded. A
+#         failed kubectl read or delete in this step counts as "unknown, try
+#         again" until the 5-min limit, never fatal (P5-S3 correction 53.1).
+#         At the limit it prints `PV: <n> unknown or left, carrying on`
+#         (<n> from the last read that worked, `?` if none did), lists what
+#         it can to orphan-volumes-<utc>.txt, and goes on to the destroy
+#         behind its usual confirm (D218).
 #         Volumes are local-path directories on the nodes' root volumes
-#         (correction 13): there are no separate EBS volumes to wait for, and
-#         the root volumes go with the instances (delete_on_termination).
+#         (correction 13, D220): there are no separate EBS volumes to wait
+#         for, and the root volumes go with the instances (delete_on_termination).
+#      The LoadBalancer read in a. is retried 3 times, 10 s apart; if it never
+#      works the step says so and carries on (eks-leftovers.sh lists load
+#      balancers after the destroy). A Service of type LoadBalancer that is
+#      seen still stops the script: that is a finding, not a read failure.
 #   3. Terraform root `cluster`: plan -destroy, confirm, apply the saved plan
 #   4. with --all only: root `network` too, after its own confirm (end of the
 #      project, not the end of a session)
@@ -45,7 +52,9 @@ case "${1:-}" in
   *) echo "usage: $0 [--all]" >&2; exit 2 ;;
 esac
 
-PV_WAIT_S=300
+# EKS_DOWN_PV_WAIT_S exists for tests/eks-down/run.sh only.
+PV_WAIT_S="${EKS_DOWN_PV_WAIT_S:-300}"
+[[ "${PV_WAIT_S}" =~ ^[0-9]+$ ]] || { echo "EKS_DOWN_PV_WAIT_S must be whole seconds" >&2; exit 2; }
 EVID="${REPO_ROOT}/docs/evidence/p5-s1"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
 STAMP="$(utc_stamp)"
@@ -86,13 +95,24 @@ if [[ "${api_ok}" -eq 1 ]]; then
   echo "API answers through ${EKS_KUBECONFIG}"
 
   step "Services of type LoadBalancer"
-  lbs="$(kubectl get services -A -o json \
-    | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "\(.metadata.namespace)/\(.metadata.name)"')"
-  if [[ -n "${lbs}" ]]; then
+  # Correction 53: a failed read never stops the script before the destroy.
+  lbs=""; lb_ok=0
+  for try in 1 2 3; do
+    if kubectl get services -A -o json --request-timeout=30s > "${WORK}/svc.json" 2> "${WORK}/svc.err" \
+       && lbs="$(jq -r '.items[] | select(.spec.type == "LoadBalancer") | "\(.metadata.namespace)/\(.metadata.name)"' "${WORK}/svc.json")"; then
+      lb_ok=1; break
+    fi
+    echo "Service read ${try}/3 failed: $(head -n 2 "${WORK}/svc.err" | tr '\n' ' ')"
+    if [[ "${try}" -lt 3 ]]; then sleep 10; fi
+  done
+  if [[ "${lb_ok}" -ne 1 ]]; then
+    echo "LoadBalancer Services: unknown (3 reads failed); carrying on. None is expected (D220, D230), and eks-leftovers.sh lists load balancers after the destroy."
+  elif [[ -n "${lbs}" ]]; then
     while read -r lb; do echo "  ${lb}"; done <<< "${lbs}"
     die "Services of type LoadBalancer exist (listed above). They own load balancers outside Terraform's state. Nothing was deleted; remove them first."
+  else
+    echo "none"
   fi
-  echo "none"
 
   # Correction 43 (D251). The release records come from the release Secrets'
   # labels through the server-side table (D248), never helm list: on 24 Nov
@@ -156,48 +176,90 @@ if [[ "${api_ok}" -eq 1 ]]; then
   fi
 
   step "PersistentVolumeClaims and PersistentVolumes"
+  # Correction 53.1 (P5-S3): every kubectl call in this step may fail on the
+  # lab link (a TLS handshake timeout, 25 Nov). A failed read or delete counts
+  # as "unknown, try again" until PV_WAIT_S from the start of the step, never
+  # fatal. Local-path PVs live on the nodes' root volumes, which the destroy
+  # removes (D220), so going on at the limit loses nothing that bills.
   pv_file="${EVID}/down-pvs-${STAMP}.txt"
-  kubectl get pv -o json | jq -r '.items[]
-    | "\(.metadata.name) node=\([.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]? | select(.key == "kubernetes.io/hostname") | .values[]] | join(",") | if . == "" then "-" else . end) path=\(.spec.hostPath.path // .spec.local.path // "-") claim=\(.spec.claimRef.namespace // "-")/\(.spec.claimRef.name // "-") class=\(.spec.storageClassName // "-") reclaim=\(.spec.persistentVolumeReclaimPolicy)"' \
-    > "${pv_file}"
-  if [[ -s "${pv_file}" ]]; then
+  PV_LIST_JQ='.items[]
+    | "\(.metadata.name) node=\([.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]? | select(.key == "kubernetes.io/hostname") | .values[]] | join(",") | if . == "" then "-" else . end) path=\(.spec.hostPath.path // .spec.local.path // "-") claim=\(.spec.claimRef.namespace // "-")/\(.spec.claimRef.name // "-") class=\(.spec.storageClassName // "-") reclaim=\(.spec.persistentVolumeReclaimPolicy) phase=\(.status.phase // "-")"'
+  t0="$(mono_ns)"
+  pv_time_left() { (( ($(mono_ns) - t0) / 1000000000 < PV_WAIT_S )); }
+  err_of() { head -n 2 "$1" | tr '\n' ' '; }
+  # The last count of PVs that a read gave; "?" until one works.
+  known="?"
+  listed=0
+  while :; do
+    if kubectl get pv -o json --request-timeout=30s > "${WORK}/pv.json" 2> "${WORK}/pv.err" \
+       && jq -r "${PV_LIST_JQ}" "${WORK}/pv.json" > "${pv_file}" 2> "${WORK}/pv.err"; then
+      listed=1; known="$(grep -c . "${pv_file}" || true)"; break
+    fi
+    echo "  PV listing failed (unknown, trying again): $(err_of "${WORK}/pv.err")"
+    pv_time_left || break
+    sleep 10
+  done
+  if [[ "${listed}" -ne 1 ]]; then
+    echo "PV listing: unknown (no read worked within ${PV_WAIT_S} s)"
+  elif [[ -s "${pv_file}" ]]; then
     echo "PVs before deletion (saved to docs/evidence/p5-s1/$(basename "${pv_file}")):"
     sed 's/^/  /' "${pv_file}"
   else
     echo "no PersistentVolumes"
   fi
-  kubectl delete pvc --all --all-namespaces --wait=false
-  # p5-smoke's pods hold their PVCs; the namespace goes now, so its PVs can go.
-  if kubectl get namespace p5-smoke >/dev/null 2>&1; then
-    kubectl delete namespace p5-smoke --wait=false
-  fi
-  t0="$(mono_ns)"
-  left=0
+  # The PVC delete and the p5-smoke delete are retried inside the wait loop
+  # until they work. p5-smoke's pods hold their PVCs; the namespace goes now,
+  # so its PVs can go.
+  pvc_deleted=0; smoke_done=0; left="?"
   while :; do
-    left="$(kubectl get pv -o name | wc -l)"
-    [[ "${left}" -eq 0 ]] && break
-    now="$(mono_ns)"
-    (( (now - t0) / 1000000000 < PV_WAIT_S )) || break
-    echo "  ${left} PV(s) left, +$(secs "${t0}" "${now}") s"
+    if [[ "${pvc_deleted}" -eq 0 ]]; then
+      if kubectl delete pvc --all --all-namespaces --wait=false --request-timeout=30s 2> "${WORK}/pvc.err"; then
+        pvc_deleted=1
+      else
+        echo "  PVC delete failed (trying again): $(err_of "${WORK}/pvc.err")"
+      fi
+    fi
+    if [[ "${smoke_done}" -eq 0 ]]; then
+      if ns_out="$(kubectl get namespace p5-smoke -o name --request-timeout=30s 2>&1)"; then
+        kubectl delete namespace p5-smoke --wait=false --request-timeout=30s && smoke_done=1 \
+          || echo "  namespace p5-smoke delete failed (trying again)"
+      elif grep -q 'NotFound\|not found' <<< "${ns_out}"; then
+        smoke_done=1
+      else
+        echo "  namespace p5-smoke read failed (trying again): $(head -n 2 <<< "${ns_out}" | tr '\n' ' ')"
+      fi
+    fi
+    if names="$(kubectl get pv -o name --request-timeout=30s 2> "${WORK}/pv.err")"; then
+      left="$(grep -c . <<< "${names}" || true)"; known="${left}"
+      [[ "${left}" -eq 0 ]] && break
+      msg="${left} PV(s) left"
+    else
+      left="?"
+      msg="PV read failed (unknown, trying again): $(err_of "${WORK}/pv.err")"
+    fi
+    pv_time_left || break
+    echo "  ${msg}, +$(secs "${t0}" "$(mono_ns)") s"
     sleep 10
   done
-  if [[ "${left}" -eq 0 ]]; then
+  if [[ "${left}" == 0 ]]; then
     echo "no PersistentVolume left"
   else
-    # Correction 12: do not stop. With local-path the data is a directory on
-    # the node's root volume, which goes with the node; nothing needs deleting
-    # by hand, and eks-leftovers.sh proves the root volumes are gone.
+    echo "PV: ${known} unknown or left, carrying on"
+    # Correction 12, as amended by correction 53.1: list what can be read and
+    # go on. With local-path the data is a directory on the node's root
+    # volume, which goes with the node; eks-leftovers.sh proves the root
+    # volumes are gone.
     orphans="${EVID}/orphan-volumes-$(utc_stamp).txt"
-    kubectl get pv -o json | jq -r '.items[]
-      | "\(.metadata.name) node=\([.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]? | select(.key == "kubernetes.io/hostname") | .values[]] | join(",") | if . == "" then "-" else . end) path=\(.spec.hostPath.path // .spec.local.path // "-") claim=\(.spec.claimRef.namespace // "-")/\(.spec.claimRef.name // "-") phase=\(.status.phase)"' \
-      > "${orphans}"
-    echo "${left} PersistentVolume(s) still present after ${PV_WAIT_S} s (saved to docs/evidence/p5-s1/$(basename "${orphans}")):"
-    while read -r line; do echo "  ${line}"; done < "${orphans}"
-    echo "A cluster left up costs about USD 0.55 an hour, and its stopped nodes may be replaced when the lab session ends."
-    confirm "Destroy the cluster anyway? Data on these volumes is deleted with the nodes." \
-      || die "nothing destroyed; the cluster is still up"
+    if kubectl get pv -o json --request-timeout=30s > "${WORK}/pv.json" 2> "${WORK}/pv.err" \
+       && jq -r "${PV_LIST_JQ}" "${WORK}/pv.json" > "${orphans}" 2> "${WORK}/pv.err"; then
+      echo "still present (saved to docs/evidence/p5-s1/$(basename "${orphans}")):"
+      while read -r line; do echo "  ${line}"; done < "${orphans}"
+    else
+      echo "could not list them: $(err_of "${WORK}/pv.err")"
+    fi
+    [[ "${pvc_deleted}" -eq 1 ]] || echo "the PVC delete never worked; the claims go with the cluster"
   fi
-  if kubectl get namespace p5-smoke >/dev/null 2>&1; then
+  if [[ "${smoke_done}" -eq 1 ]] && kubectl get namespace p5-smoke -o name --request-timeout=30s >/dev/null 2>&1; then
     kubectl delete namespace p5-smoke --wait=true --timeout=5m \
       || echo "namespace p5-smoke not gone yet; it goes with the cluster"
   fi

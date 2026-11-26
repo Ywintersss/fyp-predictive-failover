@@ -31,7 +31,11 @@
 #   16. link-probe.sh (brief P5-S3 Section 10 correction 34.5): the GET rate,
 #       the exec rate on 1 and 4 streams, and the copy-out estimate per
 #       candidate; advisory, never a failure
-#   17. total time and the port-forward commands
+#   17. total time, the release check from the release Secrets' label table
+#       (release_table_check in lib/helm-release.sh, D248; P5-S3 correction
+#       53.2: never helm list -A), and the port-forward commands. Exit 0 only
+#       when every release's highest revision is deployed; 1 when one is not;
+#       2 when the table could not be read in 3 tries
 #
 # No Traefik and no ingress namespace on EKS. Every helm install passes
 # --disable-openapi-validation (D222): helm would otherwise download the API
@@ -442,7 +446,9 @@ estep "16/17 Link probe (link-probe.sh, advisory)"
 # ---------------------------------------------------------------- 17. done
 estep "17/17 Done"
 echo "Total: $(wsecs "${W0}" "$(wall_s)") s wall, $(secs "${T0}" "$(mono_ns)") s monotonic"
-helm list -A
+# Correction 53.2: the label table (3 reads, 10 s apart), never helm list -A.
+RELEASES_RC=0
+release_table_check || RELEASES_RC=$?
 cat <<'EOF'
 
 To open the dashboards (each in its own terminal):
@@ -454,3 +460,7 @@ Run the phase 4 scripts against EKS only through infra/scripts/eks-run.sh.
 Patroni starts at its default timing (C0, nothing in the DCS): apply a
 candidate with eks-run.sh patroni-config.sh <C0|C1|C2|C3> before any run.
 EOF
+if [[ "${RELEASES_RC}" -ne 0 ]]; then
+  echo "ERROR: release check failed (exit ${RELEASES_RC}, see RELEASES above)" >&2
+fi
+exit "${RELEASES_RC}"

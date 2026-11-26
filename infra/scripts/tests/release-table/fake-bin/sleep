@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake sleep: logs the seconds and returns at once.
+printf '%s\n' "$*" >> "${FAKE_DIR:?}/sleeps"

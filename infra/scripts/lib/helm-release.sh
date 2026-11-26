@@ -45,3 +45,48 @@ needs_install() { # name namespace
       exit 1 ;;
   esac
 }
+
+# Release check from the release Secrets' label table (D248; P5-S3 correction
+# 53.2), never `helm list` or `helm status`, which download the release
+# Secrets (about 600 KB for chaos-mesh) over the lab link. Up to 3 reads, 10 s
+# apart. Prints the table and, per release, the status of its highest
+# revision. Returns 0 when every release's highest revision is `deployed`,
+# 1 when one is not, 2 when the table could not be read or is empty.
+release_table_check() {
+  local try out="" err ok=0
+  err="$(mktemp)"
+  for try in 1 2 3; do
+    if out="$(kubectl get secrets -A -l owner=helm -L name,status,version --no-headers --request-timeout=30s 2> "${err}")"; then
+      ok=1; break
+    fi
+    echo "release table read ${try}/3 failed: $(head -n 3 "${err}" | tr '\n' ' ')"
+    if [[ "${try}" -lt 3 ]]; then sleep 10; fi
+  done
+  rm -f "${err}"
+  if [[ "${ok}" -ne 1 ]]; then
+    echo "RELEASES: UNKNOWN (the label table could not be read in 3 tries)"
+    return 2
+  fi
+  # Columns: NAMESPACE NAME TYPE DATA AGE NAME(release) STATUS VERSION.
+  # One line per release: namespace/name, highest revision, its status.
+  local latest bad=0 n=0 key rev st
+  latest="$(awk 'NF >= 8 && $8 ~ /^[0-9]+$/ {
+      k = $1 "/" $6
+      if (!(k in rev) || $8 + 0 > rev[k]) { rev[k] = $8 + 0; st[k] = $7 }
+    }
+    END { for (k in rev) print k, rev[k], st[k] }' <<< "${out}" | sort)"
+  if [[ -z "${latest}" ]]; then
+    echo "RELEASES: UNKNOWN (no release Secrets in the table)"
+    return 2
+  fi
+  while read -r key rev st; do
+    n=$((n + 1))
+    printf '  %-32s revision %-3s %s\n' "${key}" "${rev}" "${st}"
+    [[ "${st}" == deployed ]] || bad=$((bad + 1))
+  done <<< "${latest}"
+  if [[ "${bad}" -gt 0 ]]; then
+    echo "RELEASES: ${bad} of ${n} not deployed"
+    return 1
+  fi
+  echo "RELEASES: all ${n} deployed"
+}

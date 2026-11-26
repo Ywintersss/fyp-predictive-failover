@@ -1,28 +1,53 @@
 #!/usr/bin/env bash
 # Fake kubectl for the eks-down.sh tests. Every call is logged to
-# $FAKE_DIR/kubectl-calls. The release table read (get secrets -l owner=helm)
-# exits with the next code from $TABLE_RCS (space-separated, one per read; 0
-# once the list is used up) and prints table.txt on success, a reset on
-# failure. Everything else answers as an empty, healthy cluster.
+# $FAKE_DIR/kubectl-calls. Otherwise it answers as an empty, healthy cluster.
+#
+#   TABLE_RCS  the release table read (get secrets -l owner=helm) exits with
+#              the next code of this space-separated list, one per read (0 once
+#              the list is used up); table.txt on success, a reset on failure.
+#   SVC_RCS    the same for the Service read (get services -A -o json).
+#   PVJSON     the PV listing (get pv -o json), one word per read: a number N
+#              prints N PVs, x fails with a TLS handshake timeout. Used up: 0.
+#   PVNAMES    the PV count reads (get pv -o name), the same words.
+#   PVC_RCS    exit codes of the PVC deletes, as TABLE_RCS.
 set -u
 dir="${FAKE_DIR:?}"
 printf '%s\n' "$*" >> "${dir}/kubectl-calls"
+tls() { echo "Unable to connect to the server: net/http: TLS handshake timeout" >&2; exit 1; }
+nth() { # prefix list -> the word for this call
+  local n words
+  n="$(grep -c "^$1" "${dir}/kubectl-calls")"
+  read -r -a words <<< "$2"
+  echo "${words[$((n - 1))]:-0}"
+}
 case "$*" in
   "get --raw /readyz"*) echo ok ;;
-  "get services -A -o json"*) echo '{"items": []}' ;;
+  "get services -A -o json"*)
+    rc="$(nth 'get services -A -o json' "${SVC_RCS:-}")"
+    [[ "${rc}" -eq 0 ]] || tls
+    echo '{"items": []}' ;;
   "get secrets -A -l owner=helm -L name,status,version --no-headers"*)
-    n="$(grep -c '^get secrets -A -l owner=helm' "${dir}/kubectl-calls")"
-    read -r -a rcs <<< "${TABLE_RCS:-}"
-    rc="${rcs[$((n - 1))]:-0}"
+    rc="$(nth 'get secrets -A -l owner=helm' "${TABLE_RCS:-}")"
     if [[ "${rc}" -ne 0 ]]; then
       echo "Unable to connect to the server: read tcp 10.0.0.1:50000->1.2.3.4:443: read: connection reset by peer" >&2
       exit "${rc}"
     fi
     cat "${dir}/table.txt" ;;
   "delete secret "*) echo "secret deleted" ;;
-  "get pv -o json"*) echo '{"items": []}' ;;
-  "get pv -o name"*) ;;
-  "delete pvc --all"*) echo "no PVCs" ;;
-  "get namespace p5-smoke"*) exit 1 ;;
+  "get pv -o json"*)
+    w="$(nth 'get pv -o json' "${PVJSON:-}")"
+    [[ "${w}" == x ]] && tls
+    python3 -I -c 'import json, sys
+n = int(sys.argv[1])
+print(json.dumps({"items": [{"metadata": {"name": f"pvc-{i}"}, "spec": {"hostPath": {"path": f"/opt/local-path-provisioner/pvc-{i}"}, "claimRef": {"namespace": "data", "name": f"c{i}"}, "storageClassName": "local-path", "persistentVolumeReclaimPolicy": "Delete"}, "status": {"phase": "Released"}} for i in range(n)]}))' "${w}" ;;
+  "get pv -o name"*)
+    w="$(nth 'get pv -o name' "${PVNAMES:-}")"
+    [[ "${w}" == x ]] && tls
+    for ((i = 0; i < w; i++)); do echo "persistentvolume/pvc-${i}"; done ;;
+  "delete pvc --all"*)
+    rc="$(nth 'delete pvc --all' "${PVC_RCS:-}")"
+    [[ "${rc}" -eq 0 ]] || tls
+    echo "no PVCs" ;;
+  "get namespace p5-smoke"*) echo 'Error from server (NotFound): namespaces "p5-smoke" not found' >&2; exit 1 ;;
   *) echo "fake kubectl: unexpected call: $*" >&2; exit 99 ;;
 esac
