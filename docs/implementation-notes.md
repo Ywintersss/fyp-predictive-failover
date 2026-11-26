@@ -973,3 +973,4 @@ Brief Section 10 corrections 51 to 53 (25 Nov, after Stop 4), committed as `e97b
 - 53.4 `candidate-summary.sh`: a fault file without `freeze_wall_ns_before` falls back to one `freeze-kill.sh --result <run_id> <fault_leader>` (the run ID from `${EV}.txt`), prints the record, and each explained change ends with `source: fault file` or `source: issuer record`. New suite `tests/candidate-summary/` (a throwaway repository, fake kubectl and freeze-kill.sh; the 1b11 shape is case b).
 - Every suite passes (17; outputs in `docs/evidence/p6/p0-suite-*.txt`); `shellcheck -x` and `bash -n` clean on every touched script.
 - `TIDY DONE 1a4e91d`. `main` and the tags `p5-s3-a-code` and `p5-s3-baseline` are ready for the user to push.
+- Accepted on 26 Nov (P6 brief correction 1): the LoadBalancer read carries on as "unknown" after 3 failed tries, with a loud line, and a LoadBalancer Service that is seen still stops the script; correction 12's extra confirm stays dropped.

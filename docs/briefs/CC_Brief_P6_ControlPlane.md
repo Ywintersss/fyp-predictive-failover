@@ -290,7 +290,21 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
 ## 10. Brief corrections
 
-None yet.
+### 26 Nov 2026, after Phase 0 and your conflict list
+
+1. Correction 53's reading stands: the LoadBalancer read gets 3 tries then carries on as "unknown" with a loud line; one actually seen still stops the script. Dropping correction 12's extra confirm is right. Note both in the P5-S3 notes.
+2. Exporter flags as you propose: --disable-default-metrics, --no-collector.<name> for every collector on by default in v0.21.1 (list them in Stop 1), --extend.query-path=/etc/postgres-exporter/queries.yaml, --datasource.uri=haproxy.data.svc.cluster.local:5000/postgres?sslmode=disable&connect_timeout=2, DATA_SOURCE_USER and DATA_SOURCE_PASS from the Secret. Pin v0.21.1@sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615. Record the deprecation in Stop 1. Phase B check 4 must show the fyp_pg_replication_* series and no default collector series.
+3. Read-only, before Phase A ends: does db-routing/files/haproxy.cfg close existing sessions when a server is marked down (on-marked-down shutdown-sessions or equivalent)? file:line. If not, the exporter's pooled connection can stay on the demoted leader, where pg_current_wal_lsn() fails and pg_stat_replication is empty. Configure the exporter so each scrape survives that (short connection lifetime or reconnect on error, whatever v0.21.1 offers) and report the choice. Check 9's "repl_lag resumes within 30 s of the new leader" is the test. Do not change db-routing.
+4. create-exporter-secret.sh runs in bootstrap-local.sh step 5 after create-grafana-secret.sh, and inside bootstrap-eks.sh step 7 before the observability install.
+5. Copy-out test as you propose; every existing case still passes.
+6. tests/secret-scripts/ joins Section 4's list for the new script's cases only; existing cases unchanged.
+7. ${EV}.control-plane.json from cp-ctl.sh status right after the arm; the metadata keeps the pre-arm mode, threshold and params_id.
+8. Checks 7 and 12 use helm upgrade control-plane, values change only, each approved. Record each pod's restart count; every pod ends at 0. Check 15 reads "restart count 0 on the current pod".
+9. /cluster budget 2 s total; each member gets min(1 s, time left); order patroni-0, -1, -2; budget spent without an answer is skip_gate with gate cluster_read.
+10. Up to three NetworkChaos runs in Phase B (20 ms, the single 50 ms retry if needed, check 13), each deleted after its run.
+11. P1 stands: Starlette. I'm placing plan v1.3 at docs/plans/; commit it alone as "docs: phase 6 plan v1.3" before the 4.2 commit.
+12. Leave the haproxy.cfg:18 comment; list it in Stop 1 under "for the write-up".
+13. I'll push main and both tags; don't wait for it.
 
 ## 11. Common mistakes
 
