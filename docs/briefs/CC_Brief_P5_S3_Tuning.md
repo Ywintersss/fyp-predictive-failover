@@ -587,3 +587,16 @@ Corrections 22 to 27 still stand for the next EKS session, which starts from a f
        - `node-clock-check.sh post-runs`.
 
     Read-only `kubectl`, `helm` and `aws` calls and the Grafana port-forward need no approval.
+
+### 25 Nov 2026, after Stop 4
+
+51. **OQ66 decided: C3's baseline pools e9f0 (24 Nov) with b602 and 7b46 (25 Nov).** The envelopes span 0.327 s (22.714 to 23.041 s), under the 5 s limit: POOLING: OK. Deviation-log line: "C3's crash runs come from two cluster builds of the same Terraform, launch template and image digests."
+
+52. **Stop 4 accepted; step 3 closed.** C3 is the tuned baseline: largest envelope 23.041 s, observation window 83.041 s, final. 25 Nov's SPURIOUS: 1 is explained by 1b11's freeze (issuer record 06:38:45.051Z, corroborated by HAProxy's Layer7 timeouts from 06:38:46.8Z); the adjusted count 0 stands and the raw output stays in the evidence. The per-run Grafana zooms are not owed: they will be plotted from the exported series in c3b/ and c0/. Tag `p5-s3-baseline` on Stop 4's commit. Don't push.
+
+53. **Offline tidy, before the next EKS session (gate for session 4, 2 Dec).** No cluster, no docker, no kind.
+    1. eks-down.sh: in the PV listing and the PV wait loop, a failed kubectl read counts as "unknown, try again" until the existing 5-min limit, never fatal. At the limit, print `PV: <n> unknown or left, carrying on` and go on to the destroy behind the usual confirm (D218). Local-path PVs live on node root volumes that the destroy removes (D220). Tests with a fake kubectl: a TLS handshake timeout mid-loop; reads failing until the limit; the clean path. No read failure anywhere may stop the script before terraform destroy.
+    2. bootstrap-eks.sh step 17: replace `helm list -A` with D248's label table read (3 tries, 10 s apart). The script exits 0 when every release is deployed.
+    3. loadgen-run.sh: if `freeze-kill.sh --run`'s exec fails, read `--result` (up to 3 tries, 10 s apart) before judging "nothing frozen", and judge from the record. The step 6a database read retries once.
+    4. candidate-summary.sh: when a fault file has no freeze stamp, fall back to the issuer's --result record and print which source explained each change.
+    5. Every suite passing, shellcheck clean, one commit. Print `TIDY DONE <commit>`.
