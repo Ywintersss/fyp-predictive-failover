@@ -21,7 +21,7 @@ record, then run the drift check.
 | File | What it records |
 |---|---|
 | `github-oidc-trust.json` | The role's trust policy: who may assume the role. Only the `main` branch of this repository and of the application repository, through GitHub's OIDC provider. With `StringEquals`, the list of two `sub` values means "either". |
-| `ecr-public-push-policy.json` | The default version of the managed policy `ecr-public-push-fyp`: log in to ECR Public, and push to and describe `fyp/patroni`, `fyp/pgbouncer`, `fyp/wallet-services` and `fyp/loadgen` only. It has no delete action. |
+| `ecr-public-push-policy.json` | The default version of the managed policy `ecr-public-push-fyp`: log in to ECR Public, and push to and describe `fyp/patroni`, `fyp/pgbouncer`, `fyp/wallet-services`, `fyp/loadgen` and `fyp/control-plane` only (the fifth added for phase 6, brief P6 4.5 item 3: the console change and `check-drift.sh` are the user's). It has no delete action. |
 | `check-drift.sh` | Read-only check that the live role and policy match these two files. |
 
 ## The two `sub` forms

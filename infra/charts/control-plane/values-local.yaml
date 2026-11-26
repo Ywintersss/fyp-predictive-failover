@@ -3,10 +3,11 @@
 #     -n experiment -f infra/charts/control-plane/values-local.yaml --timeout 5m
 #
 # Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
+# Until CI has built fyp/control-plane the digest below is a placeholder of the
+# right form (all zeros): pin-image.sh fyp/control-plane <tag> replaces it.
 
 controlPlane:
   image:
-    # PLACEHOLDER until CI has built fyp/control-plane: pin-image.sh fyp/control-plane <tag> replaces it.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 # P4: kind placeholders. kind-placeholder-0 until Phase B measures b (check 7)

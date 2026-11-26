@@ -1,0 +1,7 @@
+# Only what the Dockerfile copies is needed in the build context.
+.venv/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
+tests/
+*.md

@@ -25,7 +25,8 @@
         "arn:aws:ecr-public::149536466796:repository/fyp/patroni",
         "arn:aws:ecr-public::149536466796:repository/fyp/pgbouncer",
         "arn:aws:ecr-public::149536466796:repository/fyp/wallet-services",
-        "arn:aws:ecr-public::149536466796:repository/fyp/loadgen"
+        "arn:aws:ecr-public::149536466796:repository/fyp/loadgen",
+        "arn:aws:ecr-public::149536466796:repository/fyp/control-plane"
       ]
     }
   ]

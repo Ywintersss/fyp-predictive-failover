@@ -11,7 +11,7 @@
 
 controlPlane:
   image:
-    # Same as values-local.yaml controlPlane.image.digest (PLACEHOLDER until pinned).
+    # Same as values-local.yaml controlPlane.image.digest (all zeros until pinned).
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 # Uncalibrated until 3 Dec (D258); the same numbers as kind-placeholder-0.

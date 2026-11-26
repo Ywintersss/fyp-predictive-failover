@@ -26,7 +26,8 @@ set -euo pipefail
 TABLE="haproxy|public.ecr.aws/docker/library/haproxy|db-routing|haproxy
 fyp/pgbouncer|public.ecr.aws/i6w7o2q3/fyp/pgbouncer|db-routing|pgbouncer
 fyp/wallet-services|public.ecr.aws/i6w7o2q3/fyp/wallet-services|wallet|services
-fyp/loadgen|public.ecr.aws/i6w7o2q3/fyp/loadgen|loadgen|loadgen"
+fyp/loadgen|public.ecr.aws/i6w7o2q3/fyp/loadgen|loadgen|loadgen
+fyp/control-plane|public.ecr.aws/i6w7o2q3/fyp/control-plane|control-plane|controlPlane"
 
 usage() {
   echo "usage: $0 [--dry-run] <repository> <tag>" >&2
