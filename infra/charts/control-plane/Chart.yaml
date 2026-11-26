@@ -1,0 +1,9 @@
+apiVersion: v2
+name: control-plane
+description: The predictive control plane (D259 to D271) as a one-replica StatefulSet with its own evaluation-log volume and a headless Service for the scrape job and the probes. Written in-house; one image pinned by index digest.
+type: application
+version: 0.1.0
+# Control plane image version and the commit it was built from, set when the
+# image is pinned (control-plane-0.1.0-<sha7>). Informational only: the digest
+# in the values files decides what actually runs.
+appVersion: "control-plane-0.1.0-unpinned"

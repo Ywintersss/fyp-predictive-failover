@@ -1,0 +1,34 @@
+# EKS values for the control-plane chart (brief P6 4.3).
+# Standalone: used with this chart's values.yaml and nothing else (D223); never
+# layered over values-local.yaml (a later file cannot remove its kind
+# nodeSelector key). Installed by infra/scripts/bootstrap-eks.sh.
+#
+# Images: copied from values-local.yaml, the source (pin-image.sh writes only
+# there, D131). check-eks-values.sh refuses an install when the two files
+# render different images.
+# Storage: no storageClassName, so the claim takes the default class,
+# local-path on EKS (D220). Resources: chart defaults, as on kind (P2).
+
+controlPlane:
+  image:
+    # Same as values-local.yaml controlPlane.image.digest (PLACEHOLDER until pinned).
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+# Uncalibrated until 3 Dec (D258); the same numbers as kind-placeholder-0.
+params:
+  params_id: eks-uncalibrated
+  window_s: 30
+  repl_lag: {b: 0.01, c: 0.2, w: 0.5}
+  write_p95: {b: 0.05, c: 0.25, w: 0.5}
+
+# The instruments node (tainted fyp.io/role=instruments:NoSchedule) hosts
+# Prometheus, Grafana and the Load Generator, so the control plane shares
+# loadgen-0's clock (plan 3.1, D224).
+placement:
+  nodeSelector:
+    fyp.io/role: instruments
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: instruments
+      effect: NoSchedule

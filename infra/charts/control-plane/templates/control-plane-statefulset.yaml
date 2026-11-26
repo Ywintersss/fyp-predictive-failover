@@ -1,0 +1,118 @@
+{{- include "cp.guards" . -}}
+# The control plane (D259 to D271): one long-lived pod, control-plane-0, with
+# its own evaluation-log volume (D265). Its writes to Patroni are POST
+# /switchover with scheduled_at and DELETE /switchover, nothing else (D58).
+# A StatefulSet, not a Deployment, because:
+#   - its PVC (data-control-plane-0) is kept on `helm uninstall` and on
+#     scale-down, and is reattached on reinstall, so no evaluation log is lost;
+#   - it never starts a second pod on the same volume before the first has stopped.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: control-plane
+  labels:
+    {{- include "cp.labels" . | nindent 4 }}
+spec:
+  serviceName: control-plane
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "cp.selectorLabels" . | nindent 6 }}
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  template:
+    metadata:
+      labels:
+        {{- include "cp.labels" . | nindent 8 }}
+      annotations:
+        checksum/params: {{ include "cp.paramsJson" . | sha256sum }}
+    spec:
+      # The control plane never talks to the Kubernetes API; no RBAC.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.controlPlane.uid }}
+        runAsGroup: {{ .Values.controlPlane.gid }}
+        fsGroup: {{ .Values.controlPlane.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      # A confirm in flight takes at most 15 s plus one /cluster read.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: control-plane
+          image: {{ include "cp.image" .Values.controlPlane.image }}
+          imagePullPolicy: IfNotPresent
+          args: ["serve"]
+          env:
+            - name: CP_PROMETHEUS_URL
+              value: {{ .Values.prometheus.url | quote }}
+            - name: CP_PATRONI_MEMBERS
+              value: {{ join "," .Values.patroni.members | quote }}
+            - name: CP_PATRONI_SERVICE
+              value: {{ .Values.patroni.service | quote }}
+            - name: CP_PARAMS_FILE
+              value: {{ printf "%s/params.json" (include "cp.paramsDir" .) | quote }}
+            - name: CP_DATA_DIR
+              value: {{ include "cp.dataDir" . | quote }}
+            - name: CP_STARTUP_MODE
+              value: {{ .Values.startup.mode | quote }}
+            - name: CP_STARTUP_THRESHOLD
+              value: {{ .Values.startup.threshold | quote }}
+          ports:
+            - name: http
+              containerPort: {{ include "cp.port" . }}
+          # /healthz never depends on Prometheus or Patroni.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.controlPlane.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # The evaluation-log volume is the only writable path.
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: {{ include "cp.dataDir" . }}
+            - name: params
+              mountPath: {{ include "cp.paramsDir" . }}
+              readOnly: true
+      volumes:
+        - name: params
+          configMap:
+            name: control-plane-params
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "cp.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size }}

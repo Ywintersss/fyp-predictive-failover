@@ -1,0 +1,34 @@
+# kind cluster values for the control-plane chart (brief P6 4.3). Install with:
+#   helm install control-plane infra/charts/control-plane \
+#     -n experiment -f infra/charts/control-plane/values-local.yaml --timeout 5m
+#
+# Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
+
+controlPlane:
+  image:
+    # PLACEHOLDER until CI has built fyp/control-plane: pin-image.sh fyp/control-plane <tag> replaces it.
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+# P4: kind placeholders. kind-placeholder-0 until Phase B measures b (check 7)
+# and c (check 12). Kind values are never measurements (D59).
+params:
+  params_id: kind-placeholder-0
+  window_s: 30
+  repl_lag: {b: 0.01, c: 0.2, w: 0.5}
+  write_p95: {b: 0.05, c: 0.25, w: 0.5}
+
+storage:
+  # kind's local-path class. It does not enforce the size, and its volumes are
+  # directories on the node the pod first ran on.
+  storageClassName: standard
+
+# On kind the instruments-equivalent node is fyp-control-plane: it runs
+# Prometheus, Grafana and loadgen-0 and hosts no Patroni or etcd pod (context
+# pass I.1; as loadgen/values-local.yaml).
+placement:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule

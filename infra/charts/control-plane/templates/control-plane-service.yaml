@@ -1,0 +1,19 @@
+{{- include "cp.guards" . -}}
+# Headless Service: a stable name for control-plane-0, the address the scrape
+# job uses for GET /metrics (control-plane.experiment.svc.cluster.local:8080).
+# The control routes answer only 127.0.0.1 inside the pod, so through this
+# Service only /healthz, /metrics and /status answer.
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane
+  labels:
+    {{- include "cp.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "cp.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ include "cp.port" . }}
+      targetPort: http

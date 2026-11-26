@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the five values-eks.yaml files before any EKS install (D223, brief
+# Checks the six values-eks.yaml files before any EKS install (D223, brief
 # P5-S2 4.4). Read-only: `helm template` only, no cluster, no AWS call.
 #
 # For each chart, with the release name and namespace bootstrap-eks.sh uses:
@@ -37,7 +37,8 @@ RELEASES="data-layer data-layer data -
 db-routing db-routing data workload
 observability observability monitoring instruments
 wallet wallet wallet workload
-loadgen loadgen experiment instruments"
+loadgen loadgen experiment instruments
+control-plane control-plane experiment instruments"
 
 failed=0
 while read -r chart rel ns role; do

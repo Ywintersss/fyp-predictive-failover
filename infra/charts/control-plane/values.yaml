@@ -1,0 +1,61 @@
+# Defaults shared by every environment. Environment-specific values (the
+# digest, the parameter set, kind-only placement) live in values-local.yaml
+# and values-eks.yaml (standalone, D223).
+#
+# The chart refuses to render unless:
+#   - the release namespace is `experiment` (D79 pattern), and
+#   - controlPlane.image.digest is `sha256:` followed by 64 hex characters (D64 pattern), and
+#   - params has params_id, window_s and both signals (the program checks the rest of D261).
+#
+# The release is named `control-plane`, after this folder: loadgen-run.sh's
+# EKS release record reads infra/charts/<release>/Chart.yaml (brief P6 4.3 item 6).
+
+controlPlane:
+  image:
+    # In-house image (D266), built by .github/workflows/control-plane-image.yml.
+    repository: public.ecr.aws/i6w7o2q3/fyp/control-plane
+    # Set per environment. Left empty here so a missing digest fails at
+    # `helm template`, not at image pull.
+    digest: ""
+  # The image runs as uid 10001 / gid 10001 (the Dockerfile's user). Set
+  # explicitly instead of relying on the image default (as D83).
+  uid: 10001
+  gid: 10001
+  # P2: no CPU limit, so a CPU cap never delays a tick (D184's pattern).
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+# Where the loop reads and asks (D259).
+prometheus:
+  url: http://prometheus.monitoring.svc.cluster.local:9090
+patroni:
+  members: [patroni-0, patroni-1, patroni-2]
+  service: patroni.data.svc.cluster.local
+
+# Mode and threshold at start; PUT /config changes them outside a run (D264).
+startup:
+  mode: log
+  threshold: 1.0
+
+# The score's parameter set (D261, P4). Placeholders until calibrated; set per
+# environment. Written into a ConfigMap as JSON; its checksum restarts the pod.
+params: {}
+
+# The evaluation-log volume (D265): /data/evals/<run_id>.jsonl. From
+# volumeClaimTemplates, kept on `helm uninstall` and on scale-down
+# (persistentVolumeClaimRetentionPolicy Retain, as Prometheus D98 and loadgen D180).
+storage:
+  size: 1Gi
+  # Empty means the cluster's default StorageClass.
+  storageClassName: ""
+
+# Pod placement. Empty by default. The control-plane-node placement is
+# kind-only (as loadgen, D184), so it is set in values-local.yaml and must
+# never leak into EKS values.
+placement:
+  nodeSelector: {}
+  tolerations: []

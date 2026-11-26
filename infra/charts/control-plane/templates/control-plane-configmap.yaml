@@ -1,0 +1,13 @@
+{{- include "cp.guards" . -}}
+# The score's parameter set (D261, P4) as params.json. Its sha256 is in the
+# pod's annotations, so a values change restarts control-plane-0 with the new
+# set (brief correction 8: helm upgrade, values change only, approved).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-plane-params
+  labels:
+    {{- include "cp.labels" . | nindent 4 }}
+data:
+  params.json: |-
+    {{- include "cp.paramsJson" . | nindent 4 }}
