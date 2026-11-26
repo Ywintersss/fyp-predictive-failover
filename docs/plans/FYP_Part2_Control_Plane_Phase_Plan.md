@@ -1,6 +1,6 @@
 # FYP Part 2 control plane phase plan
 
-Version 1.2, 26 November 2026, Chat 34. Version 1.2 applies the context pass (`docs/checkpoints/p6-context.md`) and D269 to D273: the signal sources and expressions (4.2), the scheduled switchover (4.4), kind placement (3.1), the score panel's id (3, 4.6), correction 53 first (5, 7), and the slow-fault facts (8, 9). Version 1.1 added the repository copy at `docs/plans/` (Section 1, item 7). Covers phase 6 of `FYP_Part2_Build_Plan.md`: the predictive control plane, built on kind, carried to EKS in session 4 (2 Dec) and calibrated in session 5 (3 Dec), with its score settings frozen on 4 Dec (D258).
+Version 1.3, 26 November 2026, Chat 34. Version 1.3 records the web stack (Section 3, brief correction 11); nothing else changed. Version 1.2 applied the context pass (`docs/checkpoints/p6-context.md`) and D269 to D273: the signal sources and expressions (4.2), the scheduled switchover (4.4), kind placement (3.1), the score panel's id (3, 4.6), correction 53 first (5, 7), and the slow-fault facts (8, 9). Version 1.1 added the repository copy at `docs/plans/` (Section 1, item 7). Covers phase 6 of `FYP_Part2_Build_Plan.md`: the predictive control plane, built on kind, carried to EKS in session 4 (2 Dec) and calibrated in session 5 (3 Dec), with its score settings frozen on 4 Dec (D258).
 
 The decision register wins wherever this plan and the register differ. Phase 6's decisions are D259 to D273 in Volume 4 (`claude/FYP_Part2_Decision_Register_Vol4_v1.1.md`), which also holds D258 and the live list of open questions. The AWS phase plan (`claude/FYP_Part2_AWS_Phase_Plan.md` v1.6) still governs every EKS session: its environment (Section 4), session rules (D252), manual steps (Section 7) and risks (Section 9) apply here unchanged.
 
@@ -61,7 +61,7 @@ Phase 6 is done when, on kind, a health score crossing its threshold triggers a 
 
 | Component | Lives in | Deployed by | Notes |
 |---|---|---|---|
-| Control plane source, tests, Dockerfile | `infra/control-plane/` (uv project `fyp-control-plane`, version 0.1.0) | Image built by CI | D266. Python with FastAPI (IR Section 2.3.6) |
+| Control plane source, tests, Dockerfile | `infra/control-plane/` (uv project `fyp-control-plane`, version 0.1.0) | Image built by CI | D266. Python with Starlette and uvicorn, the Load Generator's stack (brief P1, correction 11). IR Section 2.3.6 names FastAPI, which is built on Starlette; the write-up names the stack as built |
 | Control plane image | ECR Public `fyp/control-plane`, tagged `<version>-<sha7>`, pinned by index digest | New workflow `control-plane-image`, modelled on `loadgen-image` | Multi-arch (D75). Needs a new ECR Public repository and the CI role's policy extended (user, D124's pattern) |
 | Chart | `infra/charts/control-plane/` with `values.yaml`, `values-local.yaml`, `values-eks.yaml` | `bootstrap-local.sh` on kind; `bootstrap-eks.sh` on EKS (a new step, `helm install --disable-openapi-validation`, D222) | Placement on the `instruments` node (P1); `check-eks-values.sh` covers it |
 | Evaluation log | The control plane's own PersistentVolume, one JSONL file per armed run | Written by the control plane | Copied out with D247's chunked copy-out |
