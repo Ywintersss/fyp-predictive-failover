@@ -1,0 +1,310 @@
+# Claude Code brief: phase 6, the predictive control plane
+
+Save as `docs/briefs/CC_Brief_P6_ControlPlane.md` in `fyp-predictive-failover` (WSL). Written 26 Nov 2026 (Chat 34) from the control plane phase plan v1.2 (`docs/plans/FYP_Part2_Control_Plane_Phase_Plan.md`, which you will commit in Phase 0), the decision register (Volume 4 v1.1, D258 to D273, summarised in Section 2), and your context pass `docs/checkpoints/p6-context.md`. The register lives in the project's knowledge base, not in this repository, so everything you need from it is in this brief. Where this brief and the register differ, the register wins. Where this brief and the repository differ, stop and report. This brief's corrections start at 1 (Section 10).
+
+---
+
+## 0. How to work through this brief
+
+1. Read the whole brief before changing anything. List every point where it conflicts with the repository, with your context pass or with itself, and wait for an answer before Phase A. Section 8 lists what to confirm in that list. Phase 0 does not wait for the list: it is already specified.
+2. Work through the phases of Section 6 in order. Each ends at a stop: write the checkpoint report, commit it, and wait.
+3. Commits follow this repository's style (`<area>: <what> (Dxxx)`), one per numbered subsection of Section 4, named paths only (never `git add -A` or `.`). Annotated tags. Notes go in `docs/implementation-notes.md` under headings `## YYYY-MM-DD · P6 · <phase>`. Evidence goes in the git-ignored `docs/evidence/p6/`.
+4. **AWS changes are the user's.** You never run `terraform`, `eks-up.sh` or `eks-down.sh`, never push, never change GitHub settings, and never call a credentialed AWS API in this brief. Creating the ECR Public repository and changing the CI policy are the user's (Section 7).
+5. **Docker.** Docker Desktop is the only Docker engine (D236). Before any `docker` or `kind` command, follow the Docker rule in Section 9, every time. Its rule 1 now uses the bracket form your context pass proposed (D273).
+6. **The kind cluster `fyp`** is used in Phase B, for the steps Section 5 names. Do not delete or rebuild it. You may create one throwaway cluster, `p6-sandbox`, only if a check in Section 5 says so.
+7. **`CLAUDE.md` is the user's.** Leave it untracked.
+8. **Do not change:** anything under `infra/charts/data-layer/` (D83); `infra/charts/wallet/`, `db-routing/`, `loadgen/`; `infra/loadgen/`; `infra/local/kind-fyp.yaml`; the Terraform roots; `lab.tfvars.json`; `eks-up.sh`; `freeze-kill.sh`. Section 4 names every file you may change or add. Correction 53's files are governed by the P5-S3 brief, not this one.
+9. LF endings, plain ASCII: straight quotes, no em or en dashes. The one exception is the `·` in notes headings.
+10. When you are unsure between two readings, pick none: ask, or record both in the stop report.
+11. After every script the user runs, ask for its last 5 lines and `echo $?`. A non-zero exit stops the sequence.
+12. **Never thaw a frozen container** (D232). This brief freezes nothing, but the rule stands.
+13. **The control plane never promotes a node itself** (D58). Its only write to Patroni is `POST /switchover` with `scheduled_at`, and `DELETE /switchover` to cancel its own pending request.
+
+## 1. Where things stand
+
+From your context pass, HEAD `425a77f`, 26 Nov 2026:
+
+1. **Correction 53 is not done.** It is text in the uncommitted diff of `docs/briefs/CC_Brief_P5_S3_Tuning.md` (corrections 51 to 53). No code, no tests, no `TIDY DONE`. It gates EKS session 4 on 2 Dec (D256). Phase 0 does it.
+2. Origin `main` is `c0afeca`, 11 commits behind local `main`. `p5-s3-baseline` is not on origin. Untracked: `CLAUDE.md`, `docs/checkpoints/CC_ContextPass_P6.md`, `docs/plans/`, and the context pass report if you have not committed it.
+3. `fyp` runs C0 (`ttl` 30, `loop_wait` 10, `retry_timeout` 10), leader `patroni-2`, timeline 10. Chaos Mesh 2.8.8 is installed with no experiments. No node carries `fyp.io/role`. The instruments-equivalent node is `fyp-control-plane` (taint `node-role.kubernetes.io/control-plane:NoSchedule`).
+4. **Prometheus has no lag as the leader sees it.** Patroni 4.1.5's `/metrics` has none, and no `postgres_exporter` is scraped (C.2). Panel 5's expression is forbidden (D260).
+5. **Write latency exists:** `wallet_request_seconds_bucket{job="wallet",service="transaction",route="/api/transfers"}`, a histogram with default buckets, recorded at the last body chunk, account check included. It has only a `route` label, so failed requests are in it too (item 107). The series exists only after the first transfer since the pod started (C.3).
+6. **Patroni REST:** no authentication; any member accepts `POST /switchover`; `leader` required, `candidate` optional. Without `scheduled_at` the call blocks until done and its key can act after a hang, after the caller's timeout (D.5 cases A and C). With `scheduled_at` it returns 202 at once, shows in `/cluster`, can be cancelled with `DELETE /switchover`, and a leader hung past `at + 1.5 * loop_wait` drops it as stale (cases E and S). Patroni's 412 pre-checks are skipped for scheduled requests.
+7. **`GET /cluster`** from any member gives the leader, every member's state and lag, and `scheduled_switchover`. `GET /leader` is a health check, not a lookup.
+8. **Slow faults:** `sch_netem` loads on demand on `fyp`'s kernel. A delay to the replicas moved replay lag (0.004 to 0.2 s) but not write latency; 50 ms on all of the leader's egress moved write latency from about 5 to 255 ms. A running NetworkChaos cannot be edited. AL2023's base `kernel6.18` package ships `sch_netem.ko`; autoload on EKS is untested.
+9. **Reuse points:** `fetch_run` is inline in `loadgen-run.sh:648-807` with container `loadgen` and `/runs/<id>` fixed. `lib/issue_time.py`'s CLI reads `KEY=value` files; its `Placer` class is reusable. `RUN_ID` comes from `loadgen start` (`loadgen-run.sh:499-503`).
+10. **Panel id 3 is "Scrape health".** The score panel takes a new id.
+11. `check-eks-values.sh` needs a `RELEASES` row and forbids `storageClassName` and the control-plane node key in EKS renders. `pin-image.sh` writes only `values-local.yaml`. A release must be named after its chart folder for `loadgen-run.sh`'s release record.
+12. `patroni-config.sh` refuses without `loadgen-0` (not a problem on `fyp`).
+
+## 2. Decisions this brief rests on
+
+Earlier entries you already work under: D58, D59, D71, D75, D83, D96, D98, D134, D143, D176, D181, D184, D209, D221 to D226, D229, D236, D241, D247, D252, D254, D256, D257.
+
+| ID | Decision |
+|---|---|
+| D258 | Roadmap: phase 6 acceptance on kind by 30 Nov; EKS session 4 on 2 Dec; calibration on 3 Dec; score settings frozen 4 Dec. Slip rule: if acceptance has not passed by the end of 30 Nov, cut to `act` and `log` with 2 signals and no panel polish |
+| D259 | Signals come from Prometheus over a sliding window at the 5 s interval. Patroni REST is used only to find the leader, check replicas, and request or cancel the switchover. Nothing reads Postgres or etcd directly |
+| D260 | Two signals, `repl_lag` and `write_p95`. Never panel 5's expression, never the Load Generator's metrics. A stale signal (no sample in the last two scrape intervals) makes the evaluation `skip_stale`, judged per signal |
+| D261 | Score: each signal reduced to its 30 s window value, scaled `clamp((x - b) / (c - b), 0, 1)`, weighted sum with weights summing to 1, starting 0.5 and 0.5, threshold in 0 to 1, crossed at `score >= threshold`. A pure function in one stdlib-only module that the analysis code imports. Kind values are placeholders |
+| D263 | One action per armed run; 120 s cooldown outside runs; no action without a streaming replica; never retried within a run. Amended by D271 |
+| D264 | Modes `log` (the reactive arm; logs `would_act`), `act` (the proactive arm) and `recommend` (stretch). Mode and threshold pinned while armed; `PUT /config` refused with 409 while armed |
+| D265 | One JSON line per evaluation, one file per armed run, on the control plane's own volume; metrics for the dashboard; copied out with D247's method; stamps placed on `t_s` through `issue_time.py` |
+| D266 | Code in `infra/control-plane/` (uv project `fyp-control-plane`), chart `infra/charts/control-plane/`, image `fyp/control-plane` by its own workflow; analysis in `infra/analysis/` |
+| D267 | Phase 6 work on `fyp` runs at C3 |
+| D268 | Acceptance on kind: the eight checks of Section 5, Phase B |
+| D269 | `repl_lag` comes from one `postgres_exporter` in `monitoring`, in the `observability` chart, connecting through HAProxy's write port, with a custom `pg_stat_replication` query giving replay lag in seconds (`coalesce(..., 0)`). It reads with the Patroni superuser, its password copied into a Secret in `monitoring` (item 108) |
+| D270 | `write_p95` = `histogram_quantile(0.95, sum by (le) (rate(wallet_request_seconds_bucket{job="wallet",service="transaction",route="/api/transfers"}[30s])))`. For a histogram, the quantile over the 30 s window is the window value of D261. A NaN or an empty result is stale. Closes OQ68 |
+| D271 | The switchover request is `POST /switchover` with `{"leader": <name>, "scheduled_at": <now + 2 s, ISO 8601 with offset>}`, sent to a streaming replica's REST interface. The latch is set before sending. Success is read from `/cluster` afterwards; a request still pending 15 s after sending is cancelled with `DELETE /switchover`. Amends D263 |
+| D272 | Correction 53 is done first, on 27 Nov, under the P5-S3 brief, before any phase 6 code |
+| D273 | The Docker rule's step 1 uses `ps -eo pid,args \| grep '[d]ocker-desktop-user-distro'`. Amends D236's wording |
+
+Proposed in this brief by Claude, open to the user's veto at the conflict list:
+
+| Item | Proposal |
+|---|---|
+| P1 | **Same web stack as the Load Generator.** Starlette, uvicorn (never `[standard]`), `httpx2` and `prometheus-client` at loadgen's pinned versions, on the same base and uv images. No FastAPI: one fewer dependency set to pin, and the API is six routes. The write-up names the stack as it is |
+| P2 | **Resources:** requests 100m CPU and 128Mi, memory limit 256Mi, no CPU limit (D184's pattern). Exporter: requests 50m and 64Mi, memory limit 128Mi |
+| P3 | **A minimal arm hook in `loadgen-run.sh`.** With `CP_ARM=1`, it calls `cp-ctl.sh arm <RUN_ID>` right after the run starts, `cp-ctl.sh disarm` after the run ends, and `cp-ctl.sh fetch <RUN_ID>` into the run folder after the copy-out. Without `CP_ARM` nothing changes. Phase 7's harness builds on it |
+| P4 | **Placeholder parameters** are measured on `fyp` in Phase B (Section 5, checks 11 and 13), named `kind-placeholder-1` and `kind-placeholder-2`, and kept in the chart's values, never in code |
+
+## 3. Scope
+
+**In:** Phase 0 (correction 53 and the housekeeping commits); the control plane service, its tests, Dockerfile and image workflow; its chart; the `postgres_exporter` and the score panel in the `observability` chart; `create-exporter-secret.sh`; `cp-ctl.sh`; `lib/copy_out.py`; the `jsonl` mode of `issue_time.py`; the arm hook in `loadgen-run.sh`; the new steps in both bootstraps; `check-eks-values.sh`, `pin-image.sh`, `eks-run.sh`, `prom-export.sh` and the IAM records; the acceptance on `fyp`.
+
+**Out:** `recommend` mode until Section 6 says it may start; anything in the application repository; `data-layer`; any EKS session (session 4 gets its own prompt); phase 7's harness, fault grid and calibration; Chaos Mesh experiments other than the two NetworkChaos runs in Phase B.
+
+## 4. Specification
+
+### 4.1 Phase 0: correction 53 and housekeeping (D272)
+
+1. Commit, as separate commits, before anything else:
+   1. the P5-S3 brief's pending diff (corrections 51 to 53): `docs: P5-S3 brief, corrections 51 to 53`;
+   2. `docs/plans/FYP_Part2_Control_Plane_Phase_Plan.md` (the user will place v1.2 before you start; check its first lines say version 1.2, otherwise stop and ask) together with `docs/checkpoints/CC_ContextPass_P6.md`: `docs: phase 6 plan v1.2 and context pass prompt`;
+   3. `docs/checkpoints/p6-context.md` if it is not committed yet: `p6/0: context pass`;
+   4. this brief: `docs: P6 brief`.
+2. Then do correction 53 exactly as the P5-S3 brief states it, under that brief's rules, with tests for all four items (the PV loop's failed reads, step 17's label read, `--result` before "nothing frozen" and the 6a retry, the `candidate-summary.sh` fallback). One commit. Print `TIDY DONE <commit>` and add it to the P5-S3 notes.
+3. Tell the user that `main` and the tags `p5-s3-a-code` and `p5-s3-baseline` are ready to push. Do not wait for the push.
+4. No stop: go on to the conflict list (Section 0 item 1), then Phase A once it is answered.
+
+### 4.2 The service: `infra/control-plane/` (D259 to D266, D269 to D271, P1)
+
+A uv project `fyp-control-plane`, version 0.1.0, `requires-python = "==3.13.*"`, package `fyp_control_plane`, script `fyp-cp = "fyp_control_plane.cli:main"`, build backend as loadgen's.
+
+1. **Dependencies.** `dependencies = []`. Extra `server` with Starlette, uvicorn, `httpx2` and `prometheus-client`, pinned as in `infra/loadgen/pyproject.toml` (P1). Dev group `pytest` as loadgen's. `uv.lock` committed.
+2. **Modules.**
+   - `score.py`: **standard library only.** `scale(x, b, c)`, `score(values, params)`, `crossed(score, threshold)`, and `Params` loaded from a dict, which refuses unless every `c > b`, weights are between 0 and 1 and sum to 1 within 1e-9, `window_s` is 30, and both signals are present. A test asserts `python -I -c 'import fyp_control_plane.score'` works in an environment without the `server` extra.
+   - `settings.py`: environment and the parameter file (Section 4.3 item 4).
+   - `prom.py`: Prometheus instant queries over HTTP, 2 s timeout, no retry within a tick.
+   - `signals.py`: the two signals (item 3).
+   - `patroni.py`: `/cluster` reads and the switchover client (item 5).
+   - `loop.py`: the evaluation tick (item 4).
+   - `records.py`: the JSONL writer (item 6).
+   - `metrics.py`, `server.py`, `cli.py`.
+3. **Signals.** Each tick, for each signal, three instant queries at the same evaluation time: the window value, the sample count, and the age of the newest sample.
+
+   | Signal | Window value | Samples | Age |
+   |---|---|---|---|
+   | `repl_lag` | `max(avg_over_time(fyp_pg_replication_replay_lag_seconds[30s]))` | `max(count_over_time(fyp_pg_replication_replay_lag_seconds[30s]))` | `time() - max(timestamp(fyp_pg_replication_replay_lag_seconds))` |
+   | `write_p95` | D270's expression | `max(count_over_time(wallet_request_seconds_count{job="wallet",service="transaction",route="/api/transfers"}[30s]))` | `time() - max(timestamp(wallet_request_seconds_count{...}))` |
+
+   A signal is **stale** when any query fails or times out, the window value is empty or NaN, or the age exceeds 10 s (two scrape intervals). The metric name `fyp_pg_replication_replay_lag_seconds` follows from the query in 4.4; confirm it against the pinned exporter.
+4. **The tick** (every 5 s on the monotonic clock; a tick that overruns is not queued: the next one starts on the next 5 s boundary, and `overruns` counts it):
+   1. read both signals;
+   2. if either is stale: decision `skip_stale`, score `null`, no action;
+   3. otherwise compute the score with the parameters in force and compare it with the threshold;
+   4. not crossed: `none`;
+   5. crossed in `log` mode: `would_act`;
+   6. crossed in `act` mode: check the gates in order, and log the first that fails as `skip_latched` (armed run already acted) or `skip_gate` (with the gate's name): not latched; outside a run, at least 120 s since the last action; `/cluster` read within 2 s from any member (try each member's REST with a 1 s timeout, in order); a leader present; at least one replica with `state` `streaming`; no `scheduled_switchover` already present. Then act (item 5): `act`;
+   7. write the record (item 6) and update the metrics.
+5. **The switchover (D271).**
+   1. Set the latch (armed) or the last-action time (idle) **before** sending.
+   2. Target: the first streaming replica in `/cluster`'s member order. Never the leader.
+   3. `POST http://<replica>.patroni.data.svc.cluster.local:8008/switchover` with `{"leader": "<leader>", "scheduled_at": "<UTC now + 2 s, ISO 8601 with +00:00>"}`, 5 s timeout. Expect 202.
+   4. Confirm: read `/cluster` every 1 s for up to 15 s after sending. Record `switched` (leader changed: new leader and timeline, with stamps), or `no_change`. If at 15 s `scheduled_switchover` is still present, send `DELETE /switchover` to a member and record `cancelled` with its response.
+   5. Any non-202, timeout or connection error: record it as `send_failed` with the status, body text and `timed_out`. Never retry within the run. A send that timed out has an unknown outcome until the confirm step reads `/cluster`, so the confirm step runs in every case.
+   6. The confirm step runs in a background task, so ticks continue every 5 s while it waits. Its result is written as a second line with `decision` `action_result`, referencing the acting line's `seq`.
+6. **Records (D265).** One line per evaluation, appended to `/data/evals/<run_id>.jsonl` while armed, else `/data/evals/idle-<UTC date>.jsonl`; flushed after each line, `fsync` on disarm. Fields as plan Section 4.6, with these settled:
+   - `decision`: `none`, `would_act`, `act`, `recommend`, `skip_stale`, `skip_gate`, `skip_latched`, `action_result`;
+   - `gate`: the failing gate's name when `skip_gate`;
+   - `signals.<name>`: `raw`, `samples`, `age_s`, `norm` (`null` when stale), `stale` (true or false), `query_error` (text or null);
+   - `action`: `member`, `body`, `http_status`, `body_text`, `timed_out`, `wall_ns_before`, `wall_ns_after`, `mono_ns_before`, `mono_ns_after`;
+   - on `action_result`: `ref_seq`, `result` (`switched`, `no_change`, `cancelled`), `new_leader`, `timeline`, `wall_ns`, and the `/cluster` body that showed it;
+   - `cluster` on every `act` line: leader, timeline, and each replica's name, state, `lag` and `replay_lag` as `/cluster` gave them.
+7. **Interface** (Starlette, port 8080): as plan Section 4.7. `PUT /config` takes `{"mode": "log"|"act", "threshold": <0..1>}` (`recommend` refused until it exists); `POST /arm` takes `{"run_id": "r-..."}` matching loadgen's format (`loadgen-run.sh:502`) and refuses a second arm; `POST /disarm` closes the file. `GET /status` includes the parameter set, mode, threshold, armed run, latch, last evaluation, overrun count and the last action. `GET /metrics` serves:
+   `fyp_cp_score`, `fyp_cp_threshold`, `fyp_cp_signal{signal,kind="raw|norm"}`, `fyp_cp_mode{mode}` (1 for the current), `fyp_cp_armed`, `fyp_cp_evaluations_total{decision}`, `fyp_cp_actions_total{result}`, `fyp_cp_overruns_total`. Stale values are not exported (the gauge is removed), so Prometheus shows a gap rather than an old number.
+8. **CLI:** `fyp-cp serve`; `fyp-cp ctl status|config|arm|disarm` (calls `localhost:8080`, for `cp-ctl.sh` to exec); `fyp-cp self-check` (prints a JSON of versions for the image workflow, including `uvloop_importable: false`).
+9. **Tests** (no cluster): scaling and clamp edges; parameter refusals; score and threshold equality; stale rules (empty, NaN, old sample, query error) per signal; every gate in order; latch and cooldown; the switchover client against a stub HTTP server: 202 then `switched`, 202 then `no_change`, 202 then still pending at 15 s then `cancelled`, timeout then `switched` (the case A outcome), 412 and 503 as `send_failed`; `scheduled_at` format and offset; config 409 while armed; record schema (every field present on every decision); the stdlib-only import test.
+
+### 4.3 The chart: `infra/charts/control-plane/` (D266, P2, P4)
+
+1. `Chart.yaml` version 0.1.0, `appVersion` `control-plane-0.1.0-<sha7>` when pinned.
+2. Templates: `_helpers.tpl` (namespace must be `experiment`, digest must be `sha256:` and 64 hex, as loadgen's); a one-replica StatefulSet `control-plane` with `volumeClaimTemplates` `data` 1Gi and `persistentVolumeClaimRetentionPolicy` Retain for both cases, mounted at `/data`; a headless Service `control-plane` port 8080; a ConfigMap holding the parameter file, with its checksum in the pod annotations. `automountServiceAccountToken: false`. Liveness and readiness on `/healthz`. No RBAC.
+3. Values: image repository and digest; resources (P2); `placement.nodeSelector` and `placement.tolerations` (empty by default); `prometheus.url` (`http://prometheus.monitoring.svc.cluster.local:9090`); `patroni.members` (`patroni-0`, `patroni-1`, `patroni-2`) and `patroni.service` (`patroni.data.svc.cluster.local`); `startup.mode` `log` and `startup.threshold` `1.0`; `params`.
+4. `params` (P4) in `values-local.yaml`: `params_id: kind-placeholder-0`, `window_s: 30`, `repl_lag {b: 0.01, c: 0.2, w: 0.5}`, `write_p95 {b: 0.05, c: 0.25, w: 0.5}`, until Phase B measures them. `values-eks.yaml` carries the same set with `params_id: eks-uncalibrated`.
+5. `values-local.yaml`: the control-plane node selector and toleration as `loadgen/values-local.yaml:21-27`. `values-eks.yaml`: `fyp.io/role: instruments` and its toleration; no `storageClassName`; the digest copied by hand (as loadgen).
+6. `check-eks-values.sh`: a `RELEASES` row `control-plane control-plane experiment instruments`; the header's count becomes six. The release is named `control-plane`.
+
+### 4.4 Observability (D269, D270)
+
+Files: `infra/charts/observability/` (`files/prometheus.yml`, `files/dashboards/failover-overview.json`, new exporter templates and values), `prom-export.sh`, and a new `infra/scripts/create-exporter-secret.sh`.
+
+1. **`postgres_exporter`.** A Deployment `postgres-exporter` in `monitoring`, one replica, image `quay.io/prometheuscommunity/postgres-exporter` at its newest stable release, pinned by index digest after you check the index lists `linux/amd64` and `linux/arm64` (anonymous method of your context pass). Placement keys like the other observability pods. Flags: default metrics and settings metrics off if the pinned version supports it, and the custom query file below. If the pinned version no longer supports a custom query file, stop and report the alternatives.
+   ```yaml
+   fyp_pg_replication:
+     query: >-
+       SELECT application_name,
+              coalesce(extract(epoch from replay_lag), 0) AS replay_lag_seconds,
+              coalesce(extract(epoch from write_lag), 0)  AS write_lag_seconds,
+              pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_lag_bytes
+       FROM pg_stat_replication
+     metrics:
+       - application_name: {usage: LABEL}
+       - replay_lag_seconds: {usage: GAUGE}
+       - write_lag_seconds: {usage: GAUGE}
+       - replay_lag_bytes: {usage: GAUGE}
+   ```
+   DSN: host `haproxy.data.svc.cluster.local`, port 5000 (the write port; confirm from `db-routing/files/haproxy.cfg`), database `postgres`, the superuser name (confirm), `sslmode` as the other clients use, `connect_timeout=2`. Password from Secret `postgres-exporter` key `password` in `monitoring`, by `secretKeyRef`. The exporter never logs the DSN with the password.
+2. **`create-exporter-secret.sh`** with D225's `FYP_TARGET` switch and the same context refusals as the shared secret scripts: reads `superuser-password` from `data/patroni-credentials` and creates or replaces `monitoring/postgres-exporter` without printing the value (pipe, never an argument). Idempotent. On EKS its `create` and `replace` go through `--validate=false` as D225 does. Item 108 records the copy.
+3. **Scrape jobs**, static (D95 style): `postgres-exporter` (`postgres-exporter.monitoring.svc.cluster.local:9187`, label `pod`) and `control-plane` (`control-plane.experiment.svc.cluster.local:8080`, label `pod: control-plane-0`).
+4. **Dashboard:** a new time-series panel, id 13, "Predictive health score", under the existing panels: query A `fyp_cp_score`, query B `fyp_cp_threshold` (so `prom-export.sh` exports it, D257), query C `fyp_cp_signal{kind="norm"}`, and one more panel, id 14, "Replication lag (leader's view)", `fyp_pg_replication_replay_lag_seconds`. Ids 1 to 12 do not change.
+5. **`prom-export.sh`:** add `fyp_cp_score`, `fyp_cp_threshold`, `fyp_cp_signal`, `fyp_cp_armed` and `fyp_pg_replication_replay_lag_seconds` to the raw series tuple at `:129`.
+6. **Rollout.** On EKS, the fresh `helm install observability` picks it all up. On `fyp`, the user approves one `helm upgrade observability` in Phase B (D176's exception, as for D206).
+
+### 4.5 Image workflow and records (D266)
+
+1. `infra/control-plane/Dockerfile` from loadgen's, without the SSH mount, `git`, `openssh-client` and known_hosts (B.3). `uv sync --frozen --no-dev --no-editable --extra server`. User 10001. `ENTRYPOINT ["fyp-cp"]`, `CMD ["serve"]`. `ARG CP_REVISION`. Keep `sh`, `gzip`, `tail`, `head`, `wc` and `sha256sum` available for the copy-out (B.5 of the base image).
+2. `.github/workflows/control-plane-image.yml` from `loadgen-image.yml`: `IMAGE public.ecr.aws/i6w7o2q3/fyp/control-plane`, `ECR_REPOSITORY fyp/control-plane`, `CONTEXT infra/control-plane`; no ssh-agent, no deploy key, no `--ssh`; tests gate the push (`uv sync --frozen --extra server`, `uv run --frozen pytest -q`); multi-arch; index check; self-check with this image's own fields.
+3. `infra/iam/ecr-public-push-policy.json` and `infra/iam/README.md`: add the fifth repository. The console change and `check-drift.sh` are the user's (Section 7).
+4. `pin-image.sh`: a `TABLE` row for `fyp/control-plane` writing `infra/charts/control-plane/values-local.yaml`.
+
+### 4.6 Scripts (D265, P3)
+
+1. **`infra/scripts/lib/copy_out.py`.** Move `fetch_run`'s Python out of `loadgen-run.sh`, unchanged in method, with parameters for namespace, pod, container, source base path and file list (default: every file under the base path). `loadgen-run.sh` calls it with its current values. `tests/copy-out/run.sh` and its fake `kubectl` pass unchanged, apart from the call path.
+2. **`infra/scripts/cp-ctl.sh`**: `status`, `config <log|act> <threshold>`, `arm <run_id>`, `disarm`, `fetch <run_id> [dest]`. Each control call is one short `kubectl exec ... -c control-plane -- fyp-cp ctl ...` wrapped in `timeout 20`, printing the JSON it gets. `fetch` uses `copy_out.py` on `/data/evals/<run_id>.jsonl` with size, sha256 and line-count checks, into `docs/evidence/runs/<run_id>/control-plane.jsonl` by default. Works on kind and, through `eks-run.sh`, on EKS.
+3. **`issue_time.py jsonl <run_dir> <in.jsonl> <out.jsonl>`**: places every line's `wall_ns` on the run's `t_s` with the existing `Placer`, writing `t_s` and `t_s_method` (`near` for the near-stamp offset, `anchor` where no acks row lies within 5 s, flagged, never silently mixed). Lines with `wall_ns` outside the run get `anchor`. A test against a synthetic run folder.
+4. **`loadgen-run.sh` arm hook (P3).** With `CP_ARM=1`: after `:503` (run started), `cp-ctl.sh arm "$RUN_ID"`; after the run ends (`:615`), `cp-ctl.sh disarm`; after the copy-out, `cp-ctl.sh fetch "$RUN_ID"` and `issue_time.py jsonl` into the run folder. A failed arm stops the run before its fault or switchover; a failed fetch is reported and does not fail the run's verdicts. Record `control_plane: {armed, mode, threshold, params_id}` from `cp-ctl.sh status` in the run metadata. Without `CP_ARM` the script's behaviour and output do not change.
+5. **Bootstraps.**
+   - `bootstrap-local.sh`: after `loadgen`, a step that runs `create-exporter-secret.sh` and installs `control-plane` with `values-local.yaml` (guarded by `needs_install`), with a rollout wait. Renumber.
+   - `bootstrap-eks.sh`: `create-exporter-secret.sh` with `FYP_TARGET=eks` after `data-layer` and before `observability`; `helm install control-plane ... -f values-eks.yaml --disable-openapi-validation --timeout 10m` after `loadgen`; a rollout wait; `cp-ctl.sh status` prints mode `log`. Renumber every `N/M` label. The step 17 work from correction 53 stays the last step.
+6. **`eks-run.sh`:** add `cp-ctl.sh` and `create-exporter-secret.sh` to the list.
+7. `shellcheck` and `bash -n` clean on every script touched.
+
+## 5. Exit checks
+
+Save every output under `docs/evidence/p6/`.
+
+### Phase A: code, no cluster changes
+
+1. **Static.** `shellcheck`, `bash -n`; every test of 4.2, 4.6 and the existing suites (`copy-out`, `issue-time`, `row-identity`, `eks-down`, correction 53's) pass. `uv run pytest` in `infra/control-plane/` passes.
+2. **Renders.** `helm template` of `control-plane` and `observability` with both values files. `check-eks-values.sh` passes with the new row (the image digest may be a placeholder of the right form until the image exists; say which).
+3. **Scope.** `git diff --stat` from the Phase 0 brief commit lists only Section 4's files, the notes and the stop report.
+
+### Phase B: acceptance on `fyp` (D268)
+
+Each step approved by the user, by name, stopping at the first failure. Docker rule first, then `kubectl --context kind-fyp get pods -A` and `patronictl list`. Kind timings are not measurements (D59).
+
+4. **Setup.** `patroni-config.sh C3` (D267): every reading agrees. `create-exporter-secret.sh`. The user approves `helm upgrade observability` (one revision). `postgres-exporter` Ready; its target `up == 1`. `pin-image.sh` has written the CI-built digest; `helm install control-plane`; `control-plane-0` Ready on `fyp-control-plane`; `cp-ctl.sh status` shows `log`, threshold 1.0, `kind-placeholder-0`.
+5. **Check 1, placement and health.** The pod runs the pinned digest; restart count recorded now and at the end (must not rise).
+6. **Check 2, `log` mode leaves the run alone.** `CP_ARM=1 EV_TAG=p6kind loadgen-run.sh steady 600` with mode `log`, threshold 1.0: every step 2 verdict, `STABLE: PASS`, `ROWS BY ID: PASS`; at least 114 lines in the run's JSONL; every line carries the fields of 4.2 item 6; decisions only `none`, `would_act` or `skip_stale`; `skip_stale` only in the first 30 s after the first transfer (report its count). `repl_lag` and `write_p95` both present after that.
+7. **Placeholder 1 (P4).** From check 6's JSONL: `b` for each signal = the 95th percentile of its window value over the non-stale lines. Set `params_id: kind-placeholder-1` with those `b` and the `c` of 4.3 item 4 (raise `c` to `3 * b` if it is lower). Commit the values change; reinstall the chart with the user's approval (a values change only).
+8. **Check 6, configuration rules.** While armed (a short steady run, or `cp-ctl.sh arm` on a test run id followed by `disarm`): `PUT /config` gives 409; outside a run, threshold `-0.1` and `1.1` are refused; `recommend` is refused; mode and threshold appear in every line.
+9. **Check 3, forced trigger.** Mode `act`, threshold `0.0`. `CP_ARM=1 EV_TAG=p6kind loadgen-run.sh steady 300`. Judged: exactly one `act` line, its `action.http_status` 202, one `action_result` `switched`; exactly one new row in `patronictl history`; later crossings logged `skip_latched`; `ROWS BY ID: PASS` and data loss 0; money conserved. `STABLE` and "failures explained" are expected to fail in a steady run with a switchover: record them, do not count them. The `repl_lag` series resumes within 30 s of the new leader (the exporter follows HAProxy).
+10. **Check 7, evidence.** For checks 6 and 9: the JSONL fetched with size, sha256 and line count matching the pod; `issue_time.py jsonl` output present, every line with `t_s`; the `act` line's `t_s` within 5 s of the leader change on `t_s` from the run's evidence.
+11. **Check 4, the slow fault moves the score.** Mode `log`, threshold 1.0. A steady 300 s run with `CP_ARM=1`. At 120 s, one NetworkChaos on the leader (read from `/cluster` at that moment): `action: delay`, `delay.latency: 20ms`, `direction: to`, no `target` (all of the leader's egress), `duration: 120s`. Manifest generated into the evidence folder, applied and later deleted by you with the user's approval. Judged: for at least one signal, the raw window value stays above its `kind-placeholder-1` `b` for at least 6 consecutive evaluations during the fault, and both signals fall back within 60 s of its end. Report both signals' median raw values before, during and after. If 20 ms moves nothing, repeat once at 50 ms and report; if neither moves anything, stop.
+12. **Placeholder 2 (P4).** From check 11: `c` for each signal = the median of its window value during the fault (from the first evaluation 30 s after the fault starts to its end). If a signal's `c` is not above its `b`, keep its 4.3 value and say so. `params_id: kind-placeholder-2`. Commit; reinstall with approval.
+13. **Check 5, the slow fault triggers.** Mode `act`, threshold `0.4` under `kind-placeholder-2` (one signal at its `c` gives 0.5, so 0.4 is crossed by one signal near its degraded level). The same run and fault as check 11. Judged: exactly one `act` line, after the fault started, with 202 and `switched`; one new leader; data loss 0. Report the first crossing's `t_s`, the fault start on `t_s` (from the manifest's apply stamp, placed with `issue_time.py`), and the difference.
+14. **Check 8, the panels.** The user takes a Grafana screenshot of panels 13 and 14 over checks 9 to 13 (D209). Evidence named `check8-panels-*.png`.
+15. **End state.** No NetworkChaos left (`kubectl get networkchaos -A`), `tc qdisc` back to `noqueue` on the leader's node interface, `fyp` at C3, control plane in `log` mode with threshold 1.0, restart count unchanged since check 5.
+
+## 6. Phases and stops
+
+### Phase 0: correction 53 and housekeeping (27 Nov, first)
+
+4.1 in full. No stop. Then the conflict list.
+
+### Phase A: code
+
+1. Commits in this order: 4.2 (service and tests), 4.3 (chart), 4.4 (observability and the secret script), 4.5 (image and records), 4.6 (scripts).
+2. Exit checks 1 to 3.
+
+**Stop 1:** `docs/checkpoints/p6-a.md`: what was built, every test result, the exporter version and digest with its platform check, the confirmations of Section 8, and the user's steps for the image (Section 7). No tag. Phase A runs without the user present; stop only for the Docker rule, a conflict that would change a file outside Section 4, or Stop 1. Record any other question with your proposed answer in Stop 1, take the safer reading, and carry on.
+
+### Phase B: acceptance on `fyp`
+
+1. After the user has created the ECR repository, extended the policy, pushed, and CI has built the image.
+2. Exit checks 4 to 15, in order, each approved.
+3. `recommend` mode may start only after check 13 passes and only if the user says so before the end of 29 Nov; otherwise it is dropped (D258).
+
+**Stop 2:** `docs/checkpoints/p6-b.md`: every check, its evidence path and verdict; both placeholder sets; the slow-fault figures labelled as kind timings; a "for session 4 and phase 7" list. Tag `p6-kind-acceptance` once the user confirms. The user pushes.
+
+### Phase C: EKS session 4 (2 Dec)
+
+Not in this brief. A session prompt follows Stop 2, under D252's rules.
+
+## 7. User steps
+
+| When | Step |
+|---|---|
+| Phase 0 | Place plan v1.2 at `docs/plans/`. Push `main` and the tags `p5-s3-a-code`, `p5-s3-baseline` after `TIDY DONE` |
+| Before Phase B | Create ECR Public repository `fyp/control-plane` in `us-east-1` (D89). Add it to the managed policy `ecr-public-push-fyp` (a new default version; delete the oldest if five exist). Run `infra/iam/check-drift.sh`. Push `main` so CI builds the image |
+| Phase B | Approve each check by name; approve the `helm upgrade observability` and the chart reinstalls; take the check 8 screenshot |
+
+## 8. Confirm in your conflict list
+
+1. The superuser's name in `patroni.yaml` and the HAProxy write port, with file:line.
+2. The newest stable `postgres_exporter`, its index digest and platforms, and the exact flags it supports for a custom query file and for turning off default and settings metrics.
+3. Loadgen's pinned versions of Starlette, uvicorn, `httpx2` and `prometheus-client`, and that the same base and uv images build this project.
+4. `loadgen-run.sh`'s line numbers for the arm, disarm and fetch points after correction 53 (they move).
+5. That `wallet_request_seconds_count` exists with the same labels as the buckets, for the sample and age queries.
+6. Any reason the `scheduled_at` clock could disagree with the db nodes' clocks by more than 1 s on kind (shared kernel: expected none).
+
+## 9. Verbatim
+
+```
+DOCKER RULE (check before any docker or kind command)
+1. Run `ps -eo pid,args | grep '[d]ocker-desktop-user-distro'` first. Do not
+   touch the socket until it shows Docker Desktop is running. If it finds
+   nothing, stop and ask the user to start Docker Desktop. Wait for the reply,
+   then check again.
+2. `docker info --format '{{.Name}} | {{.OperatingSystem}}'` must print
+   "docker-desktop | Docker Desktop". Anything else: stop and report.
+3. Repeat 1 and 2 before creating the sandbox and before deleting it. If the
+   engine changed between checks, stop.
+4. Never start, stop or restart Docker Desktop or any docker service. Never
+   use sudo.
+5. Record at the start and at the end: the engine name, `kind get clusters`,
+   and the server address of kind-fyp in ~/.kube/config.
+
+write_p95 (D270):
+histogram_quantile(0.95, sum by (le) (rate(wallet_request_seconds_bucket{job="wallet",service="transaction",route="/api/transfers"}[30s])))
+
+repl_lag (D269):
+max(avg_over_time(fyp_pg_replication_replay_lag_seconds[30s]))
+
+Switchover request (D271):
+POST http://<streaming replica>.patroni.data.svc.cluster.local:8008/switchover
+{"leader": "<leader from /cluster>", "scheduled_at": "<UTC now + 2 s>+00:00"}
+expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pending
+```
+
+## 10. Brief corrections
+
+None yet.
+
+## 11. Common mistakes
+
+1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
+2. **Sending the request to the leader.** A hung leader leaves it in the socket backlog and acts on it when it wakes.
+3. **Retrying a switchover, or setting the latch after the send.** One opportunity, one action.
+4. **Treating a timeout as "nothing happened".** The confirm step reads `/cluster` in every case.
+5. **An all-signals stale rule.** Stale is judged per signal; during a freeze `write_p95` keeps rising while `repl_lag` goes stale, and acting then sends a request towards a hung leader.
+6. **Panel 5's lag, or the Load Generator's metrics, as a signal.**
+7. **Exporting a stale gauge.** Remove it, so Prometheus shows a gap.
+8. **Editing a running NetworkChaos.** The webhook refuses it; delete and create.
+9. **A non-stdlib import in `score.py`.** The analysis code imports it without the server extra.
+10. **Changing `data-layer`, the wallet chart or the services.**
+11. **A release name other than `control-plane`.** `loadgen-run.sh`'s EKS release record reads the chart folder by that name.
+12. **`storageClassName` or the control-plane node key in `values-eks.yaml`.**
+13. **Leaving `fyp` with a NetworkChaos object or a netem qdisc.**
+14. **Any `docker` or `kind` command without the Docker rule**, and `git add -A`, and committing `CLAUDE.md`.
