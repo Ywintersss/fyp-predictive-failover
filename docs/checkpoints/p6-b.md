@@ -27,7 +27,7 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
   `scheduled_switchover`, leader patroni-2 on timeline 13, patroni-0 and
   patroni-1 streaming, lag 0. No pod restarted since the check 5 baseline.
 - **Decided by the user (correction 22):**
-  1. Candidate (D276, clarifies D271): accepted as is. The switchover body
+  1. Candidate (D263, no candidate, already decided, clarifying D271's wording): accepted as is. The switchover body
      carries no candidate; Patroni picks the promoted node at the scheduled
      time. `action.member` is the REST endpoint the request was sent to,
      never the promoted node (check 9: sent to patroni-0, patroni-1 promoted;
@@ -46,13 +46,13 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
 | `772661f`, `a0d8769` | Brief corrections 15, 16 and 17 |
 | `fad9665` | Values: `kind-placeholder-1` (check 7) |
 | `892fcf6` | Notes: check 8's test run id, check 7 |
-| `777f92b` | Correction 18: `control-plane: act only while armed (D275)` |
-| `2ef3e1e` | Pin `fyp/control-plane` `0.1.0-777f92b` (the D275 build) |
+| `777f92b` | Correction 18: `control-plane: act only while armed (D275)` (register ID D277; see the erratum in the notes) |
+| `2ef3e1e` | Pin `fyp/control-plane` `0.1.0-777f92b` (the D277 build) |
 | `c7e1e53` | Brief correction 20; notes on checks 8 and 9 |
 | `65174db` | Brief correction 21 |
 | `6af7f1a` | Values: `kind-placeholder-2` (check 12) |
 | `e82c2ca` | Stop 2 draft; notes: unattended run summary |
-| `86d58d6` | Brief correction 22 (D276, recommend dropped); draft revised |
+| `86d58d6` | Brief correction 22 (D263 no candidate, clarifying D271; recommend dropped); draft revised |
 | this commit | Stop 2 final: check 14 PASS; tag `p6-kind-acceptance` |
 
 ## 2. Checks
@@ -113,7 +113,7 @@ One act (seq 2, 202, member patroni-0, body leader patroni-2 and
 after promotion); history one new row (TL 11, 06:16:43.950Z, patroni-1),
 within the confirm window; 58 later crossings all `skip_latched`; ROWS BY ID
 PASS (10,419), data loss 0, money conserved. repl_lag back on the new
-replica set at evaluation 2 after the leader change (6.2 s). D275 live: 4
+replica set at evaluation 2 after the leader change (6.2 s). D277 live: 4
 idle lines between `config act 0.0` and the arm (all `skip_stale`), and 4
 idle lines after the disarm with write_p95 fresh and crossed, all
 `skip_gate` `not_armed`; no act in the idle log. Recorded, not counted:
@@ -222,19 +222,21 @@ the fault saturates the system (OQ70), and a fault on the leader alone is
 the best case for any switchover. The comparison shows only that the mechanism
 works end to end on kind.
 
-## 6. Corrections 14 to 22
+## 6. Corrections 14 to 23
 
 14 `cp-ctl.sh` disarm timeout 45, "disarm unconfirmed", fetch retries.
 15 Check 5 baseline reads; later restarts reported with reasons.
-16 Clock drift accepted (D274): clock records, windows by evaluation count,
+16 Clock drift accepted (D276): clock records, windows by evaluation count,
 NetworkChaos stamps on both clocks, drift per check in Stop 2.
 17 Check 7's `b` by inclusive 95th percentile.
-18 Act mode acts only while armed (D275).
+18 Act mode acts only while armed (D277).
 19 Raw output saved before filtering.
 20 `action_result.timeline` meaning; check 9 judged from history.
 21 Unattended run of checks 12, 13, 15 and this draft.
-22 Candidate accepted as is (D276); recommend dropped (D258); the check 11
+22 Candidate accepted as is (D263, no candidate, already decided, clarifying D271's wording); recommend dropped (D258); the check 11
 against check 13 section; the decision list replaced.
+23 Decision ID fix: clock drift D276, act only while armed D277, no
+candidate D263 (clarifying D271's wording); the register wins.
 
 recommend mode is dropped (D258): `PUT /config` refuses it (check 8, 422)
 and no `/approve` route exists (Stop 1 decision 1).
@@ -247,10 +249,10 @@ and no `/approve` route exists (Stop 1 decision 1).
   promotion stamp and the timeline from the `patronictl history` row, not
   from `action_result`; `action_result.wall_ns` is when the control plane
   saw the new leader.
-- **D275** (act only while armed) is live: check 9's four idle `skip_gate`
+- **D277** (act only while armed) is live: check 9's four idle `skip_gate`
   `not_armed` lines (06:22:07Z to 06:22:23Z, write_p95 fresh, crossed) are
   its evidence; check 13's idle log has no act either.
-- **Candidate (correction 22, D276, clarifies D271).** The switchover body
+- **Candidate (correction 22; D263, no candidate, already decided, clarifying D271's wording).** The switchover body
   carries no candidate; Patroni picks the promoted node at the scheduled
   time. `action.member` is the REST endpoint the request was sent to, never
   the promoted node (check 9: member patroni-0, promoted patroni-1; check
@@ -258,6 +260,7 @@ and no `/approve` route exists (Stop 1 decision 1).
   node from `action_result.new_leader` and the history row, never from
   `action.member`.
 - **recommend mode is dropped (D258).**
+- **EKS session 4 moves to 29 Nov (D278)**, with 2 Dec as the fallback.
 - **OQ69, write_p95's resolution.** It is a `histogram_quantile` over
   buckets 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5,
   7.5, 10: a staircase, linear inside a bucket. Placeholder 1's `b` sat 0.64
