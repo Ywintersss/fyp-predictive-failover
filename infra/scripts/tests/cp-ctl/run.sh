@@ -13,7 +13,16 @@
 #               FETCH: OK, the default dest docs/evidence/runs/<id>/control-plane.jsonl
 #   again       a second fetch: the identical dest is left alone, exit 0
 #   differs     dest with other content: refused, dest unchanged
-#   armed       fetch of the run still armed: refused before any copy
+#   armed       fetch of the run still armed on every read: 3 retries 10 s
+#               apart (4 status reads), then refused before any copy
+#   retry       fetch while the run is armed for two reads, then idle: 2
+#               retries, then copied (correction 14)
+#   timeouts    status and config run under timeout 20, disarm under
+#               timeout 45 (correction 14)
+#   unconfirmed disarm exec timed out (124), the status read that follows
+#               shows idle: "disarm unconfirmed", exit 0 (correction 14)
+#   timedout    disarm exec timed out, the pod still armed: disarm failed,
+#               exit 1 (correction 14)
 #   missing     no such file in the pod: exit 1, nothing written
 #
 # Exit: 0 all pass; 1 a case failed.
@@ -85,10 +94,40 @@ check "dest unchanged" "$(cat "${O}")" '{"seq": 1}'
 
 CASE=armed
 status true "\"${RUN}\""
-run fetch "${RUN}" "${TMP}/armed.jsonl"; check "exit" "${RC}" 1; has "is still armed"
+run fetch "${RUN}" "${TMP}/armed.jsonl"; check "exit" "${RC}" 1; has "is still armed after 3 retries 10 s apart"
+check "status reads" "$(grep -c -- '-- fyp-cp ctl status$' "${TMP}/fake/calls" || true)" 4
+check "sleeps of 10 s" "$(grep -c '^sleep 10$' "${TMP}/fake/calls" || true)" 3
 check "no copy exec" "$(grep -c -- '-- sh -c' "${TMP}/fake/calls" || true)" 0
 check "nothing written" "$([[ -e "${TMP}/armed.jsonl" ]] && echo yes || echo no)" no
 status false null
+
+CASE=retry
+printf '{"armed": true, "run_id": "%s"}\n' "${RUN}" "${RUN}" > "${TMP}/fake/status.queue"
+run fetch "${RUN}" "${TMP}/retry.jsonl"; check "exit" "${RC}" 0; has "retry 2 of 3"; has "FETCH: OK ${RUN}.jsonl"
+check "sleeps of 10 s" "$(grep -c '^sleep 10$' "${TMP}/fake/calls" || true)" 2
+check "copy identical" "$(cmp -s "${TMP}/retry.jsonl" "${TMP}/fake/evals/${RUN}.jsonl" && echo yes || echo no)" yes
+rm -f "${TMP}/fake/status.queue"
+
+CASE=timeouts
+run status; check "status timeout" "$(grep -c '^timeout 20$' "${TMP}/fake/calls" || true)" 1
+run config log 1.0; check "config timeout" "$(grep -c '^timeout 20$' "${TMP}/fake/calls" || true)" 1
+run disarm; check "disarm exit" "${RC}" 0
+check "disarm timeout 45" "$(grep -c '^timeout 45$' "${TMP}/fake/calls" || true)" 1
+check "disarm no timeout 20" "$(grep -c '^timeout 20$' "${TMP}/fake/calls" || true)" 0
+
+CASE=unconfirmed
+echo 124 > "${TMP}/fake/disarm.rc"
+run disarm; check "exit" "${RC}" 0; has "DISARM: unconfirmed"; has '"armed": false'
+check "one status read after" "$(grep -c -- '-- fyp-cp ctl status$' "${TMP}/fake/calls" || true)" 1
+check "not failed" "$(grep -c 'disarm failed' "${TMP}/out" || true)" 0
+
+CASE=timedout
+status true "\"${RUN}\""
+run disarm; check "exit" "${RC}" 1; has "ERROR: disarm failed"
+check "one status read after" "$(grep -c -- '-- fyp-cp ctl status$' "${TMP}/fake/calls" || true)" 1
+check "not unconfirmed" "$(grep -c 'DISARM: unconfirmed' "${TMP}/out" || true)" 0
+status false null
+rm -f "${TMP}/fake/disarm.rc"
 
 CASE=missing
 run fetch r-20261127T110000Z-cd34 "${TMP}/missing.jsonl"; check "exit" "${RC}" 1; has "copy-out failed"

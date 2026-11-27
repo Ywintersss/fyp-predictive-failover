@@ -2,7 +2,10 @@
 # Fake kubectl for tests/cp-ctl/run.sh. Logs every call to $FAKE_DIR/calls.
 #   config current-context / config view ...   a kind context and server
 #   ... exec ... -- fyp-cp ctl <what> ...      prints {"http_status": 200, "body": <$FAKE_DIR/status.json>}
-#                                              for status; {"http_status": 200, "body": {"ok": true}} otherwise
+#                                              for status; {"http_status": 200, "body": {"ok": true}} otherwise.
+#                                              If $FAKE_DIR/status.queue has lines, status takes the first
+#                                              one instead and removes it. If $FAKE_DIR/disarm.rc exists,
+#                                              disarm prints nothing and exits with that code (124: timed out).
 #   ... exec ... -- sh -c SCRIPT sh ARGS...    runs SCRIPT locally with /data/evals/ mapped to $FAKE_DIR/evals/
 import json, os, subprocess, sys
 
@@ -18,7 +21,17 @@ if "exec" in args and "--" in args:
     rest = args[args.index("--") + 1:]
     if rest[:2] == ["fyp-cp", "ctl"]:
         if rest[2] == "status":
-            print(json.dumps({"http_status": 200, "body": json.load(open(os.path.join(d, "status.json")))}))
+            q = os.path.join(d, "status.queue")
+            lines = open(q).read().splitlines() if os.path.exists(q) else []
+            if lines:
+                body = json.loads(lines[0])
+                with open(q, "w") as fh:
+                    fh.write("".join(l + "\n" for l in lines[1:]))
+            else:
+                body = json.load(open(os.path.join(d, "status.json")))
+            print(json.dumps({"http_status": 200, "body": body}))
+        elif rest[2] == "disarm" and os.path.exists(os.path.join(d, "disarm.rc")):
+            sys.exit(int(open(os.path.join(d, "disarm.rc")).read()))
         else:
             print(json.dumps({"http_status": 200, "body": {"ok": True, "what": rest[2:]}}))
         sys.exit(0)

@@ -12,13 +12,22 @@
 # prints the JSON it gets: {"http_status": ..., "body": ...}. The control
 # routes answer only 127.0.0.1 inside the pod, so the exec is the only way in.
 #
+# disarm runs under `timeout 45` instead (correction 14): on EKS one exec can
+# take 4 to 14 s to start, and a disarm after an act waits in the pod for a
+# pending confirm, up to about 16 s (Stop 1 decision 4). If that exec times
+# out on the laptop, one status read follows: a pod that shows idle is
+# reported as "disarm unconfirmed" (exit 0), anything else as a failed
+# disarm (exit 1).
+#
 # fetch copies /data/evals/<run_id>.jsonl out with lib/copy_out.py (D247: the
 # chunked copy-out, size and sha256 checked against the pod), then checks the
 # line count, into docs/evidence/runs/<run_id>/control-plane.jsonl by default
-# (dest: a file path). It refuses while that run is still armed, and when dest
-# already exists with other content; an identical dest is left alone.
+# (dest: a file path). While status still reports that run armed it retries
+# up to 3 times, 10 s apart, then refuses (correction 14). It also refuses
+# when dest already exists with other content; an identical dest is left alone.
 #
-# Exit: 0 done (a 2xx from the control plane); 1 refused or failed; 2 usage.
+# Exit: 0 done (a 2xx from the control plane, or a disarm unconfirmed with the
+# pod idle); 1 refused or failed; 2 usage.
 #
 # Kubeconfig: uses KUBECONFIG if set, otherwise a private kubeconfig for kind
 # cluster `fyp`. On EKS run it only through eks-run.sh (FYP_TARGET=eks).
@@ -69,14 +78,36 @@ else
   [[ ! "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "context '${CONTEXT}' points at an EKS endpoint (${SERVER}): run this through eks-run.sh"
 fi
 
-ctl() { # fyp-cp ctl arguments...
-  local rc=0
-  timeout 20 kubectl -n "${NS}" exec "${POD}" -c "${CONTAINER}" -- fyp-cp ctl "$@" || rc=$?
+CTL_TIMEOUT=20
+DISARM_TIMEOUT=45
+FETCH_RETRIES=3
+FETCH_RETRY_GAP=10
+
+ctl_t() { # seconds, fyp-cp ctl arguments...
+  local secs="$1" rc=0; shift
+  timeout "${secs}" kubectl -n "${NS}" exec "${POD}" -c "${CONTAINER}" -- fyp-cp ctl "$@" || rc=$?
   return "${rc}"
+}
+ctl() { ctl_t "${CTL_TIMEOUT}" "$@"; }
+
+disarm() {
+  local rc=0 st
+  ctl_t "${DISARM_TIMEOUT}" disarm || rc=$?
+  [[ "${rc}" -eq 124 ]] || return "${rc}"
+  # Timed out here; the pod may still have finished the disarm.
+  if st="$(ctl status 2>&1)" && [[ "$(jq -r '.body.armed' <<< "${st}" 2>/dev/null)" == false ]]; then
+    echo "DISARM: unconfirmed: the exec timed out after ${DISARM_TIMEOUT} s; a status read then shows the pod idle" >&2
+    printf '%s\n' "${st}"
+    return 0
+  fi
+  printf 'ERROR: disarm failed: the exec timed out after %s s and the status read that followed does not show the pod idle: %s\n' \
+    "${DISARM_TIMEOUT}" "${st:-none}" >&2
+  return 1
 }
 
 case "${CMD}" in
-  status|disarm) ctl "${CMD}"; exit $? ;;
+  status) ctl status; exit $? ;;
+  disarm) disarm; exit $? ;;
   config) ctl config "$1" "$2"; exit $? ;;
   arm) ctl arm "$1"; exit $? ;;
 esac
@@ -84,9 +115,18 @@ esac
 # ---------------------------------------------------------------- fetch
 RUN_ID="$1"
 DEST="${2:-${REPO_ROOT}/docs/evidence/runs/${RUN_ID}/control-plane.jsonl}"
-ctl status > "${WORK}/status.json" || die "cp-ctl.sh status failed: $(cat "${WORK}/status.json")"
-[[ "$(jq -r '.body.run_id // ""' "${WORK}/status.json")" != "${RUN_ID}" ]] \
-  || die "${RUN_ID} is still armed: disarm it first (its file is still being written)"
+still_armed() {
+  ctl status > "${WORK}/status.json" || die "cp-ctl.sh status failed: $(cat "${WORK}/status.json")"
+  [[ "$(jq -r '.body.run_id // ""' "${WORK}/status.json")" == "${RUN_ID}" ]]
+}
+tries=0
+while still_armed; do
+  [[ "${tries}" -lt "${FETCH_RETRIES}" ]] \
+    || die "${RUN_ID} is still armed after ${FETCH_RETRIES} retries ${FETCH_RETRY_GAP} s apart: disarm it first (its file is still being written)"
+  tries=$((tries + 1))
+  echo "fetch: ${RUN_ID} still armed; retry ${tries} of ${FETCH_RETRIES} in ${FETCH_RETRY_GAP} s" >&2
+  sleep "${FETCH_RETRY_GAP}"
+done
 echo "fetch ${NS}/${POD}:${EVALS}/${RUN_ID}.jsonl -> ${DEST#"${REPO_ROOT}"/}"
 python3 -I "${SCRIPTS}/lib/copy_out.py" "${NS}" "${POD}" "${CONTAINER}" "${EVALS}" "${WORK}/copy" "${RUN_ID}.jsonl" \
   || die "copy-out failed; the file is still in the pod at ${EVALS}/${RUN_ID}.jsonl"

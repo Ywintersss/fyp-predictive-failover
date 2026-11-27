@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake sleep for tests/cp-ctl/run.sh: logs "sleep <secs>" to $FAKE_DIR/calls, returns at once.
+echo "sleep $*" >> "${FAKE_DIR}/calls"
