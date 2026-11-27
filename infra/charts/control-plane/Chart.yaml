@@ -6,4 +6,4 @@ version: 0.1.0
 # Control plane image version and the commit it was built from, set when the
 # image is pinned (control-plane-0.1.0-<sha7>). Informational only: the digest
 # in the values files decides what actually runs.
-appVersion: "control-plane-0.1.0-98dc022"
+appVersion: "control-plane-0.1.0-777f92b"

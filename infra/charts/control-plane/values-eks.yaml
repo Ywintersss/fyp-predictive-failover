@@ -11,8 +11,8 @@
 
 controlPlane:
   image:
-    # Same as values-local.yaml controlPlane.image.digest (fyp/control-plane:0.1.0-98dc022).
-    digest: sha256:852b2b7378ee5eec8322faa7e33c3c10424a150367eff595636eb478b0c3907c
+    # Same as values-local.yaml controlPlane.image.digest (fyp/control-plane:0.1.0-777f92b).
+    digest: sha256:6c652bc1fca44e2bd0ba9d76292567fab04e6430671202c84d3901168cc45ee7
 
 # Uncalibrated until 3 Dec (D258); the same numbers as kind-placeholder-0.
 params:
