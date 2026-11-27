@@ -37,7 +37,7 @@ class FakePatroni:
         return self.view
 
     async def send_switchover(self, member, leader, now):
-        self.latch_seen_at_send = (self.ctl.latched, self.ctl.last_action_mono)
+        self.latch_seen_at_send = self.ctl.latched
         self.sent.append((member, leader))
         return SendResult(member, {"leader": leader, "scheduled_at": "x"}, self.status,
                           "Switchover scheduled" if self.status == 202 else "no", False, None, 1, 2, 3, 4)
@@ -100,7 +100,7 @@ def test_act_armed_latch_set_before_send_and_one_action_per_run(tmp_path):
     ctl.arm(RUN)
     r = run(tick_and_settle(ctl))
     assert r["decision"] == "act" and pat.sent == [("patroni-0", "patroni-2")]
-    assert pat.latch_seen_at_send[0] is True                      # set before sending (D271)
+    assert pat.latch_seen_at_send is True                         # set before sending (D271)
     assert r["action"]["http_status"] == 202 and r["action"]["outcome"] == "accepted"
     assert r["cluster"]["leader"] == "patroni-2" and r["cluster"]["timeline"] == 10
     r2 = run(ctl.tick())
@@ -126,15 +126,42 @@ def test_failed_send_is_never_retried(tmp_path):
     assert ctl.actions["send_failed"] == 1 and ctl.actions["no_change"] == 1
 
 
-def test_idle_cooldown(tmp_path):
+def idle_lines(tmp_path):
+    return [json.loads(x) for f in sorted((tmp_path / "evals").glob("idle-*.jsonl")) for x in open(f)]
+
+
+def test_idle_act_mode_never_acts(tmp_path):
+    """D275: idle + act + both signals fresh + crossed: skip_gate not_armed, nothing sent."""
     ctl, prom, pat, clock = make(tmp_path, "act", 0.0)
+    for _ in range(3):
+        r = run(ctl.tick())
+        assert r["decision"] == "skip_gate" and r["gate"] == "not_armed" and r["crossed"] is True
+        assert not r["signals"]["repl_lag"]["stale"] and not r["signals"]["write_p95"]["stale"]
+        assert r["gates"]["armed"] is False and r["gates"]["latched"] is None
+        assert all(r["gates"][g] is None for g in ("cluster_read", "leader_present", "replica_streaming", "no_pending"))
+        assert r["action"] is None and r["leader"] is None and r["cluster"] is None
+        clock.advance(200.0)                                      # no idle cooldown to wait out
+    assert pat.sent == [] and ctl.confirm_task is None and ctl.latched is False
+    assert [x["gate"] for x in idle_lines(tmp_path)] == ["not_armed"] * 3
+
+
+def test_tick_after_disarm_in_act_mode_is_not_armed(tmp_path):
+    """Check 9's case: act/0.0 is pinned through the run, the hook disarms, the pod stays act/0.0."""
+    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl.arm(RUN)
     assert run(tick_and_settle(ctl))["decision"] == "act"
-    assert pat.latch_seen_at_send[1] == clock.mono()              # last-action time before sending
-    clock.advance(119.9)
+    run(ctl.disarm())
+    assert (ctl.mode, ctl.threshold, ctl.run_id) == ("act", 0.0, None)
     r = run(ctl.tick())
-    assert r["decision"] == "skip_gate" and r["gate"] == "cooldown_ok" and r["gates"]["cooldown_ok"] is False
-    clock.advance(0.2)
-    assert run(tick_and_settle(ctl))["decision"] == "act"
+    assert r["decision"] == "skip_gate" and r["gate"] == "not_armed"
+    assert pat.sent == [("patroni-0", "patroni-2")]               # still only the armed run's one
+    assert [x["decision"] for x in lines(tmp_path)] == ["act", "action_result"]
+
+
+def test_log_mode_idle_would_act_unchanged(tmp_path):
+    ctl, prom, pat, _ = make(tmp_path, "log", 0.0)
+    r = run(ctl.tick())
+    assert r["decision"] == "would_act" and r["gate"] is None and pat.sent == []
 
 
 @pytest.mark.parametrize("view,gate", [
@@ -149,6 +176,7 @@ def test_gates_in_order(tmp_path, view, gate):
     ctl.arm(RUN)
     r = run(ctl.tick())
     assert r["decision"] == "skip_gate" and r["gate"] == gate and pat.sent == []
+    assert r["gates"]["armed"] is True and r["gates"]["latched"] is False   # D275: armed first, then the latch
     order = ["cluster_read", "leader_present", "replica_streaming", "no_pending"]
     for g in order[:order.index(gate)]:
         assert r["gates"][g] is True
@@ -160,6 +188,7 @@ def test_gates_in_order(tmp_path, view, gate):
 
 def test_target_is_the_first_streaming_replica(tmp_path):
     ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl.arm(RUN)
     pat.view = cluster(replicas=(("patroni-0", "starting"), ("patroni-1", "streaming")))
     run(tick_and_settle(ctl))
     assert pat.sent == [("patroni-1", "patroni-2")]
@@ -186,6 +215,7 @@ def test_config_rules(tmp_path):
 
 def test_every_field_on_every_decision(tmp_path):
     ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    run(ctl.tick())                  # skip_gate not_armed (idle file)
     ctl.arm(RUN)
     run(tick_and_settle(ctl))        # act + action_result
     run(ctl.tick())                  # skip_latched
@@ -200,15 +230,14 @@ def test_every_field_on_every_decision(tmp_path):
     run(ctl.tick())                  # would_act
     run(ctl.disarm())
     seen = set()
-    for rid in (RUN, "r-20261127T100500Z-cd34"):
-        for x in lines(tmp_path, rid):
-            assert sorted(x) == sorted(FIELDS)
-            assert x["mode"] in ("log", "act") and x["threshold"] is not None and x["params_id"] == "test-1"
-            seen.add(x["decision"])
-            if x["decision"] != "action_result":
-                for s in x["signals"].values():
-                    assert sorted(s) == ["age_s", "norm", "query_error", "raw", "samples", "stale"]
-    assert seen == {"act", "action_result", "skip_latched", "skip_stale", "none", "would_act"}
+    for x in [*lines(tmp_path, RUN), *lines(tmp_path, "r-20261127T100500Z-cd34"), *idle_lines(tmp_path)]:
+        assert sorted(x) == sorted(FIELDS)
+        assert x["mode"] in ("log", "act") and x["threshold"] is not None and x["params_id"] == "test-1"
+        seen.add(x["decision"])
+        if x["decision"] != "action_result":
+            for s in x["signals"].values():
+                assert sorted(s) == ["age_s", "norm", "query_error", "raw", "samples", "stale"]
+    assert seen == {"act", "action_result", "skip_latched", "skip_stale", "none", "would_act", "skip_gate"}
 
 
 def test_overrun_is_counted_and_not_queued(tmp_path):

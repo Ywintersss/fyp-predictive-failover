@@ -3,11 +3,12 @@
 Every 5 s on the monotonic clock: read both signals (one evaluation time),
 skip_stale if either is stale (judged per signal), score, compare with the
 threshold, then by mode: none, would_act (log), or the gates and the action
-(act). One record per evaluation. A tick that overruns is not queued: the
+(act). In act mode the first gate is "armed" (D275): an idle crossing is
+logged as skip_gate with gate not_armed and nothing is sent; log mode logs
+would_act armed or idle. One record per evaluation. A tick that overruns is not queued: the
 next one starts on the next 5 s boundary and the overrun is counted.
 
-The action (D263, D271): the latch (armed) or the last-action time (idle) is
-set before sending; the request goes to the first streaming replica, never the
+The action (D271, D275): the latch is set before sending; the request goes to the first streaming replica, never the
 leader; it is never retried within a run; the confirm step runs in the
 background in every case and writes its own action_result line.
 """
@@ -26,12 +27,12 @@ from fyp_control_plane import score as sc
 from fyp_control_plane.patroni import ClusterView, ConfirmResult, Patroni
 from fyp_control_plane.prom import Prometheus
 from fyp_control_plane.records import Recorder, blank
-from fyp_control_plane.settings import COOLDOWN_S, INTERVAL_S, MODES, RUN_ID_RE, SettingsError, parse_threshold
+from fyp_control_plane.settings import INTERVAL_S, MODES, RUN_ID_RE, SettingsError, parse_threshold
 from fyp_control_plane.signals import Reading, read_all
 
 log = logging.getLogger("fyp_control_plane")
 
-GATES = ("armed", "latched", "cooldown_ok", "cluster_read", "leader_present", "replica_streaming", "no_pending")
+GATES = ("armed", "latched", "cluster_read", "leader_present", "replica_streaming", "no_pending")
 
 
 class Conflict(Exception):
@@ -65,7 +66,6 @@ class Controller:
         self.wall_ns, self.mono_ns, self.mono, self.utc_now, self.sleep = wall_ns, mono_ns, mono, utc_now, sleep
         self.run_id: str | None = None
         self.latched = False
-        self.last_action_mono: float | None = None
         self.seq = 0
         self.overruns = 0
         self.evaluations: Counter[str] = Counter()
@@ -143,7 +143,6 @@ class Controller:
         gates: dict[str, bool | None] = dict.fromkeys(GATES)
         gates["armed"] = self.run_id is not None
         gates["latched"] = self.latched if self.run_id is not None else None
-        gates["cooldown_ok"] = self._cooldown_ok() if self.run_id is None else None
         stale = any(r.stale for r in readings.values())
         norms: dict[str, float | None] = dict.fromkeys(sc.SIGNALS)
         value: float | None = None
@@ -167,9 +166,6 @@ class Controller:
         rec.update(signals=signals, score=value, crossed=hit, gate=gate, gates=gates)
         return self._emit(rec)
 
-    def _cooldown_ok(self) -> bool:
-        return self.last_action_mono is None or self.mono() - self.last_action_mono >= COOLDOWN_S
-
     async def _act(self, signals: dict[str, Any], value: float | None, gates: dict[str, bool | None]) -> dict[str, Any]:
         def stop(decision: str, gate: str | None, view: ClusterView | None = None) -> dict[str, Any]:
             rec = self._base(decision)
@@ -178,10 +174,12 @@ class Controller:
                 rec.update(leader=view.leader, cluster=view.summary())
             return self._emit(rec)
 
-        if self.run_id is not None and self.latched:
+        # D275: act mode acts only while armed. Idle (before the arm, or after
+        # the disarm with the run's act config still set) nothing is sent.
+        if self.run_id is None:
+            return stop("skip_gate", "not_armed")
+        if self.latched:
             return stop("skip_latched", None)
-        if self.run_id is None and not gates["cooldown_ok"]:
-            return stop("skip_gate", "cooldown_ok")
         view = await self.patroni.read_cluster()
         gates["cluster_read"] = view is not None
         if view is None:
@@ -197,11 +195,8 @@ class Controller:
         if view.scheduled is not None:
             return stop("skip_gate", "no_pending", view)
 
-        # D271: the latch (or the idle last-action time) before sending.
-        if self.run_id is not None:
-            self.latched = True
-        else:
-            self.last_action_mono = self.mono()
+        # D271: the latch before sending.
+        self.latched = True
         sent_mono = self.mono()
         send = await self.patroni.send_switchover(replicas[0], view.leader, self.utc_now())
         action = send.as_record()

@@ -47,7 +47,7 @@ Earlier entries you already work under: D58, D59, D71, D75, D83, D96, D98, D134,
 | D259 | Signals come from Prometheus over a sliding window at the 5 s interval. Patroni REST is used only to find the leader, check replicas, and request or cancel the switchover. Nothing reads Postgres or etcd directly |
 | D260 | Two signals, `repl_lag` and `write_p95`. Never panel 5's expression, never the Load Generator's metrics. A stale signal (no sample in the last two scrape intervals) makes the evaluation `skip_stale`, judged per signal |
 | D261 | Score: each signal reduced to its 30 s window value, scaled `clamp((x - b) / (c - b), 0, 1)`, weighted sum with weights summing to 1, starting 0.5 and 0.5, threshold in 0 to 1, crossed at `score >= threshold`. A pure function in one stdlib-only module that the analysis code imports. Kind values are placeholders |
-| D263 | One action per armed run; 120 s cooldown outside runs; no action without a streaming replica; never retried within a run. Amended by D271 |
+| D263 | One action per armed run; 120 s cooldown outside runs; no action without a streaming replica; never retried within a run. Amended by D271; its idle cooldown superseded by D275 (correction 18) |
 | D264 | Modes `log` (the reactive arm; logs `would_act`), `act` (the proactive arm) and `recommend` (stretch). Mode and threshold pinned while armed; `PUT /config` refused with 409 while armed |
 | D265 | One JSON line per evaluation, one file per armed run, on the control plane's own volume; metrics for the dashboard; copied out with D247's method; stamps placed on `t_s` through `issue_time.py` |
 | D266 | Code in `infra/control-plane/` (uv project `fyp-control-plane`), chart `infra/charts/control-plane/`, image `fyp/control-plane` by its own workflow; analysis in `infra/analysis/` |
@@ -115,7 +115,7 @@ A uv project `fyp-control-plane`, version 0.1.0, `requires-python = "==3.13.*"`,
    3. otherwise compute the score with the parameters in force and compare it with the threshold;
    4. not crossed: `none`;
    5. crossed in `log` mode: `would_act`;
-   6. crossed in `act` mode: check the gates in order, and log the first that fails as `skip_latched` (armed run already acted) or `skip_gate` (with the gate's name): not latched; outside a run, at least 120 s since the last action; `/cluster` read within 2 s from any member (try each member's REST with a 1 s timeout, in order); a leader present; at least one replica with `state` `streaming`; no `scheduled_switchover` already present. Then act (item 5): `act`;
+   6. crossed in `act` mode: check the gates in order, and log the first that fails as `skip_latched` (armed run already acted) or `skip_gate` (with the gate's name): armed (idle, `skip_gate` with gate `not_armed`, nothing sent; correction 18, D275, replacing the 120 s idle cooldown); not latched; `/cluster` read within 2 s from any member (try each member's REST with a 1 s timeout, in order); a leader present; at least one replica with `state` `streaming`; no `scheduled_switchover` already present. Then act (item 5): `act`;
    7. write the record (item 6) and update the metrics.
 5. **The switchover (D271).**
    1. Set the latch (armed) or the last-action time (idle) **before** sending.
@@ -325,6 +325,15 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
     c. Stamp every NetworkChaos apply and delete with both wall_ns and the laptop's monotonic ns (`python3 -c 'import time; print(time.time_ns(), time.monotonic_ns())'`). Kind pods share the WSL kernel, so this monotonic clock is the same one as the pod's mono_ns. Check 13's lead time is reported on both clocks.
     d. Stop 2 lists the drift per check.
 17. For check 7, b for each signal is `statistics.quantiles(values, n=20, method="inclusive")[-1]` over that signal's non-stale window values in check 6's JSONL (stale judged per signal). Report n and min/median/max for each signal, and which wallet histogram bucket write_p95's b falls in. Save the script output in docs/evidence/p6/.
+
+### 27 Nov 2026, after check 8
+
+18. Act mode acts only while armed (D275, supersedes D263's idle cooldown). Reason: check 9 sets act/0.0 before the arm. Config is pinned while armed, so after the hook disarms the pod is idle in act/0.0. write_p95 stays fresh for about 30 s after the last transfer, and the 120 s idle cooldown (counted from the last idle action) does not block it. A second, unrecorded switchover would follow, during the step 7 checks. The same gap exists before the arm on EKS, where an exec can take 4 to 14 s.
+    a. First, read-only: show with file:line what an idle evaluation in act mode does when both signals are fresh and the score crosses, and whether an armed act sets the idle last-action time. If the code already refuses idle acts, stop and report.
+    b. Change: in act mode, the first gate is "armed". An idle crossing writes skip_gate with gate "not_armed" and sends nothing to Patroni. Remove the idle cooldown gate and its tests (now unreachable). log mode is unchanged: idle would_act lines stay.
+    c. Tests: idle + act + fresh + crossed gives skip_gate not_armed and zero calls to the Patroni stub; the next tick after a disarm in act/0.0 gives not_armed; the armed path, latch and gate order otherwise unchanged; the record schema still holds every field. Full pytest in infra/control-plane/ and every script suite pass.
+    d. Update the brief's 4.2 item 4 step 6 text by this correction. One commit: `control-plane: act only while armed (D275)`. Do not push.
+19. From check 9 on, save every command's raw output to the evidence file first (tee), then filter. Never filter before saving.
 
 ## 11. Common mistakes
 
