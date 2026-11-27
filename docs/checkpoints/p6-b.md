@@ -1,7 +1,7 @@
-# DRAFT: P6 Stop 2: Phase B, acceptance on `fyp`
+# P6 Stop 2: Phase B, acceptance on `fyp`
 
-**DRAFT.** Written unattended under correction 21 (H); not yet read by the
-user. No tag (`p6-kind-acceptance` waits for the user's confirmation), no push.
+Drafted unattended under correction 21 (H), reviewed by the user, completed
+under correction 22. Tagged `p6-kind-acceptance` (annotated, not pushed).
 
 Date: 27 Nov 2026. Brief `docs/briefs/CC_Brief_P6_ControlPlane.md` with
 corrections 1 to 22. Every figure in this report is a kind timing and not a
@@ -12,14 +12,15 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
 
 (Same block as at the top of the notes entry and at the end of the session.)
 
-- **Verdicts.** Checks 4 to 13 and 15: PASS (check 9 under correction 20).
-  Check 14: pending user (screenshot; `b-check14-howto.txt`).
+- **Verdicts.** Checks 4 to 15: PASS (check 9 under correction 20; check 14
+  from the user's screenshot, correction 22).
 - **Unattended (correction 21):** check 12 PASS, check 13 PASS, check 15 PASS.
   No stop rule fired. The Docker rule passed at every check, start and end.
 - **Commits this session after Stop 1** (none pushed after `777f92b`):
   `c1abbf0`, `6e4e1dc`, `772661f`, `a0d8769`, `fad9665`, `892fcf6`,
   `777f92b` (pushed up to here), `2ef3e1e`, `c7e1e53`, `65174db`, `6af7f1a`,
-  and the Stop 2 draft commit.
+  `e82c2ca` (Stop 2 draft), `86d58d6` (correction 22), and the Stop 2 commit
+  that carries the tag.
 - **Safe state at the end (C):** `kubectl get networkchaos -A` empty; tc
   qdisc `noqueue` on eth0 of patroni-0, -1 and -2; control plane log, 1.0,
   `kind-placeholder-2`, not armed, restart count 0; `/cluster` no
@@ -34,9 +35,7 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
   2. `write_p95`'s `c` in `kind-placeholder-2` (4.863) reflects a saturating
      fault: kept by correction 21 D, recorded under OQ69 and OQ70.
   3. recommend mode is dropped (D258).
-- **Still open:**
-  1. Push `main` and the tag, after reading this report.
-  2. Check 14's screenshot.
+- **Still open:** the user pushes `main` and the tag `p6-kind-acceptance`.
 
 ## 1. Commits
 
@@ -52,6 +51,9 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
 | `c7e1e53` | Brief correction 20; notes on checks 8 and 9 |
 | `65174db` | Brief correction 21 |
 | `6af7f1a` | Values: `kind-placeholder-2` (check 12) |
+| `e82c2ca` | Stop 2 draft; notes: unattended run summary |
+| `86d58d6` | Brief correction 22 (D276, recommend dropped); draft revised |
+| this commit | Stop 2 final: check 14 PASS; tag `p6-kind-acceptance` |
 
 ## 2. Checks
 
@@ -67,7 +69,7 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
 | 11 | Check 4, the slow fault moves the score (`r-20261127T064310Z-ea83`, 20 ms) | PASS | `b-check11-*`, `docs/evidence/runs/r-20261127T064310Z-ea83/` |
 | 12 | Placeholder 2 | PASS | `b-check12-*` |
 | 13 | Check 5, the slow fault triggers (`r-20261127T070610Z-4df2`, act/0.4, 20 ms) | PASS | `b-check13-*`, `docs/evidence/runs/r-20261127T070610Z-4df2/` |
-| 14 | Grafana panels 13 and 14 | **pending user** | `b-check14-howto.txt` |
+| 14 | Grafana panels 13 and 14 | PASS | `check8-panels-2026-11-27.png` (the user's screenshot, file name as given in correction 22), `b-check14-howto.txt` |
 | 15 | End state | PASS | `b-check15-*` |
 
 ### Check 4
@@ -153,6 +155,18 @@ PASS (10,162), data loss 0, money conserved; no act in the idle log after
 the disarm (30 lines: 5 `none`, 25 `skip_stale`). Recorded, not counted:
 STABLE FAIL (patroni-1 TL 12 to patroni-2 TL 13), exit check 1 FAIL (369
 503s), exit check 4 FAIL. Timings in section 4.
+
+### Check 14
+The user's screenshot of the whole dashboard (`Screenshot 2026-11-27
+153716.png`, copied to `check8-panels-2026-11-27.png`, sha256 `9c338fd7…`)
+covers 2026-11-27 06:15:00 to 07:15:00 UTC, the range in
+`b-check14-howto.txt` (checks 9 to 13). Panels 13 "Predictive health score"
+and 14 "Replication lag (leader's view)" are both visible over it: check 9
+at about 06:16, check 11's fault from 06:45 to 06:48, check 13 at about 07:08
+(threshold 0.4, score rising, patroni-2 leader after). The user's two
+single-panel views (153744, 153819) show the same range but are cut off at
+about 07:07 by Grafana's "View panel" pane, so they do not show check 13;
+kept as supporting evidence.
 
 ### Check 15
 No NetworkChaos; tc qdisc `noqueue` on eth0 of all three Patroni pods; REST

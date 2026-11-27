@@ -989,19 +989,19 @@ Brief `docs/briefs/CC_Brief_P6_ControlPlane.md`, corrections 1 to 13 (26 Nov). S
 
 ```
 UNATTENDED RUN SUMMARY (correction 21; checks 12, 13, 15 and the Stop 2 draft)
-Verdicts: checks 4-13 and 15 PASS (check 9 under correction 20); check 14 pending user.
+Verdicts: checks 4-15 PASS (check 9 under correction 20; check 14 from the user's screenshot).
   Unattended: check 12 PASS, check 13 PASS, check 15 PASS. No stop rule fired;
   the Docker rule passed at every check start and end.
 Commits after Stop 1: c1abbf0 6e4e1dc 772661f a0d8769 fad9665 892fcf6 777f92b (pushed
-  up to here) 2ef3e1e c7e1e53 65174db 6af7f1a + the Stop 2 draft commit. No tag, no push.
+  up to here) 2ef3e1e c7e1e53 65174db 6af7f1a e82c2ca 86d58d6 + the Stop 2 commit, tagged
+  p6-kind-acceptance (annotated). Nothing pushed after 777f92b.
 Safe state (C) at the end: no NetworkChaos; qdisc noqueue on eth0 of patroni-0/1/2;
   control plane log 1.0 kind-placeholder-2, not armed, restart 0; /cluster no
   scheduled_switchover, leader patroni-2 TL 13, patroni-0 and patroni-1 streaming lag 0;
   no pod restarted since the check 5 baseline.
 Decided (correction 22): candidate accepted as is (D276: action.member is the endpoint,
   never the promoted node); write_p95's saturated c kept (OQ69, OQ70); recommend dropped
-  (D258). Still open: push main and the tag after reading docs/checkpoints/p6-b.md;
-  check 14's screenshot (docs/evidence/p6/b-check14-howto.txt).
+  (D258). Still open: the user pushes main and the tag p6-kind-acceptance.
 ```
 
 Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.
@@ -1016,3 +1016,4 @@ Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.
 - Check 12 (`6af7f1a`): `kind-placeholder-2`, c = median of seq 31 to 48 of check 11 (n 18): repl_lag 0.0250285, write_p95 4.8630 (saturated); `helm upgrade control-plane` revision 4.
 - Check 13 (run `r-20261127T070610Z-4df2`, act/0.4): no act before the apply; one act at evaluation 3 after it (14.92 s), sent to patroni-0, patroni-2 promoted 3.94 s later (history TL 12, 07:08:30.708Z); 20 later crossings `skip_latched`; ROWS BY ID PASS, data loss 0; 369 503s, longest ack gap 9.02 s. Kind timings (D59).
 - Check 15: end state clean (see the block above). Stop 2 draft `docs/checkpoints/p6-b.md`.
+- Check 14 (correction 22): PASS from the user's whole-dashboard screenshot, `docs/evidence/p6/check8-panels-2026-11-27.png` (06:15 to 07:15 UTC, panels 13 and 14 visible). Stop 2 `docs/checkpoints/p6-b.md` final; tag `p6-kind-acceptance`.
