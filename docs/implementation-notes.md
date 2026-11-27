@@ -984,3 +984,9 @@ Brief `docs/briefs/CC_Brief_P6_ControlPlane.md`, corrections 1 to 13 (26 Nov). S
 - 4.5 image (`4657def`): Dockerfile with loadgen's base and uv and no SSH mount; workflow `control-plane-image`; IAM records list `fyp/control-plane`; `pin-image.sh` row.
 - 4.6 scripts (`af14568`): `lib/copy_out.py` (fetch_run's method unchanged, generic), `cp-ctl.sh`, `issue_time.py jsonl`, `loadgen-run.sh` `CP_ARM` hook with `${EV}.control-plane.json`, both bootstraps (14 and 18 steps), `eks-run.sh` list.
 - Exit checks 1 to 3 pass; outputs in `docs/evidence/p6/a-*`.
+
+## 2026-11-27 · P6 · Phase B (acceptance on `fyp`)
+
+Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.
+- **Test run id, not a run: `r-20000101T000000Z-0c08`.** Check 8 arms the control plane on it to test the configuration rules; no loadgen run has this id (year 2000). Its evaluation log `/data/evals/r-20000101T000000Z-0c08.jsonl` stays on the control plane's PVC and is fetched to `docs/evidence/p6/b-check8-test-run.jsonl`, never under `docs/evidence/runs/`. Analysis skips it.
+- Check 7 (`fad9665`): `kind-placeholder-1`, b by correction 17 from check 6's JSONL (run `r-20261127T051410Z-3797`): repl_lag 0.005081508333333333 (n 120), write_p95 0.024355830642518318 (n 119, bucket (0.01, 0.025]); c from 4.3 item 4 (0.2, 0.25). One `helm upgrade control-plane` (revision 2).
