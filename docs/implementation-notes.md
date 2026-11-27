@@ -987,6 +987,24 @@ Brief `docs/briefs/CC_Brief_P6_ControlPlane.md`, corrections 1 to 13 (26 Nov). S
 
 ## 2026-11-27 · P6 · Phase B (acceptance on `fyp`)
 
+```
+UNATTENDED RUN SUMMARY (correction 21; checks 12, 13, 15 and the Stop 2 draft)
+Verdicts: checks 4-13 and 15 PASS (check 9 under correction 20); check 14 pending user.
+  Unattended: check 12 PASS, check 13 PASS, check 15 PASS. No stop rule fired;
+  the Docker rule passed at every check start and end.
+Commits after Stop 1: c1abbf0 6e4e1dc 772661f a0d8769 fad9665 892fcf6 777f92b (pushed
+  up to here) 2ef3e1e c7e1e53 65174db 6af7f1a + the Stop 2 draft commit. No tag, no push.
+Safe state (C) at the end: no NetworkChaos; qdisc noqueue on eth0 of patroni-0/1/2;
+  control plane log 1.0 kind-placeholder-2, not armed, restart 0; /cluster no
+  scheduled_switchover, leader patroni-2 TL 13, patroni-0 and patroni-1 streaming lag 0;
+  no pod restarted since the check 5 baseline.
+Needs the user's decision: (1) no `candidate` in the switchover body, so Patroni picks
+  the new leader (check 9: sent to patroni-0, patroni-1 promoted; check 13: sent to
+  patroni-0, patroni-2 promoted); (2) write_p95's c (4.863) is saturated (OQ69);
+  (3) push main and the tag after reading docs/checkpoints/p6-b.md (DRAFT);
+  (4) check 14's screenshot (docs/evidence/p6/b-check14-howto.txt).
+```
+
 Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.
 - **Test run id, not a run: `r-20000101T000000Z-0c08`.** Check 8 arms the control plane on it to test the configuration rules; no loadgen run has this id (year 2000). Its evaluation log `/data/evals/r-20000101T000000Z-0c08.jsonl` stays on the control plane's PVC and is fetched to `docs/evidence/p6/b-check8-test-run.jsonl`, never under `docs/evidence/runs/`. Analysis skips it.
 - Check 7 (`fad9665`): `kind-placeholder-1`, b by correction 17 from check 6's JSONL (run `r-20261127T051410Z-3797`): repl_lag 0.005081508333333333 (n 120), write_p95 0.024355830642518318 (n 119, bucket (0.01, 0.025]); c from 4.3 item 4 (0.2, 0.25). One `helm upgrade control-plane` (revision 2).
@@ -994,3 +1012,8 @@ Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.
 - Check 9 (run `r-20261127T061631Z-8ef0`): PASS under correction 20. One act (seq 2, 202, target patroni-0, scheduled_at +2.000 s), one action_result `switched` to patroni-1; 58 later crossings `skip_latched`; one new history row (TL 11, 06:16:43.950Z, patroni-1); repl_lag back at evaluation 2 after the change; idle D275 lines: 4 `not_armed` with write_p95 fresh, no act.
 - **`action_result.timeline` (correction 20):** the timeline `/cluster` showed on the first read that had the new leader. It can still be the old timeline: in check 9 that read came 0.33 s after promotion and showed 11, while the cluster went to 12. The new timeline, and the promotion stamp, come from the `patronictl history` row (its new leader equals `action_result.new_leader`, its time inside the 15 s confirm window). `action_result.wall_ns` is when the control plane saw the new leader, not the promotion.
 - **For Stop 2's "for session 4 and phase 7" list:** the field meaning above; phase 7 analysis takes the promotion stamp and timeline from the history row, not from `action_result`.
+- Check 10: both runs' JSONL match the pod; check 9's one anchor line is seq 62 (last line, after the last send); act `t_s` 6.134 to promotion 9.821: 3.687 s; no clock step between.
+- Check 11 (run `r-20261127T064310Z-ea83`, 20 ms on patroni-1, log mode): both signals above b for 24 of 24 evaluations, back below b at evaluations 6 and 7 after the end; no switchover; write_p95 median during the fault 4.863, bucket (2.5, 5.0]; 1,333 503s.
+- Check 12 (`6af7f1a`): `kind-placeholder-2`, c = median of seq 31 to 48 of check 11 (n 18): repl_lag 0.0250285, write_p95 4.8630 (saturated); `helm upgrade control-plane` revision 4.
+- Check 13 (run `r-20261127T070610Z-4df2`, act/0.4): no act before the apply; one act at evaluation 3 after it (14.92 s), sent to patroni-0, patroni-2 promoted 3.94 s later (history TL 12, 07:08:30.708Z); 20 later crossings `skip_latched`; ROWS BY ID PASS, data loss 0; 369 503s, longest ack gap 9.02 s. Kind timings (D59).
+- Check 15: end state clean (see the block above). Stop 2 draft `docs/checkpoints/p6-b.md`.
