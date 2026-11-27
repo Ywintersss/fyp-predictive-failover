@@ -119,7 +119,7 @@ A uv project `fyp-control-plane`, version 0.1.0, `requires-python = "==3.13.*"`,
    7. write the record (item 6) and update the metrics.
 5. **The switchover (D271).**
    1. Set the latch (armed) or the last-action time (idle) **before** sending.
-   2. Target: the first streaming replica in `/cluster`'s member order. Never the leader.
+   2. Target: the first streaming replica in `/cluster`'s member order, never the leader. This is the REST endpoint the request is sent to (`action.member`), not the promoted node: the body carries no candidate, and Patroni picks the promoted node at the scheduled time (correction 22, D276). Analysis takes the promoted node from `action_result.new_leader` and the history row, never from `action.member`.
    3. `POST http://<replica>.patroni.data.svc.cluster.local:8008/switchover` with `{"leader": "<leader>", "scheduled_at": "<UTC now + 2 s, ISO 8601 with +00:00>"}`, 5 s timeout. Expect 202.
    4. Confirm: read `/cluster` every 1 s for up to 15 s after sending. Record `switched` (leader changed: new leader and timeline, with stamps), or `no_change`. If at 15 s `scheduled_switchover` is still present, send `DELETE /switchover` to a member and record `cancelled` with its response.
    5. Any non-202, timeout or connection error: record it as `send_failed` with the status, body text and `timed_out`. Never retry within the run. A send that timed out has an unknown outcome until the confirm step reads `/cluster`, so the confirm step runs in every case.
@@ -351,6 +351,14 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
     G. Check 14 preparation (the user takes the screenshot): write docs/evidence/p6/b-check14-howto.txt with the time range covering checks 9 to 13 in UTC, in +08:00 and in epoch ms, and the Grafana URL for panels 13 and 14 over that range.
     H. Stop 2 draft, as Section 6: every check 4 to 15 with evidence path and verdict (check 14 "pending user"); both placeholder sets with n and method; the slow-fault figures labelled kind timings; corrections 14 to 21; and a "for session 4 and phase 7" list (correction 20's field meaning and the history-row rule; D275 with check 9's four not_armed lines; OQ69's bucket staircase and check 11's cap near the 5.0 edge; 20 ms saturating kind, so calibration must pick faults below saturation; the anchor method's 27 s error under drift; clock drift per check; 422 rather than 400; the 503 count and gap length per switchover). Marked DRAFT. Committed. No tag, no push.
     I. At the very end, print one block headed "UNATTENDED RUN SUMMARY": each check's verdict, the commits made, the safe-state readings, and anything that needs the user's decision. The same block at the top of the notes entry.
+
+### 27 Nov 2026, after the Stop 2 draft
+
+22. a. Candidate (D276, clarifies D271): accepted as is. The switchover body carries no candidate; Patroni picks the promoted node at the scheduled time. action.member is the REST endpoint the request was sent to, never the promoted node. Reword 4.2 item 5.2 to say that. Analysis takes the promoted node from action_result.new_leader and the history row, never from action.member. Add this to Stop 2's "for session 4 and phase 7" list.
+    b. recommend mode is dropped (D258). Say so in Stop 2.
+    c. Add a Stop 2 section "Check 11 against check 13 (n = 1 each)": same fault; check 11 (log, the reactive arm) had no failover by Patroni and 1,333 503s over t_s 130.3 to 237.5; check 13 (act 0.4) switched at apply + 18.856 s and had 369 503s over t_s 122.72 to 141.02. State in the same paragraph: one run each, kind timings (D59), a saturating fault (OQ70), and a leader-only fault is the best case for any switchover. Do not draw a conclusion beyond "the mechanism works end to end on kind".
+    d. Replace the "needs the user's decision" items 1, 2 and recommend with the decisions above; keep the push and check 14.
+    Then check 14 and the tag, approved in this order only after the user gives the screenshot's path: copy it to docs/evidence/p6/check8-panels-<UTC date>.png; confirm its time range covers checks 9 to 13 from b-check14-howto.txt and that panels 13 and 14 are both visible (if not, say what is missing and stop); mark check 14 PASS, remove DRAFT, update the summary block, commit; create the annotated tag p6-kind-acceptance on that commit, not pushed; print the push commands.
 
 ## 11. Common mistakes
 

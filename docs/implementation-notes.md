@@ -998,11 +998,10 @@ Safe state (C) at the end: no NetworkChaos; qdisc noqueue on eth0 of patroni-0/1
   control plane log 1.0 kind-placeholder-2, not armed, restart 0; /cluster no
   scheduled_switchover, leader patroni-2 TL 13, patroni-0 and patroni-1 streaming lag 0;
   no pod restarted since the check 5 baseline.
-Needs the user's decision: (1) no `candidate` in the switchover body, so Patroni picks
-  the new leader (check 9: sent to patroni-0, patroni-1 promoted; check 13: sent to
-  patroni-0, patroni-2 promoted); (2) write_p95's c (4.863) is saturated (OQ69);
-  (3) push main and the tag after reading docs/checkpoints/p6-b.md (DRAFT);
-  (4) check 14's screenshot (docs/evidence/p6/b-check14-howto.txt).
+Decided (correction 22): candidate accepted as is (D276: action.member is the endpoint,
+  never the promoted node); write_p95's saturated c kept (OQ69, OQ70); recommend dropped
+  (D258). Still open: push main and the tag after reading docs/checkpoints/p6-b.md;
+  check 14's screenshot (docs/evidence/p6/b-check14-howto.txt).
 ```
 
 Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.

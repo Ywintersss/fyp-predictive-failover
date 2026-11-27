@@ -4,7 +4,7 @@
 user. No tag (`p6-kind-acceptance` waits for the user's confirmation), no push.
 
 Date: 27 Nov 2026. Brief `docs/briefs/CC_Brief_P6_ControlPlane.md` with
-corrections 1 to 21. Every figure in this report is a kind timing and not a
+corrections 1 to 22. Every figure in this report is a kind timing and not a
 measurement (D59). Evidence is in `docs/evidence/p6/b-*` unless a path says
 otherwise; `docs/evidence/` is gitignored, so none of it is committed.
 
@@ -25,19 +25,18 @@ otherwise; `docs/evidence/` is gitignored, so none of it is committed.
   `kind-placeholder-2`, not armed, restart count 0; `/cluster` no
   `scheduled_switchover`, leader patroni-2 on timeline 13, patroni-0 and
   patroni-1 streaming, lag 0. No pod restarted since the check 5 baseline.
-- **Needs the user's decision:**
-  1. The switchover request carries no `candidate` (D271's body), so Patroni
-     picks the new leader: check 9 sent to patroni-0 and patroni-1 won; check
-     13 sent to patroni-0 and patroni-2 won. "Target: the first streaming
-     replica" (4.2 item 5.2) is where the request is sent, not who is
-     promoted. Accept as is, or add `candidate` (a code change, D271
-     amendment).
-  2. `write_p95`'s `c` in `kind-placeholder-2` (4.863) is a saturated value
-     (OQ69). It worked for check 13 at threshold 0.4, but it is not a
-     calibration.
-  3. Push `main` (4 commits plus this draft are local) and the tag, after
-     reading this report.
-  4. Check 14's screenshot.
+- **Decided by the user (correction 22):**
+  1. Candidate (D276, clarifies D271): accepted as is. The switchover body
+     carries no candidate; Patroni picks the promoted node at the scheduled
+     time. `action.member` is the REST endpoint the request was sent to,
+     never the promoted node (check 9: sent to patroni-0, patroni-1 promoted;
+     check 13: sent to patroni-0, patroni-2 promoted).
+  2. `write_p95`'s `c` in `kind-placeholder-2` (4.863) reflects a saturating
+     fault: kept by correction 21 D, recorded under OQ69 and OQ70.
+  3. recommend mode is dropped (D258).
+- **Still open:**
+  1. Push `main` and the tag, after reading this report.
+  2. Check 14's screenshot.
 
 ## 1. Commits
 
@@ -197,7 +196,19 @@ run's clockwatch saw +0.57 s over 420 s): apply to crossing 14.920 s;
 crossing to act 0 (same evaluation); act to promotion 3.936 s; apply to
 promotion 18.856 s.
 
-## 5. Corrections 14 to 21
+## 5. Check 11 against check 13 (n = 1 each)
+
+The same fault in both: a 20 ms egress delay on the Patroni leader
+(patroni-1), no target, 120 s, applied at +120 s of a 300 s steady run.
+Check 11 (mode log, the reactive arm) had no failover by Patroni and 1,333
+503s over `t_s` 130.3 to 237.5, the length of the fault. Check 13 (mode act,
+threshold 0.4) switched at apply + 18.856 s and had 369 503s over `t_s`
+122.72 to 141.02. This is one run each, the figures are kind timings (D59),
+the fault saturates the system (OQ70), and a fault on the leader alone is
+the best case for any switchover. The comparison shows only that the mechanism
+works end to end on kind.
+
+## 6. Corrections 14 to 22
 
 14 `cp-ctl.sh` disarm timeout 45, "disarm unconfirmed", fetch retries.
 15 Check 5 baseline reads; later restarts reported with reasons.
@@ -208,8 +219,13 @@ NetworkChaos stamps on both clocks, drift per check in Stop 2.
 19 Raw output saved before filtering.
 20 `action_result.timeline` meaning; check 9 judged from history.
 21 Unattended run of checks 12, 13, 15 and this draft.
+22 Candidate accepted as is (D276); recommend dropped (D258); the check 11
+against check 13 section; the decision list replaced.
 
-## 6. For session 4 and phase 7
+recommend mode is dropped (D258): `PUT /config` refuses it (check 8, 422)
+and no `/approve` route exists (Stop 1 decision 1).
+
+## 7. For session 4 and phase 7
 
 - **`action_result.timeline` (correction 20)** is the timeline `/cluster`
   showed on the first read with the new leader, which can still be the old
@@ -220,9 +236,14 @@ NetworkChaos stamps on both clocks, drift per check in Stop 2.
 - **D275** (act only while armed) is live: check 9's four idle `skip_gate`
   `not_armed` lines (06:22:07Z to 06:22:23Z, write_p95 fresh, crossed) are
   its evidence; check 13's idle log has no act either.
-- **The request goes to a replica, Patroni picks the candidate.** No
-  `candidate` in D271's body: check 9 member patroni-0, promoted patroni-1;
-  check 13 member patroni-0, promoted patroni-2. Decide before session 4.
+- **Candidate (correction 22, D276, clarifies D271).** The switchover body
+  carries no candidate; Patroni picks the promoted node at the scheduled
+  time. `action.member` is the REST endpoint the request was sent to, never
+  the promoted node (check 9: member patroni-0, promoted patroni-1; check
+  13: member patroni-0, promoted patroni-2). Analysis takes the promoted
+  node from `action_result.new_leader` and the history row, never from
+  `action.member`.
+- **recommend mode is dropped (D258).**
 - **OQ69, write_p95's resolution.** It is a `histogram_quantile` over
   buckets 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5,
   7.5, 10: a staircase, linear inside a bucket. Placeholder 1's `b` sat 0.64
@@ -232,7 +253,7 @@ NetworkChaos stamps on both clocks, drift per check in Stop 2.
 - **20 ms on the leader's egress saturated kind**: 1,333 503s
   (`UPSTREAM_UNAVAILABLE` 1,330) and `in_flight` 191 in check 11; 369 503s
   and `in_flight` 189 in check 13. Calibration must pick faults below
-  saturation.
+  saturation (OQ70).
 - **The anchor method's error under drift**: check 10, seq 62 got `t_s`
   328.46 by anchor, 32.4 s after the previous near-placed line 5 s earlier
   (about 27 s of drift since the start anchor). Prefer near; flag anchor.
