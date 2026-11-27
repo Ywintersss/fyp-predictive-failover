@@ -310,6 +310,13 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
 14. Stop 1 decisions 1 to 3 and 5 to 8 stand. Decision 4 stands in the pod, but cp-ctl.sh disarm gets its own timeout 45, not 20: on EKS one exec can take 4 to 14 s to start, and a disarm after an act waits up to about 16 s. cp-ctl.sh fetch retries up to 3 times, 10 s apart, while status still reports the run armed, then fails. A disarm that timed out on the laptop is followed by one status read and reported as "disarm unconfirmed", not failed, if the pod then shows idle. Add a tests/cp-ctl/ case for each. One commit, before Phase B check 4.
 
+### 27 Nov 2026, after check 4
+
+15. Check 5 gains three reads, saved under docs/evidence/p6/ before check 6 starts.
+    a. The restart count of every pod in every namespace, as the check 5 baseline. For loadgen-0, also its lastState.terminated reason, exitCode and finishedAt, and a second count read 60 s after the first. If finishedAt is later than the start of check 4, or the count rose, stop and report.
+    b. `patronictl history`, saved as the baseline for check 9. Show its last two rows with their timestamps. The user restarted Docker Desktop this morning; say whether the timeline 10 to 11 row matches that time.
+    c. In every later check, any pod restart other than control-plane-0 is reported with its reason. Check 15's rule still judges control-plane-0 only.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
