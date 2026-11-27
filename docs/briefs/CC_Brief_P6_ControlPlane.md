@@ -335,6 +335,10 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
     d. Update the brief's 4.2 item 4 step 6 text by this correction. One commit: `control-plane: act only while armed (D275)`. Do not push.
 19. From check 9 on, save every command's raw output to the evidence file first (tee), then filter. Never filter before saving.
 
+### 27 Nov 2026, after check 9
+
+20. No code change. action_result.timeline is the timeline that /cluster showed on the first read with the new leader, which can still be the old one (check 9: 0.33 s after promotion, timeline 11). Check 9's "new timeline" is judged from patronictl history: one new row, its new leader equal to action_result.new_leader, its time within the 15 s confirm window. Write that field meaning into the notes and into Stop 2's "for session 4 and phase 7" list, with this addition: phase 7 analysis takes the promotion stamp and timeline from the history row, not from action_result. Check 9's verdict is PASS, with this correction named.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
