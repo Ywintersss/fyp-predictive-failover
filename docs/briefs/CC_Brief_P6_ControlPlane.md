@@ -317,6 +317,15 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
     b. `patronictl history`, saved as the baseline for check 9. Show its last two rows with their timestamps. The user restarted Docker Desktop this morning; say whether the timeline 10 to 11 row matches that time.
     c. In every later check, any pod restart other than control-plane-0 is reported with its reason. Check 15's rule still judges control-plane-0 only.
 
+### 27 Nov 2026, after check 6
+
+16. The clock drift is accepted and recorded (D274). From check 7 on:
+    a. At the start and end of every check, record `date -u +%FT%T.%NZ` beside the Date header of one HTTPS response (for example `curl -sI https://www.google.com`), and the clockwatch step count. Report which clock looks right.
+    b. Judge time windows by evaluation count where the control plane's own lines cover them: "within 30 s" = within 6 evaluations, "within 60 s" = within 12. Report the wall-clock figure beside it.
+    c. Stamp every NetworkChaos apply and delete with both wall_ns and the laptop's monotonic ns (`python3 -c 'import time; print(time.time_ns(), time.monotonic_ns())'`). Kind pods share the WSL kernel, so this monotonic clock is the same one as the pod's mono_ns. Check 13's lead time is reported on both clocks.
+    d. Stop 2 lists the drift per check.
+17. For check 7, b for each signal is `statistics.quantiles(values, n=20, method="inclusive")[-1]` over that signal's non-stale window values in check 6's JSONL (stale judged per signal). Report n and min/median/max for each signal, and which wallet histogram bucket write_p95's b falls in. Save the script output in docs/evidence/p6/.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
