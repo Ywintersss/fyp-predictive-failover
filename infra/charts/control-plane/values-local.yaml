@@ -14,11 +14,15 @@ controlPlane:
 
 # P4: kind placeholders. kind-placeholder-0 until Phase B measures b (check 7)
 # and c (check 12). Kind values are never measurements (D59).
+# kind-placeholder-1 (check 7, brief correction 17): b is
+# statistics.quantiles(values, n=20, method="inclusive")[-1] over each signal's
+# non-stale window values in check 6's JSONL (run r-20261127T051410Z-3797;
+# repl_lag n 120, write_p95 n 119). c is 4.3 item 4's (both above 3 * b).
 params:
-  params_id: kind-placeholder-0
+  params_id: kind-placeholder-1
   window_s: 30
-  repl_lag: {b: 0.01, c: 0.2, w: 0.5}
-  write_p95: {b: 0.05, c: 0.25, w: 0.5}
+  repl_lag: {b: 0.005081508333333333, c: 0.2, w: 0.5}
+  write_p95: {b: 0.024355830642518318, c: 0.25, w: 0.5}
 
 storage:
   # kind's local-path class. It does not enforce the size, and its volumes are
