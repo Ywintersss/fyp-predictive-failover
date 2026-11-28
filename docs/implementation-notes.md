@@ -1019,3 +1019,8 @@ Brief corrections 14 to 17 (27 Nov). Evidence in `docs/evidence/p6/b-*`.
 - Check 14 (correction 22): PASS from the user's whole-dashboard screenshot, `docs/evidence/p6/check8-panels-2026-11-27.png` (06:15 to 07:15 UTC, panels 13 and 14 visible). Stop 2 `docs/checkpoints/p6-b.md` final; tag `p6-kind-acceptance`.
 - Correction 23 (decision ID fix; the register wins): clock drift accepted is D276 (was D274 in corrections 16 to 22), act only while armed is D277 (was D275), and no candidate is D263, already decided, clarifying D271's wording (was D276). Relabelled in the brief, these notes and Stop 2; the code comments in `infra/control-plane/` (`loop.py`, `tests/test_loop.py`) still say D275 (no code change approved).
 - Erratum: commit 777f92b's message says D275; the register ID for act only while armed is D277.
+
+## 2026-11-28 · P6 · correction 24 (prep for EKS session 4, offline)
+
+- Tag (24.1): `git ls-remote --tags origin p6-kind-acceptance` was empty (the tag was never pushed), so the local annotated tag was re-created on `3aa372c` with `git tag -f -a`, old message kept, plus "Moved from e30c43f to include correction 23's ID relabel." Not pushed.
+- Step 12 retry (24.2, readiness 7.4): `cp_status_check` in `bootstrap-eks.sh` (its own `>>> cp-status functions` block). A failed `cp-ctl.sh status` gets one more try 10 s later; the mode-log check applies to the try that succeeded; two failures `die`; prints "try N of 2 succeeded". Test `infra/scripts/tests/cp-status/run.sh` (stub `cp-ctl.sh`, fake `sleep`): first-log, fail-then-log, fail-twice, act, fail-then-act. `bootstrap-local.sh` unchanged.

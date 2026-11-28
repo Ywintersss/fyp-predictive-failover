@@ -364,6 +364,47 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
 23. The decision register had already used D274 (Phase A's decisions and correction 14) and D275 (Starlette) before today's IDs were given. The register wins. Relabel everywhere in the brief's Section 10, the notes, docs/checkpoints/p6-s4-readiness.md if written, and the Stop 2 draft: "D274" meaning clock drift accepted -> D276; "D275" meaning act only while armed -> D277; "D276" meaning no candidate -> "D263 (no candidate, already decided), clarifying D271's wording". Add one notes line: "Erratum: commit 777f92b's message says D275; the register ID for act only while armed is D277." Do not rewrite history. Also add to Stop 2's "for session 4" list: EKS session 4 moves to 29 Nov (D278), with 2 Dec as the fallback. One commit. No push.
 
+### 28 Nov 2026, before EKS session 4
+
+24. **Prep for EKS session 4 (D278).** Offline. No docker, kind, kubectl,
+    helm, terraform or AWS calls; never push. Do not touch the control
+    plane code, image, charts, data-layer, db-routing, wallet or loadgen.
+    1. **Tag.** Run `git ls-remote --tags origin p6-kind-acceptance`
+       (read-only).
+       - Empty: re-create the annotated tag on `3aa372c` with
+         `git tag -f -a`, keeping the old message and adding one line:
+         "Moved from e30c43f to include correction 23's ID relabel."
+         Print the push command for the tag alone.
+       - Not empty: leave the tag, say so, and add one notes line:
+         "p6-kind-acceptance (e30c43f) predates correction 23's ID
+         relabel; the accepted code, image and verdicts are unchanged."
+    2. **Bootstrap step 12 retry (readiness 7.4).** In `bootstrap-eks.sh`
+       step 12, if `cp-ctl.sh status` exits non-zero, wait 10 s and try
+       once more. The mode-log check applies to the try that succeeded.
+       Two failures still `die`. Print which try succeeded. Put it in a
+       small function, with a test using a stub `cp-ctl.sh`: fail then
+       succeed; fail twice; succeed with mode `act` (must die).
+       `bootstrap-local.sh` is unchanged.
+    3. **Evidence default (readiness 7.8).** In `lib/aws-lab.sh:74-79`,
+       the default for `FYP_EV_STEP` becomes `p6-s4` (EV_TAG `p6s4`,
+       EV_DIR_NAME `p6-s4`). An exported value still wins. Update any
+       test that expects `p5-s3`. One notes line: each later EKS session
+       changes this default in its own correction (D252 forbids
+       environment prefixes on launches).
+    4. **`eks-run.sh` header (readiness 7.9).** Bring the comment at
+       `:17-20` in line with `ALLOWED`. Comment only.
+    5. **AMI and kernel (read-only, Q1).** From the Terraform roots
+       (read the files only), report with file:line how the node group's
+       image is chosen (ami_type, release_version, a launch template
+       image_id, or an SSM parameter) and whether it can change between
+       sessions. Also report whether the step 16 node record
+       (`docs/evidence/p5-s3/nodes-*.txt`) captures `kernelVersion` and
+       `osImage`; if not, say which read-only command would.
+    6. Every suite passes and `shellcheck` is clean on every script
+       touched. One commit per item (2, 3, 4), the brief text with item 2.
+       Then print `CORR24 DONE <last commit>`, the tag result (item 1),
+       and the item 5 answer in at most 8 lines.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).

@@ -23,7 +23,8 @@
 #       helm install wallet --no-hooks (wallet_install below)
 #   11. Helm release loadgen, --timeout 10m
 #   12. Helm release control-plane, --timeout 10m (D266): mode log, threshold
-#       1.0; cp-ctl.sh status must say so
+#       1.0; cp-ctl.sh status must say so (cp_status_check below: a failed
+#       status read is tried once more 10 s later, P6 correction 24.2)
 #   13. Chaos Mesh 2.8.8                            (chaos-mesh-install.sh, D240:
 #       sha256-checked chart, render check, namespace through eks_apply,
 #       install once, webhook check with a PodChaos that selects no pod)
@@ -260,6 +261,36 @@ wallet_install() { # chart values
 }
 # <<< wallet-hook functions
 
+# >>> cp-status functions (tests/cp-status/run.sh extracts this block)
+#
+# cp_status_check (step 12; P6 readiness 7.4, brief P6 Section 10 correction
+# 24.2). cp-ctl.sh status is one kubectl exec, and on EKS an exec can take 4 to
+# 14 s to start (correction 14), so a first failure right after the rollout
+# gets one more try, CP_STATUS_RETRY_SECONDS later. The mode check applies to
+# the try that succeeded: anything but mode log stops the bootstrap. Two
+# failures stop it too. Prints which try succeeded.
+CP_STATUS_RETRY_SECONDS=10
+cp_status_check() { # path to cp-ctl.sh
+  local ctl="$1" out="" try rc
+  for try in 1 2; do
+    rc=0
+    out="$("${ctl}" status)" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      echo "cp-ctl.sh status: try ${try} of 2 succeeded"
+      echo "control plane: $(jq -c '.body | {mode, threshold, armed, params_id: .params.params_id}' <<< "${out}")"
+      [[ "$(jq -r '.body.mode' <<< "${out}")" == log ]] || die "the control plane is not in mode log after the install"
+      return 0
+    fi
+    echo "cp-ctl.sh status: try ${try} of 2 failed (exit ${rc})${out:+: ${out}}"
+    if [[ "${try}" -eq 1 ]]; then
+      echo "waiting ${CP_STATUS_RETRY_SECONDS} s before the second try"
+      sleep "${CP_STATUS_RETRY_SECONDS}"
+    fi
+  done
+  die "cp-ctl.sh status failed on both tries (last exit ${rc})"
+}
+# <<< cp-status functions
+
 # ---------------------------------------------------------------- 1. checks
 estep "1/18 Checks"
 need_tools aws kubectl helm jq python3 openssl git
@@ -380,9 +411,7 @@ if needs_install control-plane experiment; then
     -f "${CHARTS}/control-plane/values-eks.yaml" --timeout 10m --disable-openapi-validation
 fi
 kubectl -n experiment rollout status statefulset/control-plane --timeout=600s
-CP_STATUS="$("${SCRIPTS}/cp-ctl.sh" status)" || die "cp-ctl.sh status failed: ${CP_STATUS}"
-echo "control plane: $(jq -c '.body | {mode, threshold, armed, params_id: .params.params_id}' <<< "${CP_STATUS}")"
-[[ "$(jq -r '.body.mode' <<< "${CP_STATUS}")" == log ]] || die "the control plane is not in mode log after the install"
+cp_status_check "${SCRIPTS}/cp-ctl.sh"
 
 # ---------------------------------------------------------------- 13. Chaos Mesh
 estep "13/18 Chaos Mesh (chaos-mesh-install.sh)"
