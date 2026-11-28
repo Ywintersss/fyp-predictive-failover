@@ -456,6 +456,50 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
        `qdisc` clean, `check` exits 0. Then print `CORR25 DONE <commit>`
        with the outputs, at most 25 lines. Change nothing else on `fyp`.
 
+### 28 Nov 2026, EKS session 4
+
+26. **Session rules (D252), measured from the lab end time E that I give you.**
+    1. The hard stop is E minus 45 min. No run starts after it, and a running one is stopped. Then do the exports (item 29.12).
+    2. `eks-down.sh` must start by E minus 25 min. Tell me at the hard stop, and again at E minus 30 min, even if exports are still running.
+    3. The bootstrap is budgeted at 25 min (readiness estimate 905 to 1,470 s). If it is still running at 25 min, tell me, and again at 35 min. Do not stop it.
+    4. The copy-out gate: every run's copy-out must finish within 25 min with every integrity check passing. If one doesn't, stop running, export what is local, and tell me to run `eks-down.sh`.
+    5. Run rule: let C be run L's copy-out wall time in minutes (use 2 until run L has finished). A 300 s run starts only if at least 15 + C min remain before the hard stop; a 600 s run only if 20 + C min remain.
+    6. If I renew the lab, I send `NEW E <time>`. Recompute every time from the new E and tell me the new hard stop and teardown times.
+    7. `COPY_WORKERS` is 6 on EKS (correction 46 of the P5-S3 brief).
+    8. You never run `terraform`, `eks-up.sh` or `eks-down.sh`, never change AWS, and never push.
+
+27. **Permissions.** The allow rule `Bash(infra/scripts/eks-run.sh loadgen-run.sh:*)` is in place. Launch every run as the bare command from the repository root, with `--cp-arm` as the first argument after `loadgen-run.sh` (correction 25.3), with no `cd` and no environment prefix. The evidence step defaults to `p6-s4` (correction 24.3). If a launch is still refused, stop and tell me. Don't try another form of the command, and don't change any permission setting.
+
+28. **How to read this session's records** (Stop 2 section 7 and readiness section 6).
+    1. The promoted node and the new timeline come from the `patronictl history` row, never from `action.member` or `action_result.timeline` (corrections 20 and 22).
+    2. Set `act` only while idle, before the arm. After the disarm, expect `skip_gate` `not_armed` idle lines; an idle `act` line is a failure (D277). Run `cp-ctl.sh config log 1.0` straight after every act run.
+    3. `recommend` is never set or tested (refused with 422). Expect 422 for refused config and 409 while armed.
+    4. **Disarm over the link (readiness section 5).** After an act run, the exec can be cut at 9 to 17 s while the pod waits up to about 16 s for its confirm. If `cp-ctl.sh disarm` exits non-zero with any code other than 124: run `cp-ctl.sh status` once. Idle means "disarm unconfirmed (link)", not a failure. Still armed means wait 20 s and read once more; still armed after that, stop and tell me. Either way the run's verdicts stand, and the line "6b. control plane disarm FAILED" is reported, not counted.
+    5. Clocks: on EKS the laptop's clock is not the cluster's. The laptop's stamps (including `netchaos.sh`'s) are wall-clock cross-checks only. Monotonic figures come from the control plane's `mono_ns` and loadgen's `t_s` (both on the instruments node); Patroni's from the db nodes' wall clocks; drift from `node-clock-check.sh`. Prefer `near` placement; flag every `anchor` line and never judge a time on one.
+    6. `write_p95` (OQ69, item 110): report which wallet histogram bucket each median falls in; never read movement within a bucket as a signal.
+    7. Every run with a fault or a switchover: report the 503 count, their `t_s` range, the longest gap between acks, and the largest `in_flight`.
+    8. Every figure is EKS, n = 1 per setting. The params are `eks-uncalibrated` placeholders, so judge the smoke on raw signal values, not on the score.
+
+29. **Session runs, approved in advance, in order.** Read-only `kubectl`, `helm` and `aws` calls need no approval. No Grafana port-forward: dashboard evidence comes from `prom-export.sh` (D257).
+    1. Read-only step 1 checks, and `kubectl get nodes -o wide` saved to the evidence folder (kernel version and OS image of every node; compare with P5-S3's `6.18.62-127.179.amzn2023`, given correction 24.5's answer).
+    2. `bootstrap-eks.sh`. If it dies, one rerun is approved, if item 26.5 still allows a 600 s run after it.
+    3. Through `eks-run.sh`: `node-clock-check.sh pre-runs`, `link-probe.sh` (information only), `patroni-config.sh C3` (D254, D267; every reading must agree), `cp-ctl.sh status` (must show `log`, 1.0, `eks-uncalibrated`).
+    4. **Q1, step 1 (read-only):** `netchaos.sh kernel-check <node>` for each of the three db nodes.
+    5. **Run L, steady in log mode:** `loadgen-run.sh --cp-arm steady 600` at `log` 1.0. Judged: every step 2 verdict, `STABLE: PASS`, `ROWS BY ID: PASS`; at least 114 lines in the run's JSONL; both signals present on every line after the first 30 s from the first transfer. Report each signal's n, min, median, p95 and max (window values, non-stale). Its copy-out sets C.
+    6. **Run F5, Q1's real test and the first smoke:** `loadgen-run.sh --cp-arm steady 300` at `log` 1.0. At `t_s` 120: `netchaos.sh apply 5 120` on the leader, `netchaos.sh qdisc <leader>` within 30 s of the apply, and `netchaos.sh delete <name>` after the run ends. Judged:
+       - **Q1:** netem line present (YES); apply accepted but no netem line, or chaos-daemon logs a `tc` error (NO, blocked: save the chaos-daemon log lines for the injection); the object refused (report as is). Q1 NO means: delete, skip runs F10 and F20, and go on with run T.
+       - **Smoke:** each signal's median before (`t_s` 30 to 120), during (from 6 evaluations after the apply to the delete) and after; whether each stays above run L's p95 for at least 6 consecutive evaluations; whether both fall back within 12 evaluations after the fault's end.
+       - `ROWS BY ID: PASS` and data loss 0 must hold. `STABLE` may fail under a fault: record it, don't count it. Any failover by Patroni during the fault: report it with its history row.
+    7. **Run F10:** as F5 with `apply 10 120`. Only after Q1 YES.
+    8. **Run T, forced trigger (optional, item 26.5):** `cp-ctl.sh config act 0.0` while idle; `loadgen-run.sh --cp-arm steady 300`; then `cp-ctl.sh config log 1.0`. Judged as kind's check 9: exactly one `act` line with `http_status` 202, one `action_result` `switched`, exactly one new `patronictl history` row, later crossings `skip_latched`, `ROWS BY ID: PASS`, data loss 0, money conserved; `STABLE` expected to fail, not counted. Report the act line's `t_s` against the promotion on `t_s`, and the 503s (28.7).
+    9. **Run F20, only on my word:** as F5 with `apply 20 120`, only if F5 and F10 moved neither signal, and only if I send `F20 GO`.
+    10. If the bootstrap ends with less than 60 min before the hard stop, run F5 before L, then L, then stop adding runs.
+    11. After each run with a fault: `netchaos.sh check` must exit 0 before the next run starts.
+    12. Exports: `prom-export.sh p6-s4 <first run start> <last run end>` (control plane series included), then `node-clock-check.sh post-runs`.
+    13. **Safe state before teardown:** `netchaos.sh check` exits 0; the control plane disarmed at `log` 1.0 (`cp-ctl.sh status`); no `scheduled_switchover` in `/cluster`. Then tell me to run `eks-down.sh`.
+
+30. **Never, in this session:** `modprobe` or any module load on a node (preloading is a node change that needs a decision first); editing a running NetworkChaos; a second apply after a reset (correction 25.1); a fault other than those in item 29; any change to the control plane's params, image or chart; `recommend`; any docker or kind command (if one seems needed, stop and ask; the Docker rule in brief Section 9 applies word for word).
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
