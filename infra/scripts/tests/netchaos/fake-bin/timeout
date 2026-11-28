@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake timeout for tests/netchaos/run.sh: logs "timeout <secs>" to $NC_LOG
+# and runs the command without a limit. Exit status is the command's, so a fake
+# kubectl that exits 124 stands for an exec the real timeout killed.
+echo "timeout $1" >> "${NC_LOG}"
+shift
+exec "$@"

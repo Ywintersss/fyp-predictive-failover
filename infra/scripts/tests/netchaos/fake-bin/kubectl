@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/netchaos/run.sh. Logs every call (one line, args
+# joined by spaces) to $NC_LOG and answers from the scenario directory $NC_SCEN:
+#   server         the API server URL for `config view`
+#   leader         patroni-<n>, "none" (no leader in /cluster) or "down" (no member answers)
+#   objects/       one <name>.json per NetworkChaos that exists
+#   create_mode    ok | fail-absent | fail-exists | timeout-exists (default ok)
+#   inject         yes | failed | no (default yes): the status written on create
+#   gone_after     reads of a deleted object before it disappears (default 2)
+#   list_fail      how many `get networkchaos -A` reads fail first (default 0)
+#   qdisc_force    if present, the qdisc line every qdisc read prints
+set -uo pipefail
+S="${NC_SCEN}"
+echo "$*" >> "${NC_LOG}"
+mkdir -p "${S}/objects"
+args=" $* "
+val() { if [[ -f "${S}/$1" ]]; then cat "${S}/$1"; else echo "$2"; fi; }
+
+obj_exists() { [[ -f "${S}/objects/$1.json" ]]; }
+# A deleted object disappears after gone_after reads.
+tick_gone() {
+  local f="${S}/objects/$1.gone" n
+  [[ -f "${f}" ]] || return 0
+  n="$(cat "${f}")"
+  if (( n <= 1 )); then rm -f "${S}/objects/$1.json" "${f}"; else echo $(( n - 1 )) > "${f}"; fi
+}
+
+case "${args}" in
+  *" config current-context "*) echo kind-fyp; exit 0 ;;
+  *" config view "*) val server "https://127.0.0.1:37191"; exit 0 ;;
+  *" get networkchaos -A -o json "*)
+    n="$(val list_fail 0)"
+    if (( n > 0 )); then echo $(( n - 1 )) > "${S}/list_fail"; echo "Unable to connect to the server: EOF" >&2; exit 1; fi
+    shopt -s nullglob
+    files=("${S}"/objects/*.json)
+    if [[ ${#files[@]} -eq 0 ]]; then echo '{"items": []}'; else jq -s '{items: .}' "${files[@]}"; fi
+    exit 0 ;;
+  *" get --raw /api/v1/namespaces/data/pods/"*":8008/proxy/cluster "*)
+    l="$(val leader patroni-1)"
+    [[ "${l}" == down ]] && { echo "Error from server (ServiceUnavailable)" >&2; exit 1; }
+    jq -n --arg l "${l}" '{members: [range(3) | "patroni-\(.)" | {name: ., role: (if . == $l then "leader" else "replica" end), state: (if . == $l then "running" else "streaming" end)}]}'
+    exit 0 ;;
+  *" create "*)
+    file="${*: -1}"
+    cp "${file}" "${S}/created.yaml"
+    name="$(sed -n 's/^  name: //p' "${file}")"
+    target="$(sed -n 's/^        - //p' "${file}")"
+    mode="$(val create_mode ok)"
+    if [[ "${mode}" != fail-absent ]]; then
+      case "$(val inject yes)" in
+        yes)    ev='[{"type": "Succeeded", "operation": "Apply", "timestamp": "2026-11-28T10:00:01Z"}]' ;;
+        failed) ev='[{"type": "Failed", "operation": "Apply", "timestamp": "2026-11-28T10:00:01Z", "message": "Specified qdisc not found"}]' ;;
+        *)      ev='[]' ;;
+      esac
+      jq -n --arg n "${name}" --arg t "${target}" --argjson ev "${ev}" \
+        '{metadata: {name: $n, namespace: "data", creationTimestamp: "2026-11-28T10:00:00Z"},
+          spec: {action: "delay", delay: {latency: "5ms"}, duration: "30s", selector: {pods: {data: [$t]}}},
+          status: {conditions: [{type: "AllInjected", status: "True"}],
+                   experiment: {containerRecords: [{id: "data/\($t)", phase: "Injected", injectedCount: 1, recoveredCount: 0, selectorKey: ".", events: $ev}]}}}' \
+        > "${S}/objects/${name}.json"
+    fi
+    case "${mode}" in
+      ok) echo "networkchaos.chaos-mesh.org/${name} created"; exit 0 ;;
+      fail-absent|fail-exists) echo "Error from server (InternalError): failed calling webhook" >&2; exit 1 ;;
+      timeout-exists) exit 124 ;;
+    esac ;;
+  *" -n data get networkchaos "*" --ignore-not-found -o name "*)
+    name="$(awk '{for (i = 1; i <= NF; i++) if ($i == "networkchaos") print $(i + 1)}' <<< "$*")"
+    tick_gone "${name}"
+    obj_exists "${name}" && echo "networkchaos.chaos-mesh.org/${name}"
+    exit 0 ;;
+  *" -n data get networkchaos "*" -o json "*)
+    name="$(awk '{for (i = 1; i <= NF; i++) if ($i == "networkchaos") print $(i + 1)}' <<< "$*")"
+    if obj_exists "${name}"; then cat "${S}/objects/${name}.json"; exit 0; fi
+    [[ "${args}" == *" --ignore-not-found "* ]] && exit 0
+    echo "Error from server (NotFound): networkchaos \"${name}\" not found" >&2; exit 1 ;;
+  *" -n data delete networkchaos "*)
+    name="$(awk '{for (i = 1; i <= NF; i++) if ($i == "networkchaos") print $(i + 1)}' <<< "$*")"
+    obj_exists "${name}" || { echo "Error from server (NotFound)" >&2; exit 1; }
+    val gone_after 2 > "${S}/objects/${name}.gone"
+    echo "networkchaos.chaos-mesh.org \"${name}\" deleted from data namespace"; exit 0 ;;
+  *" -n data get pod patroni-"*" -o json "*)
+    pod="$(awk '{for (i = 1; i <= NF; i++) if ($i == "pod") print $(i + 1)}' <<< "$*")"
+    jq -n --arg p "${pod}" --arg c "$(printf '%064d' 7)" \
+      '{spec: {nodeName: "node-\($p)"}, status: {containerStatuses: [{name: "patroni", containerID: "containerd://\($c)"}]}}'
+    exit 0 ;;
+  *" -n chaos-mesh get pods -l app.kubernetes.io/component=chaos-daemon "*) echo chaos-daemon-x1; exit 0 ;;
+  *" -n chaos-mesh exec chaos-daemon-x1 -c chaos-daemon -- sh -c "*)
+    last="${*: -1}"
+    if [[ "${last}" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "pid1 1013 comm patroni"
+      shopt -s nullglob
+      live=("${S}"/objects/*.json)
+      if [[ -f "${S}/qdisc_force" ]]; then cat "${S}/qdisc_force"
+      elif [[ ${#live[@]} -gt 0 ]]; then echo "qdisc netem 1: root refcnt 17 limit 1000 delay 5ms"
+      else echo "qdisc noqueue 0: root refcnt 2 "; fi
+    else
+      printf '%s\n' '$ grep sch_netem /proc/modules' 'rc=1' '$ cat /proc/sys/kernel/modprobe' '/sbin/modprobe' 'rc=0' \
+        '$ nsenter -t 1 -m -- modprobe -n -v sch_netem' 'insmod /lib/modules/6.18.62/kernel/net/sched/sch_netem.ko.zst' 'rc=0' 'kernel=6.18.62'
+    fi
+    exit 0 ;;
+esac
+echo "fake kubectl: unhandled: $*" >&2
+exit 99

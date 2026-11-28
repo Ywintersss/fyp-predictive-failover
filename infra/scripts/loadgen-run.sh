@@ -112,8 +112,9 @@
 # time on a 12 MB run (21 Nov).
 #
 # Usage (from anywhere inside the repo):
-#   infra/scripts/loadgen-run.sh steady|switchover|crash [SECONDS]
-#   infra/scripts/loadgen-run.sh --finish EV_PREFIX
+#   infra/scripts/loadgen-run.sh [--cp-arm] steady|switchover|crash [SECONDS]
+#   infra/scripts/loadgen-run.sh [--cp-arm] --finish EV_PREFIX
+# (--cp-arm, first only: the same as CP_ARM=1.)
 set -euo pipefail
 
 CLUSTER="fyp"
@@ -129,10 +130,17 @@ POLL_S=2
 EV_TAG="${EV_TAG:-p4s7}"   # evidence prefix; eks-run.sh sets p5s3
 [[ "${EV_TAG}" =~ ^[a-z0-9]+$ ]] || { echo "ERROR: EV_TAG must be lower-case letters and digits, got '${EV_TAG}'" >&2; exit 2; }
 readonly EV_TAG
+# >>> cp-arm argument (tests/cp-hook/run.sh extracts this block)
 # The control plane hook (brief P6 4.6 item 4, P3): CP_ARM=1 arms the control
-# plane for this run; unset or 0 changes nothing.
+# plane for this run; unset or 0 changes nothing. --cp-arm as the first
+# argument means exactly what CP_ARM=1 means (brief P6 Section 10 correction
+# 25.3): under D252's bare-command rule a launch carries no environment
+# prefix, so `eks-run.sh loadgen-run.sh --cp-arm steady 300` matches the allow
+# rule as it stands. CP_ARM=1 keeps working.
 CP_ARM="${CP_ARM:-0}"
 [[ "${CP_ARM}" =~ ^[01]$ ]] || { echo "ERROR: CP_ARM must be 0 or 1, got '${CP_ARM}'" >&2; exit 2; }
+if [[ "${1:-}" == --cp-arm ]]; then CP_ARM=1; shift; fi
+# <<< cp-arm argument
 ENVIRONMENT=kind; [[ "${FYP_TARGET:-}" == eks ]] && ENVIRONMENT=eks
 # Copy-out workers (correction 46): 6 on EKS, where both copy-outs of 24 Nov
 # used 6 and both probes recommended it; kind keeps fetch_run's default of 4.

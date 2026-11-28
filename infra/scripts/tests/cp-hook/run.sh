@@ -18,6 +18,13 @@
 #   fetch-fails  a failed fetch: no issue_time call, non-zero
 #   call sites   every hook call is under CP_ARM == 1, a failed arm stops loadgen
 #                and dies, CP_ARM accepts only 0 and 1
+#   --cp-arm     the `# >>> cp-arm argument` block (correction 25.3): no flag
+#                and no CP_ARM gives 0 with the arguments unchanged; --cp-arm
+#                first gives 1 and is shifted off; CP_ARM=1 still gives 1;
+#                both together give 1; --cp-arm anywhere but first is left in
+#                place (then refused by the script); CP_ARM=2 exits 2. And the
+#                script itself: --cp-arm with a bad mode is usage (exit 2),
+#                --cp-arm steady 0 dies on SECONDS, both before any cluster call
 #
 # Exit: 0 all pass; 1 a case failed; 2 the block could not be cut out.
 # Usage: infra/scripts/tests/cp-hook/run.sh
@@ -134,6 +141,40 @@ done <<< "${calls}"
 check "calls inside an 'if CP_ARM == 1' block" "${guarded}" 4
 check "a failed arm stops loadgen" "$(grep -c 'exec "${POD}" -- loadgen stop >/dev/null 2>&1 || true' "${SRC}")" 1
 check "CP_ARM only 0 or 1" "$(grep -c '^\[\[ "${CP_ARM}" =~ \^\[01\]\$ \]\]' "${SRC}")" 1
+
+CASE="--cp-arm"
+sed -n '/^# >>> cp-arm argument/,/^# <<< cp-arm argument/p' "${SRC}" > "${TMP}/cparm.sh"
+check "block cut out" "$(grep -c '^if \[\[ "\${1:-}" == --cp-arm \]\]; then CP_ARM=1; shift; fi$' "${TMP}/cparm.sh")" 1
+parse() { # [env...] -- args...: prints "CP_ARM=<v> args=<rest>" or the exit code
+  local envs=()
+  while [[ "$1" != -- ]]; do envs+=("$1"); shift; done; shift
+  env -u CP_ARM "${envs[@]}" bash -c 'set -euo pipefail; blk="$1"; shift; source "${blk}"; echo "CP_ARM=${CP_ARM} args=$*"' _ "${TMP}/cparm.sh" "$@" 2>/dev/null \
+    || echo "exit $?"
+}
+check "no flag, no CP_ARM"     "$(parse -- steady 300)"                    "CP_ARM=0 args=steady 300"
+check "--cp-arm first"         "$(parse -- --cp-arm steady 300)"           "CP_ARM=1 args=steady 300"
+check "CP_ARM=1"               "$(parse CP_ARM=1 -- steady 300)"           "CP_ARM=1 args=steady 300"
+check "CP_ARM=0 and --cp-arm"  "$(parse CP_ARM=0 -- --cp-arm crash)"       "CP_ARM=1 args=crash"
+check "CP_ARM=1 and --cp-arm"  "$(parse CP_ARM=1 -- --cp-arm --finish x)"  "CP_ARM=1 args=--finish x"
+check "--cp-arm not first"     "$(parse -- steady --cp-arm)"               "CP_ARM=0 args=steady --cp-arm"
+check "no arguments"           "$(parse --)"                               "CP_ARM=0 args="
+check "CP_ARM=2"               "$(parse CP_ARM=2 -- --cp-arm steady)"      "exit 2"
+mkdir -p "${TMP}/nokube"
+for t in kubectl kind; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/nokube.log"; exit 1\n' "${t}" "${TMP}" > "${TMP}/nokube/${t}"
+  chmod +x "${TMP}/nokube/${t}"
+done
+set +e
+env -u CP_ARM PATH="${TMP}/nokube:${PATH}" "${SRC}" --cp-arm nope > "${TMP}/u.out" 2>&1; rc=$?
+set -e
+check "--cp-arm nope: usage exit"  "${rc}" 2
+check "--cp-arm nope: usage text"  "$(grep -c '^usage:' "${TMP}/u.out")" 1
+set +e
+env -u CP_ARM PATH="${TMP}/nokube:${PATH}" "${SRC}" --cp-arm steady 0 > "${TMP}/s.out" 2>&1; rc=$?
+set -e
+check "--cp-arm steady 0: exit"    "${rc}" 1
+check "--cp-arm steady 0: message" "$(grep -c 'SECONDS must be a positive whole number' "${TMP}/s.out")" 1
+check "no kubectl or kind call"    "$( [[ -f "${TMP}/nokube.log" ]] && grep -c . "${TMP}/nokube.log" || echo 0)" 0
 
 if [[ "${fail}" -eq 0 ]]; then echo "CP HOOK: ALL PASS"; else echo "CP HOOK: FAIL"; fi
 exit "${fail}"

@@ -405,6 +405,57 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
        Then print `CORR24 DONE <last commit>`, the tag result (item 1),
        and the item 5 answer in at most 8 lines.
 
+25. **`netchaos.sh` and `--cp-arm` for EKS session 4.** Session 4 must
+    apply delay faults on EKS, and `eks-run.sh` only runs listed scripts.
+    This correction authorises a new script and one live test on `fyp`
+    (Section 3's Chaos Mesh scope is widened for that test only).
+    1. **`infra/scripts/netchaos.sh`**, with D225's `FYP_TARGET` switch
+       and the same context refusals as the other scripts.
+       - `kernel-check <node>` (read-only, Q1): one exec into that node's
+         chaos-daemon: `grep sch_netem /proc/modules;
+         cat /proc/sys/kernel/modprobe;
+         nsenter -t 1 -m -- modprobe -n -v sch_netem`. It prints all
+         three and never loads anything.
+       - `apply <latency_ms> <duration_s>`: find the leader the way
+         `freeze-kill.sh` does (cite file:line). Generate a manifest of
+         check 11's shape (`action: delay`, `direction: to`, no `target`,
+         the leader pod alone, mode `one`) named
+         `<ev_tag>-delay-<ms>ms-<UTC>` into the evidence folder, and
+         apply it. Refuse if any NetworkChaos exists cluster-wide, if
+         latency is outside 1 to 50 ms, or if duration is outside 30 to
+         300 s. Stamp `wall_ns` and monotonic ns before and after the
+         call. If the apply call fails or times out, read back whether
+         the object exists before doing anything else, and never apply
+         a second time. Then record the object's creationTimestamp and
+         the injection time from its status (confirm which field
+         Chaos Mesh 2.8.8 uses, file or doc reference).
+       - `qdisc <pod>` (read-only): the same read as check 11's (cite
+         the evidence file), printing the pod's qdisc line.
+       - `delete <name>`: delete, stamp, wait up to 60 s until the object
+         is gone, then run `qdisc` on its target pod and show no netem.
+       - `check` (read-only): list every NetworkChaos. Exit 0 only if
+         there are none.
+       - Every kubectl call is short and wrapped in `timeout 20`; reads
+         retry up to 3 times, 10 s apart (item 97).
+    2. Add `netchaos.sh` to `eks-run.sh`'s `ALLOWED` list and header.
+    3. **`loadgen-run.sh --cp-arm`** as the first argument means exactly
+       what `CP_ARM=1` means. `CP_ARM=1` keeps working. Reason: D252's
+       bare-command rule, so a launch matches the allow rule
+       `Bash(infra/scripts/eks-run.sh loadgen-run.sh:*)` with no
+       environment prefix. Without either, output is unchanged.
+    4. Tests with a fake `kubectl`: each refusal; the generated manifest
+       (golden file); an apply reset that reads back the object and does
+       not apply again; delete waiting, then a clean qdisc; `check` with
+       0 and 1 objects; `--cp-arm` parsing. `shellcheck` clean. Every
+       existing suite passes.
+    5. **One live test on `fyp`, after the tests pass, approved by the
+       user by name.** Docker rule first (brief Section 9, word for
+       word). With the control plane idle in `log` 1.0 and no load:
+       `netchaos.sh kernel-check fyp-worker` (or the leader's node),
+       `apply 5 30`, `qdisc <leader>` shows netem 5ms, `delete <name>`,
+       `qdisc` clean, `check` exits 0. Then print `CORR25 DONE <commit>`
+       with the outputs, at most 25 lines. Change nothing else on `fyp`.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).

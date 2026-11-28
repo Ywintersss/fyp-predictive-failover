@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake sleep for tests/netchaos/run.sh: logs "sleep <secs>" to $NC_LOG, returns at once.
+echo "sleep $*" >> "${NC_LOG}"

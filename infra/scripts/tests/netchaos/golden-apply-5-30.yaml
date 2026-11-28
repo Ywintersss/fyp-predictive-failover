@@ -1,0 +1,19 @@
+# netchaos.sh apply 5 30 (brief P6 Section 10 correction 25): delay fault on the
+# Patroni leader read from /cluster: patroni-1. Egress delay, all of the pod's traffic
+# (no target), for 30 s; check 11's shape with mode one. Created once.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: t25-delay-5ms-<utc>
+  namespace: data
+spec:
+  action: delay
+  mode: one
+  selector:
+    pods:
+      data:
+        - patroni-1
+  delay:
+    latency: "5ms"
+  direction: to
+  duration: "30s"
