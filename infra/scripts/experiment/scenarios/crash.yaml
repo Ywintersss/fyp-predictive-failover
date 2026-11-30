@@ -1,0 +1,14 @@
+# Phase 5's crash fault (brief 4.1): freeze-then-kill of the target at 120 s.
+# Driven through loadgen-run.sh's own crash mode, unchanged: it freezes at
+# FAULT_AFTER_S (120, fixed there) and kills ttl + 10 s after the confirmed
+# freeze (D237), so offset_s must be 120.
+name: crash
+length_s: 300
+load_profile: steady
+rate_per_s: 50
+mix: 70/30
+seed: 20261105
+fault_count: 1
+fault_1_type: crash
+fault_1_target: target
+fault_1_offset_s: 120

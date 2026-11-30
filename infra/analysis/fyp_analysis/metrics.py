@@ -8,7 +8,8 @@ MTTR starts at the first transfer non-ack sent at or after freeze_before, and
 its disruption window starts at the last transfer acknowledged (done) before
 freeze_before.
 
-- crash (injection is freeze_before): compute() is called exactly as phase 5
+- crash (injection is freeze_before, and the target was killed): compute()
+  is called exactly as phase 5
   did (loadgen-run.sh:930), with the issuer's stamps and the promotion and
   rejoin on t_s, so D254's figures reproduce to the millisecond. See
   _crash_issue().
@@ -24,6 +25,8 @@ freeze_before.
            last ack done before it ("the last acknowledgement before the first
            failed transfer"). With Fe as the anchor this differs from
            compute()'s own start, because failures begin well after injection.
+  blip (a freeze, a thaw, no kill) is not crash: with no promotion it has no
+  recovery end point; with one, it goes through the wrapper.
   compute()'s status and notes speak of a freeze; for wrapped runs they are
   kept under "fault_timing" and the definitions used are named in "method".
 
@@ -108,7 +111,7 @@ def metrics(run: Run, inj: Injection | None, out: dict[str, Any]) -> dict[str, A
     if not inj.judged:
         return {**res, "method": None, "reason": "injection placed by the anchor: not judged (rule 6.2)"}
     promo = out.get("promotion_t_s")
-    if inj.source.startswith("freeze_before"):
+    if inj.source.startswith("freeze_before") and "kill_before" in run.freeze:
         issue = _crash_issue(run, out)
         method = "crash: fault_timing.compute exactly as phase 5 (D254)"
         ff = None

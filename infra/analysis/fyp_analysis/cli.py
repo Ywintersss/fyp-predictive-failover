@@ -53,6 +53,11 @@ def analyse(
         "lines": len(run.lines),
         "lines_by_t_s_method": _count(run.lines),
         "scenario": run.scenario,
+        "freeze": {
+            k: run.fault_kv.get(k) for k in ("kind", "role_at_freeze", "target_pod", "fault_leader", "exit_code")
+        }
+        if run.fault_kv
+        else None,
         "missing": run.missing,
         "injection": inj.to_dict() if inj else None,
         "outcome": out,

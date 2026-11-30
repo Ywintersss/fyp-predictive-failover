@@ -1,0 +1,13 @@
+# A freeze of the target for 8 s at 120 s, then a thaw, no kill (brief 4.1).
+# Timed as crash mode times its freeze: 120 s after the run starts.
+name: blip
+length_s: 300
+load_profile: steady
+rate_per_s: 50
+mix: 70/30
+seed: 20261105
+fault_count: 1
+fault_1_type: blip
+fault_1_target: target
+fault_1_offset_s: 120
+fault_1_freeze_s: 8

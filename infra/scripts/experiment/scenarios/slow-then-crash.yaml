@@ -1,0 +1,19 @@
+# The compound scenario (D308, brief 4.1): Fe, 5 ms on all of the target's
+# egress from about 120 s, lasting to the end of the run (120 + 180 = 300);
+# then freeze-then-kill of the same pod 45 s after the watcher's netem-seen
+# stamp, killing ttl + 10 s after the confirmed freeze.
+name: slow-then-crash
+length_s: 300
+load_profile: steady
+rate_per_s: 50
+mix: 70/30
+seed: 20261105
+fault_count: 2
+fault_1_type: netchaos-delay
+fault_1_target: target
+fault_1_latency_ms: 5
+fault_1_offset_s: 120
+fault_1_duration_s: 180
+fault_2_type: freeze-after-netem
+fault_2_target: target
+fault_2_after_netem_s: 45

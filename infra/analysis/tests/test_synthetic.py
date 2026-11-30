@@ -5,6 +5,7 @@ injection; a missing lock line; an anchor-only stamp; no watcher stamp."""
 from __future__ import annotations
 
 import pytest
+from conftest import wall_at  # noqa: E402
 
 from fyp_analysis import validity
 from fyp_analysis.injection import inject
@@ -260,3 +261,49 @@ def test_treatment_run_gets_no_d300_outcome(synth):
     assert "reference runs only" in out["reason"]
     m = metrics(run, inj, out)
     assert m["method"].startswith("wrapped") and m["mttr_s"] == pytest.approx(148.01 - 145.01, abs=1e-6)
+
+
+def test_blip_is_not_the_crash_method(synth):
+    """A blip (freeze, thaw, no kill, no promotion): injection is freeze_before;
+    the D254 crash method needs a kill, so there is no MTTR."""
+    s = synth(fail=((120.0, 128.0),))
+    (s.dir / "issuer.txt").write_text(
+        f"kind=blip\ntarget_pod=patroni-0\nrole_at_freeze=primary\nfreeze_wall_ns_before={wall_at(120.0)}\n"
+        f"freeze_confirmed_wall_ns={wall_at(120.004)}\nthaw_wall_ns_before={wall_at(128.0)}\n"
+        f"thaw_confirmed_wall_ns={wall_at(128.01)}\nexit_code=0\n"
+    )
+    (s.dir / "scenario.yaml").write_text("name: blip\n")
+    s.patroni([(5, "patroni-0", 60.0)])
+    run = load_run(s.dir)
+    inj = inject(run)
+    assert inj.source.startswith("freeze_before") and "thaw_confirmed" in run.freeze
+    out = outcome(run, inj)
+    assert out["outcome"] == "mis-sized" and out["failed_transfers_in_window"] == 160  # 8 s x 20/s, floor 0
+    m = metrics(run, inj, out)
+    assert m["mttr_s"] is None and "no promotion" in m["reason"]
+
+
+def test_slow_then_crash_injection_is_the_netem_stamp(synth):
+    """D308: injection is the slow fault (netem-seen), not the freeze 45 s
+    later; metrics go through the wrapper (the anchor is not a freeze)."""
+    s = synth(fail=((168.0, 190.0),))
+    s.netchaos(leader="patroni-0", event_t_s=120.0)
+    stamps = (
+        f"kind=watch-freeze\nnetem_seen_wall_ns={wall_at(120.3)}\nrole_at_freeze=primary\n"
+        f"freeze_wall_ns_before={wall_at(165.3)}\nfreeze_confirmed_wall_ns={wall_at(165.304)}\n"
+        f"kill_wall_ns_before={wall_at(195.3)}\nkill_rc=0\npid_gone_wall_ns={wall_at(195.5)}\nexit_code=0\n"
+    )
+    (s.dir / "issuer.txt").write_text(stamps)
+    (s.dir / "netem-seen.txt").write_text(stamps)
+    (s.dir / "scenario.yaml").write_text("name: slow-then-crash\n")
+    s.patroni([(4, "patroni-1", 188.0)], locks=[("patroni-1", 187.97)])
+    run = load_run(s.dir)
+    inj = inject(run)
+    assert inj.source.startswith("netem-seen") and inj.t_s == pytest.approx(120.3, abs=1e-6)
+    assert "freeze_before" in run.freeze and "kill_before" in run.freeze
+    out = outcome(run, inj)
+    assert out["outcome"] == "failed" and out["promoted_member"] == "patroni-1"
+    m = metrics(run, inj, out)
+    assert m["method"].startswith("wrapped")
+    assert m["first_failed_transfer"]["sent_t_s"] == pytest.approx(168.0, abs=1e-6)
+    assert m["mttr_s"] == pytest.approx(190.01 - 168.01, abs=1e-6)

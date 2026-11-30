@@ -11,9 +11,31 @@
         the parameter set in a `cp-ctl.sh status` answer ({"body": {"params":
         ...}}): prints the same two lines.
 
+    python3 -I scenario.py state-set <state> db|config <what> <mono_ns> <wall> <boot_id>
+        records the last database change (a switchover, a NetworkChaos apply
+        or delete, a freeze, thaw or kill) or the last control plane config
+        change in the harness's state file (key=value; a new boot id clears it).
+    python3 -I scenario.py quiet <quiet_s> <state> <boot_id> <now_mono_ns> <history_age_s|"">
+        the quiet window (P7 brief correction 3, D312 item 6): wait_s =
+        quiet_s minus the younger of the last database change's age and the
+        last patronictl history row's age, at least 0; quiet_s in full when
+        neither is known. A config change does not restart the window: its
+        age is printed (config_age_s, config_what) and never used.
+
 A scenario file is flat `key: value` lines (a subset of YAML; comments and
-blank lines allowed), so no YAML library is needed. Stop B knows the fault
-type netchaos-delay only; Stop C adds the freeze types.
+blank lines allowed), so no YAML library is needed. Fault types and their
+keys (each fault also has type and target: target):
+    netchaos-delay      latency_ms, offset_s, duration_s (netchaos.sh's limits)
+    crash               offset_s, which must be 120: loadgen-run.sh crash mode
+                        fixes FAULT_AFTER_S (loadgen-run.sh:122) and kills
+                        ttl + 10 s after the confirmed freeze (D237)
+    blip                offset_s, freeze_s (1 to 49)
+    freeze-after-netem  after_netem_s (fault 2 only, after a netchaos-delay
+                        fault 1: slow-then-crash, D308); kills ttl + 10 s after
+                        the confirmed freeze, as crash does
+Shell names: SC_F<n>_TYPE, SC_F<n>_LATENCY_MS, SC_F<n>_OFFSET_S,
+SC_F<n>_DURATION_S, SC_F<n>_FREEZE_S, SC_F<n>_AFTER_NETEM_S (each only for
+its type).
 
 The parameter-set hash is the sha256 of the set as canonical JSON (keys
 sorted, no spaces, numbers as Python reprs), so the values file and the
@@ -28,8 +50,13 @@ import sys
 
 KEY = re.compile(r"^([a-z0-9_]+):\s*(.*?)\s*$")
 TOP = {"name", "length_s", "load_profile", "rate_per_s", "mix", "seed", "fault_count"}
-FAULT = {"type", "target", "latency_ms", "offset_s", "duration_s"}
-FAULT_TYPES = {"netchaos-delay"}
+FAULT_KEYS = {
+    "netchaos-delay": {"latency_ms", "offset_s", "duration_s"},
+    "crash": {"offset_s"},
+    "blip": {"offset_s", "freeze_s"},
+    "freeze-after-netem": {"after_netem_s"},
+}
+CRASH_OFFSET_S = 120  # loadgen-run.sh FAULT_AFTER_S
 
 
 def die(msg):
@@ -64,10 +91,15 @@ def scenario(path):
     d = read_flat(path)
     with open(path, "rb") as fh:
         sha = hashlib.sha256(fh.read()).hexdigest()
-    n = whole(d, "fault_count", 0, 1, path)
+    n = whole(d, "fault_count", 0, 2, path)
     allowed = set(TOP)
+    types = {}
     for i in range(1, n + 1):
-        allowed |= {f"fault_{i}_{k}" for k in FAULT}
+        t = d.get(f"fault_{i}_type", "")
+        if t not in FAULT_KEYS:
+            die(f"{path}: fault_{i}_type must be one of {sorted(FAULT_KEYS)}, got {t!r}")
+        types[i] = t
+        allowed |= {f"fault_{i}_{k}" for k in FAULT_KEYS[t] | {"type", "target"}}
     extra = set(d) - allowed
     if extra:
         die(f"{path}: unknown keys {sorted(extra)}")
@@ -87,21 +119,36 @@ def scenario(path):
         die(f"{path}: rate_per_s must be 50 (loadgen-run.sh RATE)")
     if d["mix"] != "70/30":
         die(f"{path}: mix must be 70/30 (the load generator's transfer share)")
-    out = {"SC_NAME": d["name"], "SC_LENGTH_S": whole(d, "length_s", 60, 1800, path),
+    length = whole(d, "length_s", 60, 1800, path)
+    out = {"SC_NAME": d["name"], "SC_LENGTH_S": length,
            "SC_RATE": 50, "SC_MIX": d["mix"], "SC_SEED": whole(d, "seed", 0, 2**31, path),
            "SC_FAULT_COUNT": n, "SC_SHA256": sha}
-    if n == 1:
-        if d["fault_1_type"] not in FAULT_TYPES:
-            die(f"{path}: fault_1_type must be one of {sorted(FAULT_TYPES)}")
-        if d["fault_1_target"] != "target":
-            die(f"{path}: fault_1_target must be 'target' (the leader recorded before the run, plan 3.1 item 3)")
-        out["SC_F1_TYPE"] = d["fault_1_type"]
-        # netchaos.sh's own limits (netchaos.sh:75-76)
-        out["SC_F1_LATENCY_MS"] = whole(d, "fault_1_latency_ms", 1, 50, path)
-        out["SC_F1_DURATION_S"] = whole(d, "fault_1_duration_s", 30, 300, path)
-        out["SC_F1_OFFSET_S"] = whole(d, "fault_1_offset_s", 30, out["SC_LENGTH_S"] - 30, path)
-        if out["SC_F1_OFFSET_S"] + out["SC_F1_DURATION_S"] > out["SC_LENGTH_S"]:
-            die(f"{path}: the fault must end inside the run (offset + duration <= length_s)")
+    seq = [types[i] for i in range(1, n + 1)]
+    if seq not in ([], ["netchaos-delay"], ["crash"], ["blip"], ["netchaos-delay", "freeze-after-netem"]):
+        die(f"{path}: fault types {seq}: allowed are none, one netchaos-delay, one crash, one blip, "
+            "or netchaos-delay then freeze-after-netem")
+    for i, t in types.items():
+        f = f"fault_{i}_"
+        if d[f + "target"] != "target":
+            die(f"{path}: {f}target must be 'target' (the leader recorded before the run, plan 3.1 item 3)")
+        out[f"SC_F{i}_TYPE"] = t
+        if t == "netchaos-delay":
+            # netchaos.sh's own limits (netchaos.sh:75-76)
+            out[f"SC_F{i}_LATENCY_MS"] = whole(d, f + "latency_ms", 1, 50, path)
+            out[f"SC_F{i}_DURATION_S"] = whole(d, f + "duration_s", 30, 300, path)
+            out[f"SC_F{i}_OFFSET_S"] = whole(d, f + "offset_s", 30, length - 30, path)
+            if out[f"SC_F{i}_OFFSET_S"] + out[f"SC_F{i}_DURATION_S"] > length:
+                die(f"{path}: the fault must end inside the run (offset + duration <= length_s)")
+        elif t == "crash":
+            out[f"SC_F{i}_OFFSET_S"] = whole(d, f + "offset_s", CRASH_OFFSET_S, CRASH_OFFSET_S, path)
+        elif t == "blip":
+            out[f"SC_F{i}_OFFSET_S"] = whole(d, f + "offset_s", 30, length - 60, path)
+            out[f"SC_F{i}_FREEZE_S"] = whole(d, f + "freeze_s", 1, 49, path)
+        else:  # freeze-after-netem
+            out[f"SC_F{i}_AFTER_NETEM_S"] = whole(d, f + "after_netem_s", 1, length, path)
+            # freeze + ttl + 10 (at most 49) + a rejoin must fit after the netem
+            if out["SC_F1_OFFSET_S"] + out[f"SC_F{i}_AFTER_NETEM_S"] + 49 > length:
+                die(f"{path}: the freeze and the kill must land inside the run")
     return out
 
 
@@ -144,9 +191,53 @@ def values_params(path):
     return out
 
 
+def read_state(path, boot):
+    kv = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            if "=" in line:
+                k, v = line.rstrip("\n").split("=", 1)
+                kv[k] = v
+    except FileNotFoundError:
+        pass
+    return kv if kv.get("boot_id") == boot else {}
+
+
+def state_set(path, kind, what, mono, wall, boot):
+    if kind not in ("db", "config"):
+        die("state-set: kind must be db or config")
+    kv = read_state(path, boot)
+    kv.update({f"{kind}_change_mono_ns": mono, f"{kind}_change_what": what, f"{kind}_change_wall": wall,
+               "boot_id": boot})
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.writelines(f"{k}={v}\n" for k, v in sorted(kv.items()))
+
+
+def quiet(quiet_s, path, boot, now_mono, hist_age):
+    kv = read_state(path, boot)
+    age = lambda k: (int(now_mono) - int(kv[k])) / 1e9 if kv.get(k, "").isdigit() else None
+    db_age, cfg_age = age("db_change_mono_ns"), age("config_change_mono_ns")
+    h = float(hist_age) if hist_age not in ("", None) else None
+    ages = [a for a in (db_age, h) if a is not None]
+    wait = max(0.0, float(quiet_s) - min(ages)) if ages else float(quiet_s)
+    f = lambda a: "unknown" if a is None else f"{a:.1f}"
+    print(f"wait_s={wait:.1f}")
+    print(f"db_age_s={f(db_age)}")
+    print(f"db_what={kv.get('db_change_what', '')}")
+    print(f"history_age_s={f(h)}")
+    print(f"config_age_s={f(cfg_age)}")
+    print(f"config_what={kv.get('config_change_what', '')}")
+
+
 def main(argv):
+    if argv[:1] == ["state-set"] and len(argv) == 7:
+        state_set(*argv[1:])
+        return
+    if argv[:1] == ["quiet"] and len(argv) == 6:
+        quiet(*argv[1:])
+        return
     if len(argv) != 2:
-        die("usage: scenario.py shell|expected-params|status-params <file>")
+        die("usage: scenario.py shell|expected-params|status-params <file> | state-set ... | quiet ...")
     cmd, path = argv
     if cmd == "shell":
         for k, v in scenario(path).items():

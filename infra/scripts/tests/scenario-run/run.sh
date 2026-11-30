@@ -10,7 +10,16 @@
 #   B. Refusals (exit 1 or 2, nothing called): theta 1.5 or 0.123, treat
 #      without theta, ref with a theta, an unknown scenario, --designated
 #      patroni-7.
-#   C. scenario.py: the three files parse; refusals (unknown key, name not
+#      Stop C: crash (loadgen-run.sh crash mode, no watcher, no apply, the
+#      qdisc after the kill and after the rejoin), blip (freeze-kill.sh
+#      --blip at the offset), slow-then-crash (ttl from /config,
+#      --watch-freeze before the load, apply 5 180, qdisc after kill and
+#      rejoin, delete, --result); and the gate's qdisc read on every member.
+#   D. The quiet window (correction 3): only a database change restarts it.
+#      A config 5 s old with the last database change 175 s old: no wait; a
+#      database change 20 s old: 40 s; a history row 10 s old: 50 s; nothing
+#      known: 60 s; a state file from another boot is ignored.
+#   C. scenario.py: the files parse; refusals (unknown key, name not
 #      the file's, rate 40, mix 60/40, the fault past the run's end, latency
 #      51, two faults); the parameter hash of values-local.yaml equals the
 #      hash of a status answer carrying the same set, and differs when one
@@ -49,8 +58,9 @@ order() { # file pattern... : each pattern found, in order
 }
 
 # ---------------------------------------------------------------- A. dry runs
+KQ="docs/evidence/p7test/"; RQ="docs/evidence/p7test/"   # refined per run below
 for env in kind eks; do
-  for sc in cal-steady cal-fc slow-recovers; do
+  for sc in cal-steady cal-fc slow-recovers crash blip slow-then-crash; do
     for arm in ref treat; do
       args=("${sc}" "${arm}"); [[ "${arm}" == treat ]] && args+=(0.5)
       e=(EV_TAG=p7test EV_DIR_NAME=p7test); [[ "${env}" == eks ]] && e+=(FYP_TARGET=eks)
@@ -58,18 +68,27 @@ for env in kind eks; do
       name="A ${env} ${sc} ${arm}"
       [[ "${rc}" -eq 0 && ! -s "${TMP}/calls.log" ]] || { bad "${name}: exit ${rc}, calls: $(cat "${TMP}/calls.log" 2>/dev/null)"; sed 's/^/    /' "${TMP}/out" | head -20; continue; }
       mode=log; th=1.0; [[ "${arm}" == treat ]] && { mode=act; th=0.5; }
-      pats=("netchaos.sh check" "freeze-kill.sh --check patroni-0" "freeze-kill.sh --check patroni-2" "cp-ctl.sh status"
+      hd="$(sed -n 's#^+ .*switchover.sh --candidate patroni-0 > \(docs/evidence/p7test/[^/]*\)/.*#\1#p' "${TMP}/out")"
+      KQ="${hd}/qdisc-after-kill.txt"; RQ="${hd}/qdisc-after-rejoin.txt"
+      pats=("netchaos.sh check" "freeze-kill.sh --check patroni-0" "freeze-kill.sh --check patroni-2" "netchaos.sh qdisc patroni-0" "netchaos.sh qdisc patroni-2" "cp-ctl.sh status"
             "proxy/cluster" "switchover.sh --candidate patroni-0" "cp-ctl.sh config ${mode} ${th}" "patronictl history -f json"
             "pre-run-gate.sh")
       case "${sc}" in
         cal-fc) pats+=("freeze-kill.sh --watch patroni-0 --timeout 540" "loadgen-run.sh --cp-arm steady 300" "netchaos.sh apply 10 120" "cp-ctl.sh config log 1.0" "netchaos.sh delete" "netchaos.sh check" "freeze-kill.sh --result w-") ;;
         slow-recovers) pats+=("freeze-kill.sh --watch patroni-0 --timeout 540" "loadgen-run.sh --cp-arm steady 300" "netchaos.sh apply 5 120" "cp-ctl.sh config log 1.0" "netchaos.sh delete" "netchaos.sh check" "freeze-kill.sh --result w-") ;;
         cal-steady) pats+=("loadgen-run.sh --cp-arm steady 600" "cp-ctl.sh config log 1.0") ;;
+        crash) pats+=("loadgen-run.sh --cp-arm crash 300" "fault.txt" "qdisc patroni-0 > ${KQ}" "qdisc patroni-0 > ${RQ}" "cp-ctl.sh config log 1.0" "issuer.txt") ;;
+        blip) pats+=("loadgen-run.sh --cp-arm steady 300" "freeze-kill.sh --blip patroni-0 --freeze 8 --label f-" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result f-") ;;
+        slow-then-crash) pats=("${pats[@]:0:8}" "proxy/config" "${pats[@]:8}")
+          pats+=("freeze-kill.sh --watch-freeze patroni-0 --delay 45 --kill-delay" "loadgen-run.sh --cp-arm steady 300" "netchaos.sh apply 5 180" "freeze-kill.sh --result f-" "qdisc patroni-0 > ${KQ}" "qdisc patroni-0 > ${RQ}" "cp-ctl.sh config log 1.0" "netchaos.sh delete" "netchaos.sh check" "freeze-kill.sh --result f-") ;;
       esac
       pats+=("patronictl history -f json" "logs patroni-0" "logs patroni-1" "logs patroni-2" "fyp-analysis run" "matrix/" "nothing was called")
       if why="$(order "${TMP}/out" "${pats[@]}")"; then
         extra=""
         [[ "${sc}" == cal-steady ]] && grep -qE 'freeze-kill.sh --watch|netchaos.sh apply' "${TMP}/out" && extra=" (but a watcher or apply in a no-fault scenario)"
+        [[ "${sc}" == crash || "${sc}" == blip ]] && grep -qE 'freeze-kill.sh --watch|netchaos.sh apply' "${TMP}/out" && extra+=" (a watcher or an apply in ${sc})"
+        [[ "${sc}" == blip || "${sc}" == cal-fc || "${sc}" == slow-recovers ]] && grep -q "qdisc patroni-0 > .*qdisc-after-kill" "${TMP}/out" && extra+=" (a kill read in ${sc})"
+        [[ "${sc}" == crash ]] && grep -q 'freeze-kill.sh --run' "${TMP}/out" && extra+=" (crash must go through loadgen-run.sh crash mode)"
         [[ "${env}" == eks ]] && ! grep -q 'eks-run.sh experiment/scenario-run.sh' "${TMP}/out" && extra+=" (no eks-run.sh line)"
         [[ -z "${extra}" ]] && ok "${name}: exit 0, nothing called, $(grep -c '^+ ' "${TMP}/out") commands in order" || bad "${name}${extra}"
       else
@@ -95,8 +114,24 @@ refuse "unknown scenario"     1 -- --dry-run no-such ref
 refuse "designated patroni-7" 1 -- --dry-run --designated patroni-7 cal-fc ref
 refuse "unknown arm"          2 -- --dry-run cal-fc both
 
+# ---------------------------------------------------------------- D. quiet window
+Q="${TMP}/state"; rm -f "${Q}"
+qw() { python3 -I -B "${PY}" quiet 60 "${Q}" "$1" "$2" "$3" | sed -n 's/^wait_s=//p'; }
+python3 -I -B "${PY}" state-set "${Q}" db "switchover to patroni-0" 1000000000000 w BOOT1
+python3 -I -B "${PY}" state-set "${Q}" config "config act 0.5" 1170000000000 w BOOT1
+[[ "$(qw BOOT1 1175000000000 '')" == 0.0 ]] && ok "D a config change 5 s old does not restart the window; the last database change is 175 s old: no wait" \
+  || bad "D config only: wait $(qw BOOT1 1175000000000 '')"
+python3 -I -B "${PY}" quiet 60 "${Q}" BOOT1 1175000000000 "" | grep -qx 'config_what=config act 0.5' && ok "D the config change is still logged with its age" || bad "D config not logged"
+python3 -I -B "${PY}" state-set "${Q}" db "fault delete" 1155000000000 w BOOT1
+[[ "$(qw BOOT1 1175000000000 '')" == 40.0 ]] && ok "D a database change 20 s old: wait 40 s" || bad "D db 20 s: wait $(qw BOOT1 1175000000000 '')"
+[[ "$(qw BOOT1 1175000000000 10.0)" == 50.0 ]] && ok "D a history row 10 s old wins over the state file: wait 50 s" || bad "D history 10 s"
+rm -f "${Q}"; python3 -I -B "${PY}" state-set "${Q}" config "config log 1.0" 1170000000000 w BOOT1
+[[ "$(qw BOOT1 1175000000000 '')" == 60.0 ]] && ok "D no database change known: the full 60 s" || bad "D nothing known: $(qw BOOT1 1175000000000 '')"
+python3 -I -B "${PY}" state-set "${Q}" db "kill" 1174000000000 w BOOT1
+[[ "$(qw BOOT2 1175000000000 '')" == 60.0 ]] && ok "D a state file from another boot is ignored" || bad "D other boot"
+
 # ---------------------------------------------------------------- C. scenario.py
-for sc in cal-steady cal-fc slow-recovers; do
+for sc in cal-steady cal-fc slow-recovers crash blip slow-then-crash; do
   python3 -I -B "${PY}" shell "${SCRIPTS}/experiment/scenarios/${sc}.yaml" > "${TMP}/sh" 2>&1 && grep -q "^SC_NAME=${sc}$" "${TMP}/sh" \
     && ok "C ${sc}.yaml parses ($(grep -c = "${TMP}/sh") values)" || { bad "C ${sc}.yaml"; cat "${TMP}/sh"; }
 done
@@ -113,7 +148,13 @@ sref "rate 40"                 cal-fc 's/^rate_per_s: 50/rate_per_s: 40/'
 sref "mix 60/40"               cal-fc 's#^mix: 70/30#mix: 60/40#'
 sref "the fault past the end"  cal-fc 's/^fault_1_offset_s: 120/fault_1_offset_s: 200/'
 sref "latency 51"              cal-fc 's/^fault_1_latency_ms: 10/fault_1_latency_ms: 51/'
-sref "two faults"              cal-fc 's/^fault_count: 1/fault_count: 2/'
+sref "fault_count 2 with one fault" cal-fc 's/^fault_count: 1/fault_count: 2/'
+mk2() { mkdir -p "${TMP}/sc"; sed "$2" "${SCRIPTS}/experiment/scenarios/$3.yaml" > "${TMP}/sc/$1.yaml"; }
+sref2() { mk2 "$2" "$3" "$4"; python3 -I -B "${PY}" shell "${TMP}/sc/$2.yaml" > "${TMP}/sh" 2>&1 && bad "C refuses $1: accepted" || ok "C refuses $1: $(grep -m1 ERROR "${TMP}/sh" | cut -c1-120)"; }
+sref2 "crash at 100 s (crash mode fixes 120)" crash 's/^fault_1_offset_s: 120/fault_1_offset_s: 100/' crash
+sref2 "blip freeze 50 s"                     blip  's/^fault_1_freeze_s: 8/fault_1_freeze_s: 50/' blip
+sref2 "freeze-after-netem as fault 1"        slow-then-crash 's/^fault_1_type: netchaos-delay/fault_1_type: freeze-after-netem/' slow-then-crash
+sref2 "a freeze landing after the run"       slow-then-crash 's/^fault_2_after_netem_s: 45/fault_2_after_netem_s: 150/' slow-then-crash
 exp="$(python3 -I -B "${PY}" expected-params "${REPO}/infra/charts/control-plane/values-local.yaml")"
 python3 -I -c '
 import json, re, sys

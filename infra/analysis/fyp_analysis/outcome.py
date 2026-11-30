@@ -168,7 +168,9 @@ def leader_at_injection(run: Run, inj: Injection) -> str | None:
     if isinstance(rec, str):
         return rec
     if inj.source.startswith("freeze_before"):
-        return run.fault_leader
+        # crash mode's fault_leader; the blip issuer's target_pod (checked as
+        # the leader when it started).
+        return run.fault_leader or run.fault_kv.get("target_pod") or None
     return run.netchaos.leader if run.netchaos else run.fault_leader
 
 
