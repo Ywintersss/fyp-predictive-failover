@@ -1,10 +1,12 @@
 """fyp-analysis (brief P7 2.2.7).
 
     fyp-analysis run <folder> [--ev PREFIX] [--fault-file F]... [--floor N]
-                     [--calibration FILE] [--margin M]
+                     [--validity-params FILE] [--ceiling C]
         prints injection, outcome, metrics and validity as JSON. Validity
-        needs a band: from --calibration (a calibrate output); without one it
-        is null with the reason.
+        (brief correction 1) scales the 6 evaluations before injection with
+        the run's own parameter set, or with --validity-params (a JSON
+        parameter set, or a calibrate output's "params"), against the ceiling
+        (default 0.1).
     fyp-analysis calibrate --steady <run>... --fc <run>... [--out FILE]
                      [--params-id ID] [--fault-file RUN=F]...
         writes the calibration file (default calibration.json) and prints it.
@@ -35,8 +37,8 @@ def analyse(
     ev: str | None = None,
     fault_files: list[str] | None = None,
     floor: int = 0,
-    calibration: dict[str, Any] | None = None,
-    margin: float = validity.DEFAULT_MARGIN,
+    validity_params: dict[str, Any] | None = None,
+    ceiling: float = validity.DEFAULT_CEILING,
 ) -> dict[str, Any]:
     run = load_run(folder, ev=ev, fault_files=fault_files or [])
     inj = inject(run)
@@ -56,11 +58,19 @@ def analyse(
         "outcome": out,
         "metrics": metrics(run, inj, out),
     }
-    if inj is None or calibration is None:
-        res["validity"] = {"pass": None, "reason": "no injection" if inj is None else "no band given (--calibration)"}
+    vp = validity_params or run.params
+    if inj is None:
+        res["validity"] = {"pass": None, "reason": "no injection"}
+    elif not inj.judged:
+        res["validity"] = {"pass": None, "reason": "injection placed by the anchor: not judged (rule 6.2)"}
+    elif vp is None:
+        res["validity"] = {
+            "pass": None,
+            "reason": "no parameter set (the run's own is missing; give --validity-params)",
+        }
     else:
-        band = {n: (s["band"]["min"], s["band"]["max"]) for n, s in calibration["signals"].items()}
-        res["validity"] = validity.check(run.lines, inj.t_s, band, margin=margin)
+        res["validity"] = validity.check(run.lines, inj.t_s, vp, ceiling=ceiling)
+        res["validity"]["params_source"] = "--validity-params" if validity_params else run.params_source
     return res
 
 
@@ -90,8 +100,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--ev")
     r.add_argument("--fault-file", action="append", default=[])
     r.add_argument("--floor", type=int, default=0)
-    r.add_argument("--calibration")
-    r.add_argument("--margin", type=float, default=validity.DEFAULT_MARGIN)
+    r.add_argument("--validity-params")
+    r.add_argument("--ceiling", type=float, default=validity.DEFAULT_CEILING)
     c = sub.add_parser("calibrate", help="the calibration figures from steady and Fc runs")
     c.add_argument("--steady", nargs="+", required=True)
     c.add_argument("--fc", nargs="+", required=True)
@@ -101,8 +111,11 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     if a.cmd == "run":
-        cal = json.loads(Path(a.calibration).read_text()) if a.calibration else None
-        res = analyse(a.folder, a.ev, a.fault_file, a.floor, cal, a.margin)
+        vp = None
+        if a.validity_params:
+            vp = json.loads(Path(a.validity_params).read_text())
+            vp = vp.get("params", vp)
+        res = analyse(a.folder, a.ev, a.fault_file, a.floor, vp, a.ceiling)
         json.dump(res, sys.stdout, indent=1, sort_keys=True, default=str)
         sys.stdout.write("\n")
         return 0

@@ -157,22 +157,54 @@ def test_no_history_gives_no_outcome(synth):
     assert "patronictl history and Patroni logs" in run.missing
 
 
-def test_validity_band_and_margin():
-    lines = [
-        {
-            "seq": i,
-            "t_s": 5.0 * i,
-            "t_s_method": "near",
-            "signals": {"repl_lag": {"raw": 0.002, "stale": False}, "write_mean": {"raw": v, "stale": False}},
+PARAMS = {
+    "params_id": "synthetic",
+    "window_s": 30,
+    "repl_lag": {"b": 0.01, "c": 0.11, "w": 0.5},
+    "write_mean": {"b": 0.02, "c": 0.12, "w": 0.5},
+}
+
+
+def _lines(write_s: float, stale_at: int | None = None, anchor_at: int | None = None):
+    """24 evaluations, 5 s apart; repl_lag at s 0.05, write_mean at s = write_s (b 0.02, c 0.12)."""
+    out = []
+    for i in range(24):
+        sig = {
+            "repl_lag": {"raw": 0.015, "stale": False},
+            "write_mean": {"raw": 0.02 + write_s * 0.1, "stale": False},
         }
-        for i, v in enumerate([0.012] * 20 + [0.0156] + [0.012] * 3)
-    ]
-    band = {"repl_lag": (0.001, 0.003), "write_mean": (0.0115, 0.0152)}
-    # injection after seq 23: the 6 before are seq 18 to 23; seq 20 is 0.0156, inside 0.0152 + 0.2 x 0.0037
-    r = validity.check(lines, 23 * 5.0 + 1, band)
-    assert r["seqs"] == [18, 19, 20, 21, 22, 23] and r["pass"]
-    r = validity.check(lines, 23 * 5.0 + 1, band, margin=0.0)
-    assert not r["signals"]["write_mean"]["pass"] and r["signals"]["repl_lag"]["pass"]
-    lines[22]["signals"]["repl_lag"] = {"raw": None, "stale": True}
-    assert not validity.check(lines, 23 * 5.0 + 1, band)["signals"]["repl_lag"]["pass"]
-    assert not validity.check(lines, 3 * 5.0 + 1, band)["pass"]  # fewer than 6 before
+        if i == stale_at:
+            sig["write_mean"] = {"raw": None, "stale": True}
+        out.append({"seq": i, "t_s": 5.0 * i, "t_s_method": "anchor" if i == anchor_at else "near", "signals": sig})
+    return out
+
+
+INJ_AFTER_23 = 23 * 5.0 + 1
+
+
+def test_validity_ceiling_009_is_valid():
+    r = validity.check(_lines(0.09), INJ_AFTER_23, PARAMS)
+    assert r["pass"] and r["seqs"] == [18, 19, 20, 21, 22, 23] and r["ceiling"] == 0.1
+    assert r["signals"]["write_mean"]["scaled"] == pytest.approx([0.09] * 6)
+    assert r["signals"]["repl_lag"]["scaled"] == pytest.approx([0.05] * 6)
+
+
+def test_validity_ceiling_011_is_invalid():
+    r = validity.check(_lines(0.11), INJ_AFTER_23, PARAMS)
+    assert not r["pass"] and not r["signals"]["write_mean"]["pass"] and r["signals"]["repl_lag"]["pass"]
+    assert "above the ceiling" in r["signals"]["write_mean"]["reason"]
+
+
+def test_validity_stale_signal_is_invalid():
+    r = validity.check(_lines(0.0, stale_at=21), INJ_AFTER_23, PARAMS)
+    assert not r["pass"] and "stale" in r["signals"]["write_mean"]["reason"]
+
+
+def test_validity_has_no_lower_bound_and_leaves_anchor_lines_out():
+    lines = _lines(0.0)
+    for x in lines:
+        x["signals"]["repl_lag"]["raw"] = 0.0  # far below b: s clamps to 0, still valid
+    lines[22]["t_s_method"] = "anchor"
+    r = validity.check(lines, INJ_AFTER_23, PARAMS)
+    assert r["pass"] and r["seqs"] == [17, 18, 19, 20, 21, 23] and r["anchor_seqs_left_out"] == [22]
+    assert not validity.check(_lines(0.0), 3 * 5.0 + 1, PARAMS)["pass"]  # fewer than 6 before

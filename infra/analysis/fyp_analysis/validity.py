@@ -1,51 +1,71 @@
-"""D312's in-run validity check (brief P7 2.2.6; plan 7.2).
+"""D312's in-run validity check, as P7 brief correction 1 sets it (amends
+2.2.6; plan 7.2).
 
-On the 6 evaluations before injection, each signal's window value (the raw
-value logged in the control plane JSONL, never a prom-export series) must lie
-inside the band widened by a margin on each side:
-[min - m x width, max + m x width], width = max - min. The default margin is
-20% of the band's width; the real one is fixed at the freeze.
+On the 6 evaluations before injection, each signal's scaled value under the
+run's own parameter set,
 
-A stale value, an anchor-placed line among the 6 (rule 6.2), or fewer than 6
-evaluations before injection fails the check for that signal, with the reason.
+    s = clamp((raw - b) / (c - b), 0, 1)   (fyp_control_plane.score.scale)
+
+must be at or below a ceiling for every signal on all 6 evaluations. The
+ceiling is an argument, default 0.1, fixed at the freeze. There is no lower
+bound. The raw value is the one logged in the control plane JSONL, never a
+prom-export series.
+
+Anchor-placed lines are left out of the 6 and counted (Stop A decision 13):
+the 6 are the last 6 near-placed lines before injection. A stale signal on
+any of them, or fewer than 6 such lines, makes the run invalid, with the
+reason given. The band and margin are no longer part of validity
+(correction 1.3); calibrate.py still reports the band.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
+
+from fyp_control_plane import score as cp_score
 
 from .load import signal_value
 
 N_BEFORE = 6
-DEFAULT_MARGIN = 0.20
+DEFAULT_CEILING = 0.1
 
 
 def check(
     lines: list[dict[str, Any]],
     inj_t_s: float,
-    band: dict[str, tuple[float, float] | list[float]],
-    margin: float = DEFAULT_MARGIN,
+    params: Mapping[str, Any] | cp_score.Params,
+    ceiling: float = DEFAULT_CEILING,
     n: int = N_BEFORE,
 ) -> dict[str, Any]:
+    p = params if isinstance(params, cp_score.Params) else cp_score.Params.for_rescoring(params)
     before = [x for x in lines if x.get("t_s") is not None and x["t_s"] < inj_t_s]
-    last = before[-n:]
-    res: dict[str, Any] = {"seqs": [x["seq"] for x in last], "margin": margin, "signals": {}}
-    anchor = [x["seq"] for x in last if x.get("t_s_method") != "near"]
-    for name, (lo, hi) in band.items():
-        width = hi - lo
-        a, b = lo - margin * width, hi + margin * width
-        vals = [signal_value(x, name) for x in last]
+    near = [x for x in before if x.get("t_s_method") == "near"]
+    last = near[-n:]
+    anchor_left_out = [
+        x["seq"] for x in before if x.get("t_s_method") != "near" and x["t_s"] >= (last[0]["t_s"] if last else 0)
+    ]
+    res: dict[str, Any] = {
+        "seqs": [x["seq"] for x in last],
+        "ceiling": ceiling,
+        "params_id": p.params_id,
+        "anchor_seqs_left_out": anchor_left_out,
+        "signals": {},
+    }
+    for name in p.names:
+        sp = p.signals[name]
+        raws = [signal_value(x, name) for x in last]
+        scaled = [None if v is None else cp_score.scale(v, sp.b, sp.c) for v in raws]
         why = None
         if len(last) < n:
-            why = f"only {len(last)} evaluations before injection"
-        elif anchor:
-            why = f"lines placed by the anchor: seq {anchor} (rule 6.2)"
-        elif any(v is None for v in vals):
-            why = "a stale or missing value"
+            why = f"only {len(last)} near-placed evaluations before injection"
+        elif any(v is None for v in raws):
+            stale = [x["seq"] for x, v in zip(last, raws, strict=True) if v is None]
+            why = f"stale or missing at seq {stale}"
         else:
-            out = [v for v in vals if not a <= v <= b]
-            if out:
-                why = f"{len(out)} of {n} values outside [{a:.6g}, {b:.6g}]"
-        res["signals"][name] = {"pass": why is None, "values": vals, "band": [lo, hi], "widened": [a, b], "reason": why}
+            over = [(x["seq"], s) for x, s in zip(last, scaled, strict=True) if s > ceiling]
+            if over:
+                why = f"{len(over)} of {n} scaled values above the ceiling {ceiling}: {over}"
+        res["signals"][name] = {"pass": why is None, "raw": raws, "scaled": scaled, "b": sp.b, "c": sp.c, "reason": why}
     res["pass"] = all(s["pass"] for s in res["signals"].values())
     return res

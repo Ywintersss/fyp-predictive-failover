@@ -100,16 +100,23 @@ def test_dry_calibration_on_eks_evidence(capsys):
         )
 
 
-def test_validity_of_run_b_against_run_a_band():
-    """The validity check on real lines: run b's 6 evaluations before its fault
-    against run a's band (p6-d.md: run b's write_mean sat above run a's max
-    before the fault, so this is expected to fail on write_mean)."""
-    a, b = load_fixture(RUN_A), load_fixture(RUN_B)
-    cal = calibrate([a], [b])
-    band = {n: (s["band"]["min"], s["band"]["max"]) for n, s in cal["signals"].items()}
-    r = validity.check(b.lines, inject(b).t_s, band)
-    assert len(r["seqs"]) == 6 and r["seqs"][-1] == 24
-    assert r["signals"]["write_mean"]["pass"] is False
+def test_validity_of_run_b_under_placeholder_3(capsys):
+    """Brief correction 1.4: kind run b against kind-placeholder-3. Expected
+    to pass; it does not (p7-b.md, correction 1): write_mean passes (max s
+    0.096), repl_lag fails, because run b's pre-fault repl_lag (0.0134 to 0.0160
+    at seq 19 and 20) is above kind-placeholder-3's c (0.0106). Recorded, not
+    tuned away: the test pins the computed values, not the expectation."""
+    b = load_fixture(RUN_B)
+    params = {"params_id": "kind-placeholder-3", "window_s": 30, **_placeholder3()}
+    r = validity.check(b.lines, inject(b).t_s, params)
+    assert r["seqs"] == [19, 20, 21, 22, 23, 24]
+    assert r["signals"]["write_mean"]["pass"]
+    assert max(r["signals"]["write_mean"]["scaled"]) < 0.1
+    assert r["signals"]["repl_lag"]["scaled"][:2] == [1.0, 1.0] and not r["pass"]
+    with capsys.disabled():
+        print("\nVALIDITY run b under kind-placeholder-3 (ceiling 0.1), seq", r["seqs"])
+        for n, s in r["signals"].items():
+            print(f"  {n}: scaled {[round(v, 4) for v in s['scaled']]}; raw {s['raw']}")
 
 
 @pytest.mark.parametrize("r", [RUN_B, B602], ids=["kind run b", "EKS crash b602"])

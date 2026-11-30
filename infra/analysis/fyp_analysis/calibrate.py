@@ -20,8 +20,11 @@ From the steady runs and the Fc runs:
    at or after injection are counted, the first 6 are skipped, and the window
    starts at the 7th (P6 check 12's "first evaluation 30 s after the apply";
    both readings pick the same lines on every fixture, p7-a.md).
-3. The band per signal: [min, max] of the window value over the steady runs.
-4. The D262 range: the score's 99th percentile over the steady runs
+3. The band per signal: [min, max] of the window value over the steady runs,
+   on non-stale lines with t_s >= 30 only (P7 brief correction 2.2). A
+   reported figure: validity no longer uses it (correction 1.3).
+4. The D262 range: the score's 99th percentile over the steady runs, on
+   lines with t_s >= 30 only (correction 2.2),
    (statistics.quantiles(n=100, method="inclusive")[98]) and its median
    under Fc over item 2's lines, both with the new b and c through
    fyp_control_plane.score. Only lines where no signal is stale have a score.
@@ -34,7 +37,8 @@ From the steady runs and the Fc runs:
 8. One JSON file with every figure, its n and the run ids it came from.
 
 Lines placed on t_s by the anchor are left out of item 2's time window and
-counted (rule 6.2). Weights are 0.5 and 0.5, as in every set so far, unless
+of items 3 and 4's t_s >= 30 selection, and counted (rule 6.2). Item 1 (b)
+keeps every non-stale line, wherever it sits (correction 2.1). Weights are 0.5 and 0.5, as in every set so far, unless
 given.
 """
 
@@ -52,6 +56,7 @@ from .load import Run, signal_value
 from .outcome import WINDOW_S, failed_transfer_times
 
 SKIP_EVALUATIONS = 6
+STEADY_FROM_T_S = 30.0  # correction 2.2: band and the range's low end
 LIVE_FRACTIONS = (0.25, 0.50, 0.75)
 # prometheus_client's default Histogram buckets (le), the wallet's.
 WALLET_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0, float("inf"))
@@ -141,18 +146,37 @@ def calibrate(
             }
         )
 
+    # Correction 2.2: the band and the range's low end read steady lines with t_s >= 30 only.
+    steady_late = {
+        r.run_id: [x for x in r.lines if x.get("t_s_method") == "near" and x["t_s"] >= STEADY_FROM_T_S] for r in steady
+    }
+    out["steady_rules"] = {
+        "b": "every non-stale line of each steady run (P6 correction 17; P7 correction 2.1)",
+        "band": f"non-stale near-placed lines with t_s >= {STEADY_FROM_T_S:g} (P7 correction 2.2)",
+        "range_lo": f"lines with t_s >= {STEADY_FROM_T_S:g} and no stale signal (P7 correction 2.2)",
+        "anchor_lines_left_out": {
+            r.run_id: [x["seq"] for x in r.lines if x.get("t_s_method") != "near"] for r in steady
+        },
+    }
     sig_params: dict[str, dict[str, float]] = {}
     for n in names:
         steady_vals = [v for r in steady for x in r.lines if (v := signal_value(x, n)) is not None]
+        band_vals = [v for r in steady for x in steady_late[r.run_id] if (v := signal_value(x, n)) is not None]
         fc_vals = [v for _, _, w in fc_windows for x in w["lines"] if (v := signal_value(x, n)) is not None]
         b, c = p95_inclusive(steady_vals), statistics.median(fc_vals)
         fig: dict[str, Any] = {
-            "b": {"value": b, "n": len(steady_vals), "runs": [r.run_id for r in steady]},
+            "b": {
+                "value": b,
+                "n": len(steady_vals),
+                "rule": out["steady_rules"]["b"],
+                "runs": [r.run_id for r in steady],
+            },
             "c": {"value": c, "n": len(fc_vals), "runs": [r.run_id for r in fc]},
             "band": {
-                "min": min(steady_vals),
-                "max": max(steady_vals),
-                "n": len(steady_vals),
+                "min": min(band_vals),
+                "max": max(band_vals),
+                "n": len(band_vals),
+                "rule": out["steady_rules"]["band"],
                 "runs": [r.run_id for r in steady],
             },
             "c_greater_than_b": c > b,
@@ -161,8 +185,8 @@ def calibrate(
             fig["buckets"] = {
                 "b": bucket(b),
                 "c": bucket(c),
-                "band_min": bucket(min(steady_vals)),
-                "band_max": bucket(max(steady_vals)),
+                "band_min": bucket(min(band_vals)),
+                "band_max": bucket(max(band_vals)),
                 "note": "write_p95 is reported by bucket only (plan 3.4, items 110 and 112)",
             }
         out["signals"][n] = fig
@@ -185,13 +209,14 @@ def calibrate(
                 s.append(cp_score.score(vals, params))
         return s
 
-    steady_scores = [v for r in steady for v in scores(r.lines)]
+    steady_scores = [v for r in steady for v in scores(steady_late[r.run_id])]
     fc_scores = [v for _, _, w in fc_windows for v in scores(w["lines"])]
     lo, hi = p99_inclusive(steady_scores), statistics.median(fc_scores)
     out["range"] = {
         "lo": {
             "value": lo,
             "what": "steady score 99th percentile (inclusive)",
+            "rule": out["steady_rules"]["range_lo"],
             "n": len(steady_scores),
             "runs": [r.run_id for r in steady],
         },
