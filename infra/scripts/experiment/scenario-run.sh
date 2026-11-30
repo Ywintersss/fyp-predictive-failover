@@ -196,7 +196,9 @@ x() {
   fi
   if [[ "${out}" == - ]]; then "$@"; else "$@" > "${out}" 2>&1; fi
 }
-kv() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1; }
+# kv KEY FILE: the last KEY= value in FILE; empty, and status 0, when the file
+# is absent (under set -e and pipefail a failing sed would end the script).
+kv() { [[ -f "$2" ]] || return 0; sed -n "s/^$1=//p" "$2" | tail -n 1; }
 
 describe_faults() {
   local i t

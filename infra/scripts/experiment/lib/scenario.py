@@ -27,7 +27,7 @@ blank lines allowed), so no YAML library is needed. Fault types and their
 keys (each fault also has type and target: target):
     netchaos-delay      latency_ms, offset_s, duration_s (netchaos.sh's limits)
     crash               offset_s, which must be 120: loadgen-run.sh crash mode
-                        fixes FAULT_AFTER_S (loadgen-run.sh:122) and kills
+                        fixes FAULT_AFTER_S (loadgen-run.sh:126) and kills
                         ttl + 10 s after the confirmed freeze (D237)
     blip                offset_s, freeze_s (1 to 49)
     freeze-after-netem  after_netem_s (fault 2 only, after a netchaos-delay

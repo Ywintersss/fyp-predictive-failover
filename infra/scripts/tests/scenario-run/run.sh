@@ -114,6 +114,16 @@ refuse "unknown scenario"     1 -- --dry-run no-such ref
 refuse "designated patroni-7" 1 -- --dry-run --designated patroni-7 cal-fc ref
 refuse "unknown arm"          2 -- --dry-run cal-fc both
 
+# ---------------------------------------------------------------- E. kv on an absent file
+# Found in the Stop C kind rehearsal (crash, no netem-seen.txt): kv must give
+# an empty value and status 0, never end the script under set -e, pipefail.
+kvdef="$(grep -E '^kv\(\) \{' "${SR}")"
+out="$(bash -c "set -euo pipefail; ${kvdef}; v=\"\$(kv netem_seen_wall_ns '${TMP}/no-such-file')\"; echo \"after:\${v}:\"" 2>&1)"
+[[ "${out}" == "after::" ]] && ok "E kv on an absent file: empty, and the script goes on" || bad "E kv on an absent file: ${out}"
+printf 'a=1\na=2\n' > "${TMP}/kvf"
+out="$(bash -c "set -euo pipefail; ${kvdef}; kv a '${TMP}/kvf'")"
+[[ "${out}" == 2 ]] && ok "E kv takes the last value" || bad "E kv last value: ${out}"
+
 # ---------------------------------------------------------------- D. quiet window
 Q="${TMP}/state"; rm -f "${Q}"
 qw() { python3 -I -B "${PY}" quiet 60 "${Q}" "$1" "$2" "$3" | sed -n 's/^wait_s=//p'; }
