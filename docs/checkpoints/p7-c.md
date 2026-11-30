@@ -408,3 +408,100 @@ Neither has a matrix line.
     to 40 s on EKS.
 11. **The first crash run's evidence is kept and reported, not recorded or
     repaired,** and the crash scenario was run again.
+
+---
+
+## 9. Correction 5: the mis-size guard is set per scenario
+
+Brief Section 10 correction 5 (`54b745e`); code `17e0c8d`. Nothing was pushed, and no
+docker, kind or cluster command was run for it.
+
+### 9.1 What changed
+
+- **The scenario files** each gain `mis_size_guard: on|off`, just after `seed`.
+  `blip.yaml` is **off**, with a comment saying why; the other five are on.
+  `experiment/lib/scenario.py` refuses a file without the key or with any other
+  value, and exports it as `SC_MIS_SIZE_GUARD`.
+- **New sha256 of every scenario file.** Each changed, because the key is a new
+  line. Runs keep the sha256 of their own copy in their run folder.
+
+  | File | Guard | sha256 |
+  |---|---|---|
+  | `blip.yaml` | **off** | **9b2864182ffb3ed4e1df9d0d79beba52ca77731172de26ac013f56d4d3132b29** |
+  | `cal-fc.yaml` | on | 486cfe24e27e737d49e532c5b969082749963043d3939de2f10c9e933935486b |
+  | `cal-steady.yaml` | on | 62493fc02765acba915d930bca22cc22dfb6833f33c79823b149b4274288b917 |
+  | `crash.yaml` | on | f9381be7e41f21cff34f060547bc70ab4f28c2d7f2f630465331aa3c2a1e1e2a |
+  | `slow-recovers.yaml` | on | 819378af16cde361b332e47f727c57a13fd28e94d7441eeb1240456451cbd91c |
+  | `slow-then-crash.yaml` | on | 7c248f31f286bb210dc215999a97245b24cc1f07a36a1b1bcf0e19c32eb6f70f |
+
+- **`load.py`** reads `mis_size_guard` from the run's own `scenario.yaml`
+  (`run.scenario["mis_size_guard"]`). It is None when the file predates the key.
+- **`outcome.py`**:
+  - **Where the guard comes from** (`guard_of`), in order: an explicit override
+    (`fyp-analysis run --mis-size-guard on|off`), then the run's own
+    `scenario.yaml`, else on. "Else on" covers no scenario file, and a file that
+    predates the key. Every outcome carries `mis_size_guard: {on, source}`.
+  - **With the guard off,** no promotion in the window gives `survived`, whatever the
+    failed transfers. Those transfers are reported as `fault_cost`:
+    - `count`;
+    - `first_t_s` and `last_t_s`;
+    - `by_status_and_code`, counts by "outcome http_status error_code".
+  - A promotion in the window is still `failed` with the guard off.
+  - **With the guard on,** D300 is unchanged.
+  - The failed transfers are the same set as before: transfers that ended without an
+    ack, at their done time, excluding `CancelledAtRunEnd`.
+
+### 9.2 Tests (all PASS)
+
+`infra/analysis`: 52 tests (48 before), ruff clean. The new ones:
+
+| Test | Case | Result |
+|---|---|---|
+| `test_blip_guard_off_is_survived_with_its_cost` | synthetic blip, 8 s of 503s at 20/s, no promotion, `mis_size_guard: off` | `survived`; cost 160, first t_s 120.01, last 127.96, `{"server_error 503 UPSTREAM_UNAVAILABLE": 160}`; guard source "the run's scenario.yaml (off)" |
+| `test_blip_guard_on_is_mis_sized` | the same run, `mis_size_guard: on` | `mis-sized`, no `fault_cost` |
+| `test_guard_defaults_on_and_override` | no scenario file; a file without the key; an override off | on, on (predates the key), then `survived` (override) |
+| `test_guard_off_never_hides_a_promotion` | `decide` with the guard off, with and without a promotion | `failed`; `survived` with cost 2 |
+
+`tests/scenario-run/run.sh`: all PASS, 66 cases. The new ones check each file's guard
+value (blip off, the other five on) and refuse a file with no `mis_size_guard`, or
+with `maybe`.
+
+### 9.3 Stop C run 3 re-analysed
+
+Run `r-20261130T122908Z-50e0` (blip ref). Output:
+`docs/evidence/p7/c-run3-reanalysis.json`.
+
+- **Why an override was needed.** The run's own `scenario.yaml` predates correction
+  5 and has no `mis_size_guard`, so on its own it counts as on. The re-analysis
+  passes `--mis-size-guard off`, which is `blip.yaml`'s value under 5.1. The output
+  records it as `"source": "override (off)"`.
+- **Outcome: `survived`, as 5.4 expected.**
+- **Cost 306**, as expected:
+  - 305 × `server_error 503 UPSTREAM_UNAVAILABLE` and 1 × `server_error 500
+    INTERNAL_ERROR`;
+  - first t_s 123.245, last t_s 129.568 (injection at t_s 121.230);
+  - the same 306 failed transfers that made it `mis-sized` under the guard.
+- Unchanged: no promotion, no MTTR, data loss 0, validity PASS.
+
+**Untouched, as 5.4 requires.**
+- Run 3's `analysis.json` (which says `mis-sized`) still has sha256
+  `1760674950993c3ba0379336fa1b6ae9e49679aca0408e262a7b08856b7e5874`, before and
+  after.
+- `docs/evidence/matrix/p7.jsonl` hashes the same before and after
+  (`ca7436ca…b716`).
+- Every file in the run folder kept its modification time.
+- The re-analysis wrote only `docs/evidence/p7/c-run3-reanalysis.json`.
+
+### 9.4 Decisions taken alone
+
+1. **A run whose own `scenario.yaml` predates the key counts as on.** This extends
+   "evidence with no scenario file counts as on" to the older files. Run 3's
+   re-analysis therefore needs the explicit `--mis-size-guard off`, recorded as the
+   source. The alternative, looking up the guard in today's repository file by
+   scenario name, would let a later edit of a scenario file change old verdicts
+   silently.
+2. **`fault_cost` keys the counts as "outcome http_status error_code"**, the same
+   form as `fault_timing.py`'s `transfer_non_acks`.
+3. **`fault_cost` is reported only when the guard is off** and the run is `survived`
+   for that reason. With the guard on, the existing `failed_transfers_in_window`
+   count stays as it was.
