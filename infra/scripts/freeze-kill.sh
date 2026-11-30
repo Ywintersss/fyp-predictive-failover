@@ -45,6 +45,22 @@
 #                        shows it streaming; then a --check on it (no frozen 1
 #                        left on the node). DRILL: PASS or DRILL: FAIL. The
 #                        replica's restartCount goes up by 1: expected.
+#   --watch <pod> --timeout <s> --label <id>
+#                        the qdisc watcher (P7 brief Section 6 item 1, D313).
+#                        Refuses unless <pod> is the current leader and the
+#                        --check assertions pass in the same exec. Starts a
+#                        detached process the same way as --run (setsid nohup,
+#                        /tmp/fyp-fk-<id>.out, read back with --result) and
+#                        returns. The process polls the target's qdisc
+#                        (`nsenter -t <pid1> -n tc qdisc show dev eth0`, as
+#                        netchaos.sh qdisc) every 0.2 s until a netem qdisc
+#                        appears, writes one stamp, netem_seen_wall_ns and
+#                        netem_seen_mono_ns (the node's wall and monotonic
+#                        clocks; monotonic from /proc/timer_list's "now at",
+#                        else /proc/uptime, named by mono_source=), and exits.
+#                        Timeout: <s> (the run length, 30 to 3600 s), then
+#                        netem_seen=no and exit_code=8. It never freezes and
+#                        writes nothing to any cgroup file.
 #   --kill-frozen <pod>  recovery only: if the target's cgroup shows frozen 1
 #                        and no issuer is running for it (an issuer is running
 #                        when a /tmp/fyp-fk-*.out names this container, has no
@@ -79,6 +95,7 @@
 #   infra/scripts/freeze-kill.sh --run <pod> --delay <s> --label <id>
 #   infra/scripts/freeze-kill.sh --result <label> <pod>
 #   infra/scripts/freeze-kill.sh --drill <pod>
+#   infra/scripts/freeze-kill.sh --watch <pod> --timeout <s> --label <id>
 #   infra/scripts/freeze-kill.sh --kill-frozen <pod>
 set -euo pipefail
 
@@ -89,6 +106,8 @@ DAEMON_LABEL="app.kubernetes.io/component=chaos-daemon"
 DAEMON_CONTAINER="chaos-daemon"
 MEMBERS="patroni-0 patroni-1 patroni-2"
 MAX_DELAY_S=49
+MIN_WATCH_S=30
+MAX_WATCH_S=3600
 DRILL_DELAY_S=5
 DRILL_STREAM_S=120
 T=20s
@@ -100,13 +119,14 @@ usage: $0 --check <pod>
        $0 --run <pod> --delay <s> --label <id>
        $0 --result <label> <pod>
        $0 --drill <pod>
+       $0 --watch <pod> --timeout <s> --label <id>
        $0 --kill-frozen <pod>
 EOF
   exit 2
 }
 
 MODE="${1:-}"; [[ $# -ge 1 ]] && shift
-POD=""; DELAY=""; LABEL=""
+POD=""; DELAY=""; LABEL=""; TIMEOUT=""
 case "${MODE}" in
   --check|--drill|--kill-frozen)
     [[ $# -eq 1 ]] || usage; POD="$1" ;;
@@ -124,6 +144,18 @@ case "${MODE}" in
     [[ -n "${DELAY}" && -n "${LABEL}" ]] || usage
     [[ "${DELAY}" =~ ^[1-9][0-9]*$ ]] || die "--delay must be a whole number of seconds, got '${DELAY}'"
     (( DELAY <= MAX_DELAY_S )) || die "--delay ${DELAY} s: must be below 50 s (the liveness probe can restart a frozen container from about 55 s); nothing done" ;;
+  --watch)
+    [[ $# -ge 1 ]] || usage; POD="$1"; shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --timeout) [[ $# -ge 2 ]] || usage; TIMEOUT="$2"; shift 2 ;;
+        --label) [[ $# -ge 2 ]] || usage; LABEL="$2"; shift 2 ;;
+        *) usage ;;
+      esac
+    done
+    [[ -n "${TIMEOUT}" && -n "${LABEL}" ]] || usage
+    [[ "${TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a whole number of seconds, got '${TIMEOUT}'"
+    (( TIMEOUT >= MIN_WATCH_S && TIMEOUT <= MAX_WATCH_S )) || die "--timeout ${TIMEOUT} s: must be ${MIN_WATCH_S} to ${MAX_WATCH_S} s; nothing done" ;;
   *) usage ;;
 esac
 [[ "${POD}" =~ ^patroni-[0-9]+$ ]] || die "the target must be a pod data/patroni-<n>, got '${POD}'; nothing done"
@@ -163,6 +195,15 @@ self=$1; mode=$2; shift 2
 P=${FK_PROC:-/proc}
 CG=${FK_CG:-/host-sys/fs/cgroup}
 now() { date +%s%N; }
+# The node monotonic clock in ns: ktime_get() from /proc/timer_list ("now
+# at <ns> nsecs"; root, which the daemon is), else /proc/uptime (10 ms).
+# Sets MONO and MONO_SRC (not in a subshell, so both survive).
+mono() {
+  MONO=$(sed -n "/^now at /{s/^now at \([0-9]*\) nsecs.*/\1/p;q;}" "$P/timer_list" 2>/dev/null)
+  if [ -n "$MONO" ]; then MONO_SRC=timer_list; return; fi
+  _u=$(cut -d" " -f1 "$P/uptime" 2>/dev/null)
+  MONO_SRC=uptime; MONO="${_u%.*}${_u#*.}0000000"
+}
 
 # Sets PID, CGPATH and DIR for container id $1; NPID is the count found.
 find_target() {
@@ -327,6 +368,72 @@ detached)
   echo "exit_code=$rc"
   exit "$rc"
   ;;
+watch)
+  # args: cid timeout label target_pod target_node daemon_pod
+  cid=$1; label=$3
+  out=/tmp/fyp-fk-$label.out
+  check "$cid" || { echo "WATCH: REFUSED (check failed)"; exit 1; }
+  [ ! -e "$out" ] || { echo "WATCH: REFUSED ($out exists: label already used)"; exit 1; }
+  setsid nohup sh -c "$self" fyp-fk-watcher "$self" watcher "$cid" "$PID" "$2" "$label" "$4" "$5" "$6" </dev/null >"$out" 2>&1 &
+  echo "watcher_started_wall_ns=$(now)"
+  echo "watcher_out=$out"
+  echo "WATCH: OK"
+  ;;
+watcher)
+  # args: cid pid timeout label target_pod target_node daemon_pod
+  # Polls only: no write to any cgroup file, no signal to any process.
+  cid=$1; PID=$2; timeout_s=$3
+  echo "watcher_pid=$$"
+  echo "label=$4"
+  echo "kind=watch"
+  echo "target_pod=$5"
+  echo "target_node=$6"
+  echo "daemon_pod=$7"
+  echo "container_id=$cid"
+  echo "pid=$PID"
+  echo "timeout_s=$timeout_s"
+  echo "poll_interval_s=0.2"
+  s0=$(now)
+  echo "watch_started_wall_ns=$s0"
+  _end=$(( s0 + timeout_s * 1000000000 ))
+  polls=0; errs=0; last_clean=""
+  while [ "$(now)" -lt "$_end" ]; do
+    case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
+      *"$cid"*) ;;
+      *) echo "watch_lost=the cgroup line of pid $PID no longer holds the container id"; echo "polls=$polls"
+         echo "exit_code=9"; exit 9 ;;
+    esac
+    _tb=$(now)
+    _q=$(nsenter -t "$PID" -n tc qdisc show dev eth0 2>&1); _qrc=$?
+    polls=$(( polls + 1 ))
+    if [ "$_qrc" -eq 0 ] && printf "%s\n" "$_q" | grep -q "^qdisc netem "; then
+      _w=$(now); mono
+      echo "netem_seen_wall_ns=$_w"
+      echo "netem_seen_mono_ns=$MONO"
+      echo "mono_source=$MONO_SRC"
+      echo "detecting_poll_wall_ns_before=$_tb"
+      echo "last_clean_poll_wall_ns_before=${last_clean:-none}"
+      echo "qdisc_line=$(printf "%s\n" "$_q" | grep -m1 "^qdisc netem " | tr -s " ")"
+      echo "polls=$polls"
+      echo "read_errors=$errs"
+      echo "exit_code=0"
+      exit 0
+    fi
+    if [ "$_qrc" -ne 0 ]; then
+      errs=$(( errs + 1 ))
+      [ "$errs" -gt 1 ] || echo "read_error_first=rc $_qrc: $(printf "%s" "$_q" | head -n 1)"
+    else
+      last_clean=$_tb
+    fi
+    sleep 0.2
+  done
+  echo "netem_seen=no"
+  echo "last_clean_poll_wall_ns_before=${last_clean:-none}"
+  echo "polls=$polls"
+  echo "read_errors=$errs"
+  echo "exit_code=8"
+  exit 8
+  ;;
 result)
   out=/tmp/fyp-fk-$1.out
   if [ -f "$out" ]; then cat "$out"; else echo "result=missing ($out)"; exit 1; fi
@@ -431,6 +538,16 @@ case "${MODE}" in
   --result)
     set +e; dexec result "${LABEL}"; rc=$?; set -e
     exit "${rc}"
+    ;;
+  --watch)
+    L="$(leader)" || die "no Patroni member answered /cluster; nothing done"
+    [[ "${L}" == "${POD}" ]] || die "${POD} is not the current leader (leader: ${L:-none}); nothing done"
+    echo "leader=${L}"
+    set +e
+    dexec watch "${CID}" "${TIMEOUT}" "${LABEL}" "${POD}" "${NODE}" "${DAEMON}"
+    rc=$?
+    set -e
+    [[ "${rc}" -eq 0 ]] || die "the watcher did not start"
     ;;
   --kill-frozen)
     set +e; dexec killfrozen "${CID}"; rc=$?; set -e

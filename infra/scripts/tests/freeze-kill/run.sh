@@ -18,6 +18,13 @@
 #    never confirms (freeze_confirmed=no, still killed at the deadline,
 #    exit_code=4, never thawed); killfrozen refusals (not frozen; an issuer
 #    still running) and a kill.
+#    The qdisc watcher (--watch, P7 brief Section 6 item 1): laptop-side
+#    arguments and refusals (a replica, a timeout outside 30 to 3600 s, no
+#    label); in-container, with an `nsenter` shim that prints a qdisc from a
+#    file: netem seen after a switch (stamps on both clocks, the poll bounds,
+#    exit_code=0, nothing frozen, the target alive); the /proc/uptime
+#    fallback for the monotonic clock; a timeout (netem_seen=no, exit_code=8);
+#    the target gone (watch_lost, exit_code=9).
 # C. grep: the only write to any cgroup.freeze under infra/scripts is
 #    `echo 1 >`.
 #
@@ -79,6 +86,13 @@ laptop "run without label (usage)"     2 no  "${KIND_SERVER}" patroni-1 -- --run
 laptop "target etcd-0 refused"         1 no  "${KIND_SERVER}" patroni-0 -- --check etcd-0
 laptop "label with a slash refused"    1 no  "${KIND_SERVER}" patroni-0 -- --result a/b patroni-1
 laptop "drill on the leader refused"   1 no  "${KIND_SERVER}" patroni-1 -- --drill patroni-1
+laptop "watch on the leader"           0 yes "${KIND_SERVER}" patroni-1 -- --watch patroni-1 --timeout 300 --label w-r-20261201T000000Z-abcd
+grep -q -- " watch $(printf '%064d' 7) 300 w-r-20261201T000000Z-abcd patroni-1 node-patroni-1 chaos-daemon-x1\$" "${FK_LOG}" \
+  && ok "A watch: watch mode with cid, timeout, label, pod, node, daemon" || { bad "A watch: arguments wrong"; tail -n 2 "${FK_LOG}" | cut -c1-120; }
+laptop "watch on a replica refused"    1 no  "${KIND_SERVER}" patroni-0 -- --watch patroni-1 --timeout 300 --label x1
+laptop "watch timeout 29 refused"      1 no  "${KIND_SERVER}" patroni-1 -- --watch patroni-1 --timeout 29 --label x1
+laptop "watch timeout 3601 refused"    1 no  "${KIND_SERVER}" patroni-1 -- --watch patroni-1 --timeout 3601 --label x1
+laptop "watch without label (usage)"   2 no  "${KIND_SERVER}" patroni-1 -- --watch patroni-1 --timeout 300
 laptop "EKS server, FYP_TARGET unset"  1 no  "${EKS_SERVER}"  patroni-0 -- --check patroni-1
 laptop "FYP_TARGET=eks, kind server"   1 no  "${KIND_SERVER}" patroni-0 FYP_TARGET=eks -- --check patroni-1
 laptop "FYP_TARGET=eks, EKS server"    0 yes "${EKS_SERVER}"  patroni-0 FYP_TARGET=eks -- --check patroni-1
@@ -91,6 +105,9 @@ IN="$(cat "${IN_FILE}")"
 CID="$(printf '%064d' 42)"
 mkdir -p "${TMP}/shim"
 printf '#!/bin/sh\necho cgroup2fs\n' > "${TMP}/shim/stat"; chmod +x "${TMP}/shim/stat"
+# nsenter shim for the watcher: prints the qdisc in $FK_QDISC (rc 0).
+printf '#!/bin/sh\ncat "$FK_QDISC"\n' > "${TMP}/shim/nsenter"; chmod +x "${TMP}/shim/nsenter"
+export FK_QDISC="${TMP}/qdisc-now"
 
 setup_tree() { # -> sets FP FG TPID TDIR; starts the target and the kernel loop
   FP="${TMP}/proc-$1"; FG="${TMP}/cg-$1"
@@ -183,6 +200,63 @@ incont killfrozen "${CID}" > "${TMP}/k3" 2>&1; rc=$?
 sleep 0.2
 [[ "${rc}" -eq 0 ]] && grep -qx 'KILL-FROZEN: DONE' "${TMP}/k3" && ! kill -0 "${TPID}" 2>/dev/null && grep -q '^pid_gone_wall_ns=' "${TMP}/k3" \
   && ok "B killfrozen: frozen, no issuer running: killed" || { bad "B killfrozen kill"; sed 's/^/    /' "${TMP}/k3"; }
+
+run_watch() { # name timeout netem-after-s(or never|lose) mono(timer_list|uptime) want-exit
+  setup_tree "w$1"
+  case "$4" in
+    timer_list) printf 'Timer List Version: v0.9\nHRTIMER_MAX_CLOCK_BASES: 8\nnow at 123456789012 nsecs\n' > "${FP}/timer_list" ;;
+    uptime) printf '12345.67 999.00\n' > "${FP}/uptime" ;;
+  esac
+  echo 'qdisc noqueue 0: root refcnt 2 ' > "${FK_QDISC}"
+  local lbl="fktest-w$1-$$" out
+  out="/tmp/fyp-fk-${lbl}.out"
+  incont watch "${CID}" "$2" "${lbl}" patroni-1 node-1 chaos-daemon-x1 > "${TMP}/wstart-$1" 2>&1
+  grep -qx 'WATCH: OK' "${TMP}/wstart-$1" || { bad "B watch $1: start"; sed 's/^/    /' "${TMP}/wstart-$1"; return; }
+  local switch_ns=""
+  case "$3" in
+    never) ;;
+    lose) sleep 0.5; kill "${TPID}" ;;
+    *) sleep "$3"; switch_ns="$(date +%s%N)"
+       echo 'qdisc netem 1: root refcnt 17 limit 1000 delay 5ms' > "${FK_QDISC}" ;;
+  esac
+  local t=0
+  until grep -q '^exit_code=' "${out}" 2>/dev/null; do sleep 0.1; t=$(( t + 1 )); [[ "${t}" -lt 100 ]] || break; done
+  cp "${out}" "${TMP}/wres-$1"
+  local ec w m lc polls alive=no fz
+  ec="$(kv exit_code "${out}")"; w="$(kv netem_seen_wall_ns "${out}")"; m="$(kv netem_seen_mono_ns "${out}")"
+  lc="$(kv last_clean_poll_wall_ns_before "${out}")"; polls="$(kv polls "${out}")"
+  kill -0 "${TPID}" 2>/dev/null && alive=yes
+  fz="$(cat "${TDIR}/cgroup.freeze" 2>/dev/null || echo gone)"
+  grep -qvE '^[a-z_0-9]+=' "${out}" && { bad "B watch $1: a line that is not key=value"; sed 's/^/    /' "${out}"; }
+  grep -qE '^(freeze|kill)_' "${out}" && bad "B watch $1: a freeze or kill line"
+  [[ "${ec}" == "$5" ]] || { bad "B watch $1: exit_code=${ec} (want $5)"; sed 's/^/    /' "${out}"; return; }
+  case "$1" in
+    seen|uptime)
+      local lag_ms=$(( (w - switch_ns) / 1000000 ))
+      if [[ -n "${w}" && "${lag_ms}" -ge 0 && "${lag_ms}" -lt 600 && "${lc}" =~ ^[0-9]{19}$ && "${lc}" -lt "${switch_ns}" \
+            && "${polls}" -ge 2 && "${fz}" == 0 && "${alive}" == yes ]]; then
+        ok "B watch $1: netem seen ${lag_ms} ms after the switch, last clean poll before it, ${polls} polls, mono ${m} ($(kv mono_source "${out}")), nothing frozen, target alive"
+      else bad "B watch $1: lag ${lag_ms} ms, last clean ${lc}, polls ${polls}, freeze ${fz}, alive ${alive}"; sed 's/^/    /' "${out}"; fi
+      [[ "$4" == timer_list && "${m}" == 123456789012 && "$(kv mono_source "${out}")" == timer_list ]] \
+        || [[ "$4" == uptime && "${m}" == 12345670000000 && "$(kv mono_source "${out}")" == uptime ]] \
+        || bad "B watch $1: mono ${m} from $(kv mono_source "${out}") (want the $4 value)" ;;
+    timeout)
+      grep -qx 'netem_seen=no' "${out}" && [[ -z "${w}" && "${fz}" == 0 && "${alive}" == yes ]] \
+        && ok "B watch timeout: netem_seen=no, exit_code=8 after ${polls} polls, nothing frozen" || { bad "B watch timeout"; sed 's/^/    /' "${out}"; } ;;
+    lost)
+      grep -q '^watch_lost=' "${out}" && ok "B watch lost: the target gone, watch_lost, exit_code=9" || { bad "B watch lost"; sed 's/^/    /' "${out}"; } ;;
+  esac
+  kill "${TPID}" 2>/dev/null
+}
+run_watch seen    30 0.7   timer_list 0
+run_watch uptime  30 0.5   uptime     0
+run_watch timeout 1  never timer_list 8
+run_watch lost    30 lose  timer_list 9
+for k in watcher_pid label kind target_pod target_node daemon_pod container_id pid timeout_s poll_interval_s watch_started_wall_ns \
+         netem_seen_wall_ns netem_seen_mono_ns mono_source detecting_poll_wall_ns_before last_clean_poll_wall_ns_before qdisc_line polls read_errors exit_code; do
+  grep -q "^${k}=" "${TMP}/wres-seen" || bad "B watch seen: no ${k}= line"
+done
+[[ "$(tail -n 1 "${TMP}/wres-seen")" == exit_code=0 ]] && ok "B watch seen: every key present, exit_code= last" || bad "B watch seen: exit_code not last"
 
 # ---------------------------------------------------------------- C. never thaw
 writes="$(grep -rnE '>[[:space:]]*[^[:space:]]*cgroup\.freeze' "${SCRIPTS}" --include='*.sh' --exclude-dir=tests | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || true)"
