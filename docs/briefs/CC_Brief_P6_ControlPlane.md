@@ -540,6 +540,10 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
     3. 32.5.1 now reads: `cp-ctl.sh status` shows the new image digest, `log` 1.0 and `kind-mean-bootstrap`.
     4. Before 32.4's commit: say where item 1's means came from. If they came from loadgen's acknowledgements rather than `wallet_request_seconds_sum` and `_count`, recompute item 1 from session 4's `prom-export.sh` series if those series were exported, and report both sets side by side. The gate stands on the histogram figures. If the series were not exported, say so; run b on kind is then the first histogram check, and `p6-d.md` states it.
 
+### 30 Nov 2026, correction 34
+
+34. **`prom-export.sh` exports `write_mean` and its histogram series.** Add to its query list (1) `sum(rate(wallet_request_seconds_sum{job="wallet",service="transaction",route="/api/transfers"}[30s])) / sum(rate(wallet_request_seconds_count{job="wallet",service="transaction",route="/api/transfers"}[30s]))` as `write_mean`, and (2) the raw `wallet_request_seconds_sum` and `_count` for that route. Update any test or golden file that lists the queries; `shellcheck` clean. Then commit `p6-d.md` and stop. No push, no tag.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
