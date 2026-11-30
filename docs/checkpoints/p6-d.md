@@ -231,3 +231,83 @@ clusters` lists `fyp`; kind-fyp's server is `https://127.0.0.1:37191`.
 6. **The EKS fault-timing issue still stands** (Stop 3 section 10 item 5).
    Run b's fault was applied by a scratch driver. It took the run's output
    path as an argument and applied at t_s 120.8, but it is not committed.
+
+## 6. Correction 35 (30 Nov 2026)
+
+### 35.1 Live check of `prom-export.sh` on `fyp`
+
+**Docker rule, start record:** `pgrep` found Docker Desktop;
+`docker-desktop | Docker Desktop`; `kind get clusters` lists `fyp`;
+kind-fyp's server is `https://127.0.0.1:37191`. Prometheus has run since
+27 Nov 05:02Z, so run b's range was still in Prometheus. No new run was started.
+
+**Export:** `prom-export.sh p6-d 2026-11-30T07:02:00Z 2026-11-30T07:09:00Z`
+(run b's wall range is 07:02:33 to 07:08:00, with a margin either side).
+26 queries, 0 failed, none empty, one port-forward start, 0 retries. Written
+to `docs/evidence/p6-d/series/`. Check script and output:
+`p6-d/c35-live-check.py`, `.txt`.
+
+| | Criterion | Result |
+|---|---|---|
+| a | the three new files non-empty | **PASS**: `signal-write_mean.json`, `raw-wallet_request_seconds_sum-transfers.json`, `raw-wallet_request_seconds_count-transfers.json`, 1 series and 85 points each |
+| b | `write_mean` recomputed from the raw exports equals `signal-write_mean.json`, relative difference < 1e-9 | **FAIL as written** (see below): max 1.59e-01. 65 of 71 points agree to 2.3e-16; the 6 others agree exactly (< 1.2e-16) only with a different first sample |
+| c | medians within 5% of 0.0200 / 0.0954 / 0.0137 | **PASS**: 0.019915 (-0.42%, n 19) / 0.095383 (-0.02%, n 20) / 0.013812 (+0.81%, n 12) |
+
+**Why (b) fails, and what it shows.**
+- **The recompute.** rate()'s window (t-30, t] starts at the first raw scrape
+  after t-30. `_sum` and `_count` are scraped together, so rate()'s
+  extrapolation cancels in the ratio. The ratio is then (S(t) - S(first)) /
+  (C(t) - C(first)).
+- **The export loses the sample times.** It is a 5 s `query_range`, so each
+  point is the latest sample at or before the step, and the scrape times are
+  gone.
+  - When a scrape landed in (t-30, t-25], the first sample is the value at
+    t-25. That covers 65 of 71 points, which agree to 2.3e-16.
+  - At 6 points (07:03:05, 07:03:40, 07:04:45, 07:05:50, 07:06:55,
+    07:08:15Z) no scrape landed there, so the first sample is the value at
+    t-20. With that choice all 6 agree exactly. With t-25 they differ by
+    1.3e-04 to 1.59e-01.
+- **The step values can't decide which case applies.** A missing scrape and a
+  flat counter (before the run's first transfer) look the same in them. So no
+  rule that uses only this export can pick the right sample every time, and
+  I'm not claiming a PASS.
+- **Clock steps.** Each of the 6 points falls a few seconds after one of
+  clockwatch's 28 wall-clock steps in that range. Most steps didn't cause one,
+  so the link is plausible, not shown.
+- **NaN points.** 14 points are NaN: no transfer in the window, before the
+  run and after it. That's stale by design (32.2).
+- **Conclusion.** The export is consistent with Prometheus's own
+  `write_mean` at every point; the step grid alone can't prove it at 6 of them.
+- **To make (b) checkable exactly** (needs your decision):
+  - export the raw samples with their timestamps (an instant query of
+    `wallet_request_seconds_sum{...}[<range>]`); or
+  - use a step well below the scrape interval.
+
+### 35.2 Test
+
+`infra/scripts/tests/prom-export/run.sh` (`d47dc4d`):
+- **How it reads the expressions:** it parses both expressions out of the
+  source with `ast`, evaluating each with its own `WRITE_SEL`. That is the
+  Python block in `prom-export.sh`, and `QUERIES["write_mean"]["value"]` in
+  `signals.py`, which is not imported.
+- **Cases:** `same` checks the two are equal after collapsing whitespace.
+  `detects` checks that a `[60s]` copy compares unequal.
+- **Results:** `PROM-EXPORT WRITE_MEAN: ALL PASS`. Run against a scratch copy
+  with a drifted export expression, it exits 1. `shellcheck -x` is clean.
+
+### 35.3 Phase 7 worktree
+
+| Step | Output |
+|---|---|
+| `git worktree list` (before) | `/home/shawn/projects/fyp-predictive-failover d47dc4d [main]`; `/home/shawn/projects/fyp-predictive-failover-p7 3a79d8e [p7/experiment]` |
+| `git -C .../fyp-predictive-failover-p7 status --porcelain` | empty (0 lines) |
+| `git worktree remove /home/shawn/projects/fyp-predictive-failover-p7` | rc 0 |
+| `git branch -d p7/experiment` | `Deleted branch p7/experiment (was 3a79d8e).` (merged in `6b35d6a`) |
+| `git worktree list` (after) | `/home/shawn/projects/fyp-predictive-failover d47dc4d [main]` |
+
+Correction 35's commits:
+- `3050751` (the brief);
+- `d47dc4d` (the test);
+- this report section.
+
+Not pushed.
