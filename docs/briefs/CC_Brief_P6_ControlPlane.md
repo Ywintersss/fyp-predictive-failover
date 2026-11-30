@@ -544,6 +544,20 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
 34. **`prom-export.sh` exports `write_mean` and its histogram series.** Add to its query list (1) `sum(rate(wallet_request_seconds_sum{job="wallet",service="transaction",route="/api/transfers"}[30s])) / sum(rate(wallet_request_seconds_count{job="wallet",service="transaction",route="/api/transfers"}[30s]))` as `write_mean`, and (2) the raw `wallet_request_seconds_sum` and `_count` for that route. Update any test or golden file that lists the queries; `shellcheck` clean. Then commit `p6-d.md` and stop. No push, no tag.
 
+### 30 Nov 2026, correction 35
+
+35. Commits 5605e9f, 49efe8a and 9560314 are accepted. The merge 6b35d6a is the user's; leave it.
+    1. **Live check of `prom-export.sh` on `fyp`.** Docker rule (brief Section 9) first. Export kind run b's time range. PASS when:
+       1. the three new files are non-empty;
+       2. `write_mean` recomputed from the raw `_sum` and `_count` exports equals `signal-write_mean.json` at the same timestamps (relative difference < 1e-9);
+       3. its medians before, during and after the fault are each within 5% of `p6-d.md`'s 0.0200 / 0.0954 / 0.0137.
+
+       If run b's range is no longer in Prometheus, stop and report. Do not start a new run without asking.
+    2. Add a test to the script suites: the `write_mean` expression in `prom-export.sh` equals the one in `signals.py` (string compare after collapsing whitespace).
+    3. Phase 7 moves to `main`. Record `git worktree list`. If `git -C /home/shawn/projects/fyp-predictive-failover-p7 status --porcelain` is empty, run `git worktree remove` on it, then `git branch -d p7/experiment` (never `-D`). If either one refuses, stop and report. Record `git worktree list` again.
+
+    Commit the correction text first, then the code. End with `CORRECTION 35 DONE <commit>`. Do not push.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
