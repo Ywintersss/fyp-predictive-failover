@@ -500,6 +500,24 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
 30. **Never, in this session:** `modprobe` or any module load on a node (preloading is a node change that needs a decision first); editing a running NetworkChaos; a second apply after a reset (correction 25.1); a fault other than those in item 29; any change to the control plane's params, image or chart; `recommend`; any docker or kind command (if one seems needed, stop and ask; the Docker rule in brief Section 9 applies word for word).
 
+### 29 Nov 2026, after Stop 3
+
+31. **write_p95 resolution (OQ69), read-only, offline.** No cluster, AWS,
+    docker or kind. From the run folders and docs/evidence/p6-s4/series/:
+    1. For runs L, F5 and F10, the share of transfer requests per
+       wallet_request_seconds bucket in each run's steady window
+       (t_s 30-120) and fault window (6 evaluations after the apply to the
+       fault's end), from loadgen's own latency records if the bucket
+       series were not exported. Say which source you used.
+    2. Check this explanation: with nearly every request in one bucket,
+       histogram_quantile(0.95) = lower + 0.95 * width (0.02425 steady,
+       0.2425 under both faults). Report the observed values beside it.
+    3. The exact mean latency per window,
+       rate(_sum[30s]) / rate(_count[30s]), if the series allow;
+       otherwise the mean from loadgen's records, labelled as such.
+    4. One table, at most 15 lines, in docs/checkpoints/p6-c.md as an
+       appendix "write_p95 resolution". No change to any code or values.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).

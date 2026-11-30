@@ -333,3 +333,41 @@ acks' near offset. Clockwatch: no step inside any run.
     directly rather than inferring them from the history.
 14. **Meta `dirty true`:** every run's meta shows the tree dirty because
     `CLAUDE.md` is untracked; decide whether to commit or ignore it.
+
+## Appendix: write_p95 resolution (correction 31, OQ69)
+
+Written 29 Nov 2026, offline and read-only. **Source: loadgen's own records.**
+The export (`series/index.tsv`) has no `wallet_request_seconds` series, so
+the shares and the means come from each run's `acks.jsonl`: transfers with
+outcome `ack`, latency `done_mono_ns - sent_mono_ns`, placed on t_s by
+`done_mono_ns - schedule_start_mono_ns`, against the wallet's bucket edges
+(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, ...). Steady window t_s
+30-120. Fault window: the 18 evaluations from the sixth after the apply to
+the fault's end (F5 t_s 162.68 to 247.68, F10 163.33 to 248.33). The
+transfers counted are the ones those evaluations' 30 s rate windows cover
+(F5 132.68 to 247.68, F10 133.33 to 248.33). "Observed" is the control
+plane's `write_p95` over the same evaluations. Script and output:
+`p6-s4/c-oq69-write-p95.py`, `.txt`.
+
+| Run, window | Transfers | Share in the main bucket | Other buckets | lower + 0.95 x width | Observed write_p95, median (min to max), n | Quantile of loadgen's buckets | Mean, loadgen records |
+|---|---|---|---|---|---|---|---|
+| L steady | 3,170 | 99.21% (0.01, 0.025] | 0.79% (0.025, 0.05] | 0.02425 | 0.024299 (0.024266 to 0.024330), 18 | 0.02436 | 0.01813 s |
+| F5 steady | 3,170 | 99.05% (0.01, 0.025] | 0.95% (0.025, 0.05] | 0.02425 | 0.024340 (0.024314 to 0.024398), 18 | 0.02439 | 0.01822 s |
+| F5 fault | 4,028 | 99.93% (0.1, 0.25] | 0.07% (0.075, 0.1] | 0.2425 | 0.24239 (0.242272 to 0.242450), 18 | 0.24249 | 0.10620 s |
+| F10 steady | 3,170 | 98.90% (0.01, 0.025] | 1.10% (0.025, 0.05] | 0.02425 | 0.024355 (0.024282 to 0.024411), 18 | 0.02441 | 0.01811 s |
+| F10 fault | 4,033 | 99.28% (0.1, 0.25] | 0.72% (0.25, 0.5] | 0.2425 | 0.24317 (0.242828 to 0.244094), 18 | 0.24353 | 0.18873 s |
+
+- **The explanation holds.** Each observed median is within 0.3% of lower +
+  0.95 x width (L +0.20%, F5 fault -0.05%, F10 fault +0.28%). It moves only by
+  the small share outside the main bucket: requests above the bucket raise it
+  (every steady window, and F10's 0.72% in (0.25, 0.5]), requests below lower
+  it (F5's share under 0.1). The fault medians match Stop 3 (0.24239,
+  0.24317).
+- **The means separate the faults where the p95 cannot.** F5 0.106 s, F10
+  0.189 s (1.78x), steady about 0.018 s. Both fault windows sit in one bucket,
+  so `histogram_quantile` returns nearly the same value for both.
+- **The exact mean, `rate(_sum[30s]) / rate(_count[30s])`, is not
+  available:** `_sum` and `_count` were not exported. The means above are
+  from loadgen's records. They are client-side, so they include the hop from
+  loadgen to the transaction service, and the bucket shares are approximate
+  for the same reason. No code or values were changed.
