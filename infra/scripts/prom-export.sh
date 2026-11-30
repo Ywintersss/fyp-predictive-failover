@@ -9,7 +9,10 @@
 #      infra/charts/observability/files/dashboards/failover-overview.json and
 #      for the raw series patroni_xlog_location, patroni_xlog_replayed_location,
 #      patroni_replica, fyp_cp_score, fyp_cp_threshold, fyp_cp_signal,
-#      fyp_cp_armed and fyp_pg_replication_replay_lag_seconds.
+#      fyp_cp_armed and fyp_pg_replication_replay_lag_seconds; and, for
+#      /api/transfers on the transaction service, the control plane's
+#      write_mean (sum(rate(_sum[30s])) / sum(rate(_count[30s])), D305) and
+#      the raw wallet_request_seconds_sum and _count (correction 34).
 #   3. Each answer to docs/evidence/<label>/series/<file>.json, and an
 #      index.tsv: file, panel, refId, title, expression, status, series, points.
 #   4. Prints the series count per query, a warning for any query that
@@ -132,6 +135,14 @@ for name in ("patroni_xlog_location", "patroni_xlog_replayed_location", "patroni
              "fyp_cp_score", "fyp_cp_threshold", "fyp_cp_signal", "fyp_cp_armed",
              "fyp_pg_replication_replay_lag_seconds"):
     queries.append((f"raw-{name}.json", "-", "-", f"raw {name}", name))
+# The control plane's write_mean (D305, P6 corrections 32 and 34), as
+# fyp_control_plane/signals.py has it, and the raw _sum and _count it divides.
+WRITE_SEL = 'job="wallet",service="transaction",route="/api/transfers"'
+queries.append(("signal-write_mean.json", "-", "-", "write_mean",
+                f"sum(rate(wallet_request_seconds_sum{{{WRITE_SEL}}}[30s]))"
+                f" / sum(rate(wallet_request_seconds_count{{{WRITE_SEL}}}[30s]))"))
+for name in ("wallet_request_seconds_sum", "wallet_request_seconds_count"):
+    queries.append((f"raw-{name}-transfers.json", "-", "-", f"raw {name} /api/transfers", f"{name}{{{WRITE_SEL}}}"))
 
 PROXY_PATH = "/api/v1/namespaces/monitoring/pods/prometheus-0:9090/proxy/api/v1/query_range"
 
@@ -218,7 +229,7 @@ finally:
     fwd.stop()
 
 with open(f"{out}/index.tsv", "w", encoding="utf-8") as fh:
-    fh.write(f"# prom-export.sh {label}: every panel query of failover-overview.json and three raw Patroni series\n")
+    fh.write(f"# prom-export.sh {label}: every panel query of failover-overview.json, the raw series and write_mean\n")
     fh.write(f"# Prometheus /api/v1/query_range, step {step}, {start}..{end}, through a port-forward to monitoring/prometheus-0"
              f" (started {fwd.starts} time(s), {retries_total} query retries; final path: {via})\n")
     fh.write("file\tpanel\trefId\ttitle\texpression\tstatus\tseries\tpoints\n")
