@@ -12,12 +12,18 @@ A run's evidence lives in up to three places (context pass B.1):
    in their names. They are given explicitly (`fault_files`), or found in the
    run folder as `*fault*.txt` / `*-apply.txt`.
 
-The harness (Stop B) puts its own files into the run folder. Their names are
-fixed here and Stop B confirms them: scenario.yaml and scenario.sha256,
-run-record.json (designated member, target with node and zone, gate
-results), netem-seen.txt (netem_seen_wall_ns=), issuer.txt (freeze-kill.sh
-stamps), patroni/ (history.json, <member>.log), row-ids/result.json,
-control-plane.json (the control plane's status right after the arm).
+The harness (infra/scripts/experiment/scenario-run.sh, Stop B) copies its
+own files into the run folder, under these names (confirmed in p7-b.md):
+scenario.yaml and scenario.sha256; run-record.json (designated member,
+target {pod, node, zone}, gate results, harness verdicts); gate.txt;
+fault-apply.txt and fault-delete.txt (netchaos.sh's output); netem-seen.txt
+(freeze-kill.sh --result of the watcher: netem_seen_wall_ns=,
+netem_seen_mono_ns=, mono_source=); patroni/ (history.json, history.txt,
+cluster.json, <member>.log, <member>-previous.log). The row-id result and the
+control plane's status after the arm stay with loadgen-run.sh's ${EV} files
+(${EV}.row-ids/, ${EV}.control-plane.json), found through ${EV}.txt; the
+run-folder names row-ids/ and control-plane.json are read first if present.
+issuer.txt (freeze-kill.sh stamps) is Stop C's.
 
 Older folders lack the harness files. They load with those fields None or
 empty, never invented; `missing` lists what was absent.
@@ -120,6 +126,7 @@ class Run:
     lines: list[dict[str, Any]]
     netchaos: NetChaos | None
     netem_seen: Stamp | None
+    netem_seen_mono_ns: int | None
     freeze: dict[str, Stamp]
     fault_kv: dict[str, str]
     fault_leader: str | None
@@ -245,6 +252,9 @@ def parse_netchaos(path: Path) -> dict[str, Any]:
     m = re.search(r"^netem_seen_wall_ns=(\d+)", text, re.M)
     if m:
         out["netem_seen_wall_ns"] = int(m.group(1))
+    m = re.search(r"^netem_seen_mono_ns=(\d+)", text, re.M)
+    if m:
+        out["netem_seen_mono_ns"] = int(m.group(1))
     return out
 
 
@@ -358,6 +368,7 @@ def load_run(
     cands += sorted(p for p in run_dir.glob("*fault*.txt")) + sorted(run_dir.glob("*-apply.txt"))
     nc_raw: dict[str, Any] | None = None
     netem_ns: int | None = None
+    netem_mono: int | None = None
     netem_src = None
     for p in dict.fromkeys(cands):
         if not p.is_file():
@@ -366,6 +377,7 @@ def load_run(
         d = parse_netchaos(p)
         if d.get("netem_seen_wall_ns") is not None and netem_ns is None:
             netem_ns, netem_src = d["netem_seen_wall_ns"], str(p)
+            netem_mono = d.get("netem_seen_mono_ns")
         if any(k in d for k in ("apply_before", "apply_after", "injected_at")):
             if nc_raw is None:
                 nc_raw = d
@@ -379,6 +391,8 @@ def load_run(
         kv = libs.fault_timing().read_kv(str(ns_file))
         if kv.get("netem_seen_wall_ns", "").isdigit():
             netem_ns, netem_src = int(kv["netem_seen_wall_ns"]), str(ns_file)
+            if kv.get("netem_seen_mono_ns", "").isdigit() and kv.get("mono_source") == "timer_list":
+                netem_mono = int(kv["netem_seen_mono_ns"])
     netchaos = None
     if nc_raw is not None:
         src = nc_raw["source"]
@@ -482,6 +496,7 @@ def load_run(
         lines=lines,
         netchaos=netchaos,
         netem_seen=netem_seen,
+        netem_seen_mono_ns=netem_mono,
         freeze=freeze,
         fault_kv=fault_kv,
         fault_leader=fault_leader,

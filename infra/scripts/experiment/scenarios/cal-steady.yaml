@@ -1,0 +1,10 @@
+# Calibration steady run (plan 9.2, D310): no fault. Session 5 runs two; b,
+# the band and the floor come from both. Flat keys only: experiment/lib/
+# scenario.py reads this subset of YAML and refuses anything else.
+name: cal-steady
+length_s: 600
+load_profile: steady
+rate_per_s: 50
+mix: 70/30
+seed: 20261105
+fault_count: 0

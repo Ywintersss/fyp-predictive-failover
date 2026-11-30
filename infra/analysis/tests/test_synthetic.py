@@ -208,3 +208,34 @@ def test_validity_has_no_lower_bound_and_leaves_anchor_lines_out():
     r = validity.check(lines, INJ_AFTER_23, PARAMS)
     assert r["pass"] and r["seqs"] == [17, 18, 19, 20, 21, 23] and r["anchor_seqs_left_out"] == [22]
     assert not validity.check(_lines(0.0), 3 * 5.0 + 1, PARAMS)["pass"]  # fewer than 6 before
+
+
+def test_harness_files_and_kind_mono_cross_check(synth):
+    """Stop B's run-folder names (scenario.yaml, run-record.json,
+    netem-seen.txt from freeze-kill.sh --result) and, on kind, the watcher's
+    monotonic stamp beside the wall-clock one."""
+    import json
+
+    from conftest import MONO0, wall_at
+
+    s = synth()
+    man = json.loads((s.dir / "manifest.json").read_text())
+    man["provenance"]["meta"]["environment"] = "kind"
+    (s.dir / "manifest.json").write_text(json.dumps(man))
+    s.netchaos(leader="patroni-1", event_t_s=120.0, netem_t_s=None)
+    (s.dir / "netem-seen.txt").write_text(
+        "# freeze-kill.sh --result w-x patroni-0\ntarget_pod=patroni-0\n"
+        f"netem_seen_wall_ns={wall_at(120.3)}\nnetem_seen_mono_ns={MONO0 + 120_250_000_000}\n"
+        "mono_source=timer_list\nexit_code=0\n"
+    )
+    (s.dir / "scenario.yaml").write_text("name: slow-recovers\nlength_s: 300\n")
+    (s.dir / "run-record.json").write_text(json.dumps({"target": {"pod": "patroni-0", "node": "n", "zone": None}}))
+    run = load_run(s.dir)
+    assert run.scenario["name"] == "slow-recovers"
+    inj = inject(run)
+    assert inj.source.startswith("netem-seen") and inj.t_s == pytest.approx(120.3, abs=1e-6)
+    assert inj.cross_check["netem_seen_mono_t_s"] == pytest.approx(120.25, abs=1e-9)
+    assert inj.cross_check["wall_minus_mono_s"] == pytest.approx(0.05, abs=1e-6)
+    from fyp_analysis.outcome import leader_at_injection
+
+    assert leader_at_injection(run, inj) == "patroni-0"  # the recorded target wins over netchaos's leader=

@@ -117,6 +117,17 @@ def inject(run: Run) -> Injection | None:
                 )
         else:
             inj.flags.append("no Chaos Mesh event to cross-check against")
+        env = (((run.manifest or {}).get("provenance") or {}).get("meta") or {}).get("environment")
+        if env == "kind" and run.netem_seen_mono_ns is not None:
+            # On kind the node and loadgen-0 share one kernel: the watcher's
+            # monotonic stamp is on t_s's own clock, free of the wall clock's
+            # steps (D276). A cross-check only; the wall-clock stamp stays.
+            mono_t = run.t_of_mono(run.netem_seen_mono_ns)
+            inj.cross_check = {
+                **(inj.cross_check or {}),
+                "netem_seen_mono_t_s": mono_t,
+                "wall_minus_mono_s": inj.t_s - mono_t,
+            }
         return inj
     if nc and nc.event:
         return _from(

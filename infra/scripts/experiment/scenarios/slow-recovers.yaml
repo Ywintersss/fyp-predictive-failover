@@ -1,0 +1,14 @@
+# The grid's slow fault Fe (D304, plan 6.1): 5 ms delay on all of the
+# target's egress from about 120 s for 120 s. Expected outcome: survived.
+name: slow-recovers
+length_s: 300
+load_profile: steady
+rate_per_s: 50
+mix: 70/30
+seed: 20261105
+fault_count: 1
+fault_1_type: netchaos-delay
+fault_1_target: target
+fault_1_latency_ms: 5
+fault_1_offset_s: 120
+fault_1_duration_s: 120

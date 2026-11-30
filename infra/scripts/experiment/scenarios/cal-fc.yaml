@@ -1,0 +1,15 @@
+# Calibration fault Fc (D302, D304): 10 ms delay on all of the target's
+# egress (netchaos.sh: action delay, direction to, no target), from about
+# 120 s after the run starts, for 120 s. Never feeds the curve.
+name: cal-fc
+length_s: 300
+load_profile: steady
+rate_per_s: 50
+mix: 70/30
+seed: 20261105
+fault_count: 1
+fault_1_type: netchaos-delay
+fault_1_target: target
+fault_1_latency_ms: 10
+fault_1_offset_s: 120
+fault_1_duration_s: 120
