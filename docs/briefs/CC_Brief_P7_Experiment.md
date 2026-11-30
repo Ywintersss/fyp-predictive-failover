@@ -265,3 +265,14 @@ Stop B is accepted (`cf82367`). Its decisions 1 to 16 stand; decisions 3 and 4 c
    2. Report every file:line changed, and confirm that nothing else (a launch template, `image_id`, an SSM parameter) chooses the image. Report the line where `eks-up.sh` passes `lab.tfvars.json`.
    3. Do not run terraform in any form (no init, validate, fmt, plan or apply). Run any existing repository test that reads the tfvars or the Terraform files, and report it.
    4. Commit it on its own: `terraform: pin node release_version 1.36.5-20261119 (OQ71)`.
+
+### 30 Nov 2026, correction 5
+
+Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
+
+5. **The mis-size guard is set per scenario (amends D300).**
+   1. Add a key `mis_size_guard: on|off` to the scenario files. `blip.yaml` is off. Every other scenario file is on. Evidence with no scenario file counts as on. `scenario.py` checks the key.
+   2. In `outcome.py`, with the guard off: no promotion in the window gives `survived`, whatever the failed transfers. Report those transfers as the fault's own cost: the count, the first and last t_s, and the counts by status and error code. With the guard on, D300 is unchanged.
+   3. Tests: synthetic blip runs with the guard off (failures, no promotion: `survived`, with the cost reported) and with it on (`mis-sized`). Report the new sha256 of `blip.yaml`.
+   4. Re-analyse Stop C run 3 (`r-20261130T122908Z-50e0`) into `docs/evidence/p7/c-run3-reanalysis.json`. Expected: `survived`, cost 306. Never touch its matrix line or `analysis.json`.
+   5. Append the result to `p7-c.md` as a new Section 9. Commit. Print `CORRECTION 5 DONE <commit>` and wait. Do not push.
