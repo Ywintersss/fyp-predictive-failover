@@ -236,4 +236,18 @@ No other shared file changes under this brief.
 
 ## 10. Corrections
 
-None yet. Corrections are numbered from 1 and committed here before their code.
+Corrections are numbered from 1 and committed here before their code.
+
+### 30 Nov 2026, corrections 1 and 2
+
+Stop A is accepted (`500e985`). Its decisions 1 to 16 stand, except decision 3, which correction 2 replaces.
+
+1. **Validity is a ceiling on scaled values (amends D312 and 2.2.6).**
+   1. On the 6 evaluations before injection (anchor-placed lines left out and counted, as Stop A decision 13 does), compute each signal's scaled value with the run's own parameter set: s = clamp((raw - b) / (c - b), 0, 1). The run is valid if every s is at or below a ceiling for every signal on all 6 evaluations. The ceiling is an argument, default 0.1, fixed at the freeze. There is no lower bound.
+   2. A stale signal on any of those 6 evaluations makes the run invalid, with the reason given.
+   3. The band and the margin are no longer part of validity. `calibrate` still writes the band (correction 2) as a reported figure.
+   4. Tests: synthetic runs at s = 0.09 (valid), 0.11 (invalid) and with a stale signal (invalid). Kind run b against `kind-placeholder-3` is now expected to pass. Report its six scaled values per signal.
+2. **Which steady lines `calibrate` uses (replaces Stop A decision 3).**
+   1. `b` keeps every non-stale line of each steady run (correction 17's method). `kind-placeholder-3` must still reproduce exactly.
+   2. The band and the score's steady 99th percentile (the D262 range's low end) use only non-stale lines with t_s >= 30.
+   3. The calibration file records the n for each and the rule used. Re-run the kind cross-check and the dry calibration and report what changed.
