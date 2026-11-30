@@ -534,6 +534,12 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
     Never in this correction: any change to `repl_lag`, the score form, the window, the evaluation interval, the switchover path or the gates; any EKS call; a fault other than item 5's; a docker or kind command outside the Docker rule.
 
+33. **Amends 32.3 and 32.5.1.**
+    1. The running control plane loads only a parameter set whose signals are exactly `repl_lag` and `write_mean`. Any other set is refused at config load with a clear error, and a test covers it. `kind-placeholder-1` and `-2` stay in the repository for offline rescoring of old evidence only. 32.3's rescoring test runs through the score module, not the running image.
+    2. Add `kind-mean-bootstrap`: `repl_lag` b and c as in `kind-placeholder-2`; `write_mean` b and c the same as `eks-uncalibrated`'s new entry (32.3: L's inclusive 95th percentile and F10's median during the fault); weights 0.5 and 0.5. It exists only so the new image can run runs a and b. The score under it is not judged, and it is not used again once `kind-placeholder-3` exists.
+    3. 32.5.1 now reads: `cp-ctl.sh status` shows the new image digest, `log` 1.0 and `kind-mean-bootstrap`.
+    4. Before 32.4's commit: say where item 1's means came from. If they came from loadgen's acknowledgements rather than `wallet_request_seconds_sum` and `_count`, recompute item 1 from session 4's `prom-export.sh` series if those series were exported, and report both sets side by side. The gate stands on the histogram figures. If the series were not exported, say so; run b on kind is then the first histogram check, and `p6-d.md` states it.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
