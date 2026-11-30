@@ -1,0 +1,19 @@
+{
+ "label": "kind check 6",
+ "params": {
+  "params_id": "kind-placeholder-0",
+  "repl_lag": {
+   "b": 0.01,
+   "c": 0.2,
+   "w": 0.5
+  },
+  "window_s": 30,
+  "write_p95": {
+   "b": 0.05,
+   "c": 0.25,
+   "w": 0.5
+  }
+ },
+ "run_id": "r-20261127T051410Z-3797",
+ "source": "docs/evidence/20261127-051356-p6kind-loadgen-steady.control-plane.json"
+}

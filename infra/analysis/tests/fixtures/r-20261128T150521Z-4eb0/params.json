@@ -1,0 +1,19 @@
+{
+ "label": "EKS s4 F5",
+ "params": {
+  "params_id": "eks-uncalibrated",
+  "repl_lag": {
+   "b": 0.01,
+   "c": 0.2,
+   "w": 0.5
+  },
+  "window_s": 30,
+  "write_p95": {
+   "b": 0.05,
+   "c": 0.25,
+   "w": 0.5
+  }
+ },
+ "run_id": "r-20261128T150521Z-4eb0",
+ "source": "docs/evidence/20261128-150326-p6s4-loadgen-steady.control-plane.json"
+}

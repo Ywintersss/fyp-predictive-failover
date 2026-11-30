@@ -1,0 +1,6 @@
+# Local uv, pytest and ruff artefacts. Never part of the repository.
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+calibration.json

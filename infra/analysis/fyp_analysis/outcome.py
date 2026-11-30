@@ -1,0 +1,211 @@
+"""The reference outcome (D300; plan 3.2; brief P7 2.2.3) and the detection
+time (D301).
+
+failed     a patronictl history row with its time inside
+           [injection, injection + 83.041 s] whose new leader is a different
+           member from the one that led at injection;
+survived   no such promotion, and failed transfers inside the window at or
+           below the floor;
+mis-sized  no such promotion, and failed transfers inside the window above
+           the floor (excluded, reported with its counts).
+
+Rules kept here (brief rule 6):
+- The promoted member comes from the history row, never from action.member,
+  and must differ from the leader at injection. A row with an unchanged
+  leader (they follow cluster restarts) is ignored and listed (6.1).
+- No time placed by the anchor is judged (6.2): an anchor-placed injection,
+  or an anchor-placed history row inside the run, gives no outcome.
+- The lock line "promoted self to leader by acquiring session lock" also
+  follows a planned switchover. It counts as detection only after injection
+  and only from the promoted member, which differs from the leader at
+  injection (6.5, D301). Without one, the history row is used and flagged.
+
+A failed transfer is a transfer that ended without an acknowledgement, at
+its done time (or its scheduled time when it has none), excluding requests
+cancelled at the run's end (error_code CancelledAtRunEnd, loadgen run.py:224-226).
+Decision taken alone (p7-a.md): the same count is the floor's (calibrate.py).
+
+Outcome None means "not judged", with the reason (no injection, no history,
+leader at injection unknown, an anchor-placed time).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .injection import Injection
+from .load import Run
+
+WINDOW_S = 83.041  # D254
+DETECTION_AFTER_ROW_S = 5.0  # a lock line more than this after the row is not that promotion's
+CANCELLED = "CancelledAtRunEnd"
+
+
+@dataclass(frozen=True)
+class Row:
+    """A history row on t_s, for decide()."""
+
+    t_s: float
+    new_leader: str
+    tl: int | None = None
+    judged: bool = True
+
+
+@dataclass(frozen=True)
+class Lock:
+    t_s: float
+    member: str
+    judged: bool = True
+
+
+def failed_transfer_times(run: Run) -> list[float]:
+    out = []
+    for r in run.rows():
+        if r.get("op") != "transfer" or r.get("outcome") == "ack" or r.get("error_code") == CANCELLED:
+            continue
+        mono = r.get("done_mono_ns") if r.get("done_mono_ns") is not None else r.get("scheduled_mono_ns")
+        t = run.t_of_mono(mono)
+        if t is not None:
+            out.append(t)
+    return sorted(out)
+
+
+def decide(
+    inj_t_s: float,
+    leader_at_injection: str,
+    rows: list[Row],
+    locks: list[Lock],
+    failed_t_s: list[float],
+    floor: int = 0,
+    window_s: float = WINDOW_S,
+) -> dict[str, Any]:
+    """D300 and D301 on values already placed on t_s. Pure; the synthetic tests call it."""
+    lo, hi = inj_t_s, inj_t_s + window_s
+    res: dict[str, Any] = {
+        "window": [lo, hi],
+        "window_s": window_s,
+        "floor": floor,
+        "leader_at_injection": leader_at_injection,
+        "ignored_rows": [],
+        "promotions_outside_window": [],
+        "ignored_lock_lines": [],
+    }
+    promos = []
+    for r in sorted(rows, key=lambda r: r.t_s):
+        if r.new_leader == leader_at_injection:
+            if lo <= r.t_s <= hi:
+                res["ignored_rows"].append(
+                    {"t_s": r.t_s, "new_leader": r.new_leader, "tl": r.tl, "why": "unchanged leader (rule 6.1)"}
+                )
+            continue
+        if lo <= r.t_s <= hi:
+            promos.append(r)
+        elif r.t_s > hi:
+            res["promotions_outside_window"].append({"t_s": r.t_s, "new_leader": r.new_leader, "tl": r.tl})
+    failed_in = sum(1 for t in failed_t_s if lo <= t <= hi)
+    res["failed_transfers_in_window"] = failed_in
+
+    if promos:
+        p = promos[0]
+        res.update(
+            outcome="failed",
+            promoted_member=p.new_leader,
+            promotion_t_s=p.t_s,
+            promotion_tl=p.tl,
+            reason=f"history row at t_s {p.t_s:.3f} (injection + {p.t_s - lo:.3f} s) promotes "
+            f"{p.new_leader}, not {leader_at_injection}",
+        )
+        det = None
+        for lk in sorted(locks, key=lambda x: x.t_s):
+            why = None
+            if lk.t_s < lo:
+                why = "before injection"
+            elif lk.member != p.new_leader:
+                why = "not the promoted member" + (
+                    " (the leader at injection)" if lk.member == leader_at_injection else ""
+                )
+            elif lk.t_s > p.t_s + DETECTION_AFTER_ROW_S:
+                why = f"more than {DETECTION_AFTER_ROW_S} s after the history row"
+            elif not lk.judged:
+                why = "placed by the anchor (rule 6.2)"
+            if why:
+                res["ignored_lock_lines"].append({"t_s": lk.t_s, "member": lk.member, "why": why})
+            elif det is None:
+                det = lk
+        if det is not None:
+            res["detection"] = {"t_s": det.t_s, "source": "lock line (D301)", "member": det.member, "flags": []}
+        else:
+            res["detection"] = {
+                "t_s": p.t_s,
+                "source": "history row (no lock line; D301 fallback)",
+                "member": p.new_leader,
+                "flags": ["no lock line from the promoted member after injection"],
+            }
+        return res
+    res.update(promoted_member=None, promotion_t_s=None, detection=None)
+    if failed_in <= floor:
+        res.update(
+            outcome="survived",
+            reason=f"no promotion of another member in the window; {failed_in} failed transfers <= floor {floor}",
+        )
+    else:
+        res.update(
+            outcome="mis-sized",
+            reason=f"no promotion of another member in the window; {failed_in} failed transfers > floor {floor}",
+        )
+    return res
+
+
+def leader_at_injection(run: Run, inj: Injection) -> str | None:
+    """The target recorded before the run (harness, Stop B), else the leader
+    the fault driver named: the freeze issuer's fault_leader for a freeze,
+    netchaos's leader= for a slow fault."""
+    rec = (run.record or {}).get("target")
+    if isinstance(rec, dict) and rec.get("pod"):
+        return rec["pod"]
+    if isinstance(rec, str):
+        return rec
+    if inj.source.startswith("freeze_before"):
+        return run.fault_leader
+    return run.netchaos.leader if run.netchaos else run.fault_leader
+
+
+def outcome(run: Run, inj: Injection | None, floor: int = 0, window_s: float = WINDOW_S) -> dict[str, Any]:
+    none = {"outcome": None, "promoted_member": None, "leader_at_injection": None, "detection": None}
+    if inj is None:
+        return {**none, "reason": "no injection (no fault in this run)"}
+    if not inj.judged:
+        return {**none, "reason": "the injection was placed by the anchor: not judged (rule 6.2)"}
+    leader = leader_at_injection(run, inj)
+    if leader is None:
+        return {**none, "reason": "the leader at injection is not recorded"}
+    if run.history is None:
+        return {
+            **none,
+            "leader_at_injection": leader,
+            "reason": "no patronictl history in this run's evidence (steady and --cp-arm runs before the harness "
+            "captured none; context pass B.6)",
+        }
+    span = run.send_span_wall_ns()
+    rows, unplaced = [], []
+    for h in run.history:
+        if h.stamp is None:
+            unplaced.append(h.timestamp)
+            continue
+        inside = span is not None and span[0] <= h.stamp.wall_ns <= span[1]
+        if not h.stamp.judged:
+            if inside:
+                return {
+                    **none,
+                    "leader_at_injection": leader,
+                    "reason": f"history row {h.timestamp} lies inside the run but was placed by the anchor (rule 6.2)",
+                }
+            continue  # a row from before or after the run: outside any window in it
+        rows.append(Row(h.stamp.t_s, h.new_leader, h.tl))
+    if unplaced:
+        return {**none, "leader_at_injection": leader, "reason": f"history rows not placed on t_s: {unplaced}"}
+    locks = [Lock(lk.stamp.t_s, lk.member, lk.stamp.judged) for lk in run.lock_lines if lk.stamp is not None]
+    res = decide(inj.t_s, leader, rows, locks, failed_transfer_times(run), floor, window_s)
+    res["lock_lines_seen"] = len(run.lock_lines)
+    return res

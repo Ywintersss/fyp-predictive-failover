@@ -1,0 +1,123 @@
+"""fyp-analysis (brief P7 2.2.7).
+
+    fyp-analysis run <folder> [--ev PREFIX] [--fault-file F]... [--floor N]
+                     [--calibration FILE] [--margin M]
+        prints injection, outcome, metrics and validity as JSON. Validity
+        needs a band: from --calibration (a calibrate output); without one it
+        is null with the reason.
+    fyp-analysis calibrate --steady <run>... --fc <run>... [--out FILE]
+                     [--params-id ID] [--fault-file RUN=F]...
+        writes the calibration file (default calibration.json) and prints it.
+
+A run is a run folder (docs/evidence/runs/<run_id>/). Its ${EV} siblings are
+found through ${EV}.txt; fault-driver files with no run id in their names are
+given with --fault-file (for calibrate, as <run_id or folder name>=<path>).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import validity
+from .calibrate import calibrate
+from .injection import inject
+from .load import load_run
+from .metrics import metrics
+from .outcome import outcome
+
+
+def analyse(
+    folder: str,
+    ev: str | None = None,
+    fault_files: list[str] | None = None,
+    floor: int = 0,
+    calibration: dict[str, Any] | None = None,
+    margin: float = validity.DEFAULT_MARGIN,
+) -> dict[str, Any]:
+    run = load_run(folder, ev=ev, fault_files=fault_files or [])
+    inj = inject(run)
+    out = outcome(run, inj, floor=floor)
+    res: dict[str, Any] = {
+        "run_id": run.run_id,
+        "run_dir": str(run.run_dir),
+        "ev": str(run.ev) if run.ev else None,
+        "params": run.params,
+        "params_source": run.params_source,
+        "signals": list(run.signal_names),
+        "lines": len(run.lines),
+        "lines_by_t_s_method": _count(run.lines),
+        "scenario": run.scenario,
+        "missing": run.missing,
+        "injection": inj.to_dict() if inj else None,
+        "outcome": out,
+        "metrics": metrics(run, inj, out),
+    }
+    if inj is None or calibration is None:
+        res["validity"] = {"pass": None, "reason": "no injection" if inj is None else "no band given (--calibration)"}
+    else:
+        band = {n: (s["band"]["min"], s["band"]["max"]) for n, s in calibration["signals"].items()}
+        res["validity"] = validity.check(run.lines, inj.t_s, band, margin=margin)
+    return res
+
+
+def _count(lines: list[dict[str, Any]]) -> dict[str, int]:
+    c: dict[str, int] = {}
+    for x in lines:
+        k = x.get("t_s_method") or "none"
+        c[k] = c.get(k, 0) + 1
+    return c
+
+
+def _fault_map(items: list[str]) -> dict[str, list[str]]:
+    m: dict[str, list[str]] = {}
+    for it in items:
+        k, _, v = it.partition("=")
+        if not v:
+            raise SystemExit(f"--fault-file for calibrate is <run>=<path>, got {it!r}")
+        m.setdefault(k, []).append(v)
+    return m
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="fyp-analysis")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="injection, outcome, metrics and validity of one run, as JSON")
+    r.add_argument("folder")
+    r.add_argument("--ev")
+    r.add_argument("--fault-file", action="append", default=[])
+    r.add_argument("--floor", type=int, default=0)
+    r.add_argument("--calibration")
+    r.add_argument("--margin", type=float, default=validity.DEFAULT_MARGIN)
+    c = sub.add_parser("calibrate", help="the calibration figures from steady and Fc runs")
+    c.add_argument("--steady", nargs="+", required=True)
+    c.add_argument("--fc", nargs="+", required=True)
+    c.add_argument("--out", default="calibration.json")
+    c.add_argument("--params-id", default="calibration-draft")
+    c.add_argument("--fault-file", action="append", default=[])
+    a = ap.parse_args(argv)
+
+    if a.cmd == "run":
+        cal = json.loads(Path(a.calibration).read_text()) if a.calibration else None
+        res = analyse(a.folder, a.ev, a.fault_file, a.floor, cal, a.margin)
+        json.dump(res, sys.stdout, indent=1, sort_keys=True, default=str)
+        sys.stdout.write("\n")
+        return 0
+
+    fmap = _fault_map(a.fault_file)
+
+    def ld(f: str):
+        return load_run(f, fault_files=fmap.get(Path(f).name, []) + fmap.get(f, []))
+
+    res = calibrate([ld(f) for f in a.steady], [ld(f) for f in a.fc], params_id=a.params_id)
+    text = json.dumps(res, indent=1, sort_keys=True, default=str) + "\n"
+    Path(a.out).write_text(text)
+    sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
