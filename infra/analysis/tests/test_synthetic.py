@@ -239,3 +239,24 @@ def test_harness_files_and_kind_mono_cross_check(synth):
     from fyp_analysis.outcome import leader_at_injection
 
     assert leader_at_injection(run, inj) == "patroni-0"  # the recorded target wins over netchaos's leader=
+
+
+def test_treatment_run_gets_no_d300_outcome(synth):
+    """Found in the Stop B rehearsal (run 4): a treat run that acted has a
+    promotion from its own switchover, and the new leader's lock line. Neither
+    is a D300 failure nor D301 detection (rule 6.5); the promotion still ends
+    the metrics."""
+    import json
+
+    s = synth(fail=((145.0, 148.0),))
+    s.netchaos(leader="patroni-0", event_t_s=120.0)
+    s.patroni([(16, "patroni-2", 147.0)], locks=[("patroni-2", 146.9)])
+    (s.dir / "run-record.json").write_text(json.dumps({"arm": "treat", "target": {"pod": "patroni-0"}}))
+    run = load_run(s.dir)
+    inj = inject(run)
+    out = outcome(run, inj)
+    assert out["outcome"] is None and out["detection"] is None and out["arm"] == "treat"
+    assert out["d300_if_read_as_reference"] == "failed" and out["promoted_member"] == "patroni-2"
+    assert "reference runs only" in out["reason"]
+    m = metrics(run, inj, out)
+    assert m["method"].startswith("wrapped") and m["mttr_s"] == pytest.approx(148.01 - 145.01, abs=1e-6)

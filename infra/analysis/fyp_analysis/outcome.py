@@ -26,7 +26,8 @@ cancelled at the run's end (error_code CancelledAtRunEnd, loadgen run.py:224-226
 Decision taken alone (p7-a.md): the same count is the floor's (calibrate.py).
 
 Outcome None means "not judged", with the reason (no injection, no history,
-leader at injection unknown, an anchor-placed time).
+leader at injection unknown, an anchor-placed time, or a treatment run: the
+harness's run-record.json says arm treat, and D300 is for references only).
 """
 
 from __future__ import annotations
@@ -208,4 +209,18 @@ def outcome(run: Run, inj: Injection | None, floor: int = 0, window_s: float = W
     locks = [Lock(lk.stamp.t_s, lk.member, lk.stamp.judged) for lk in run.lock_lines if lk.stamp is not None]
     res = decide(inj.t_s, leader, rows, locks, failed_transfer_times(run), floor, window_s)
     res["lock_lines_seen"] = len(run.lock_lines)
+    arm = (run.record or {}).get("arm")
+    if arm == "treat":
+        # D300 is the reference outcome (plan 3.2): a treatment run's promotion
+        # is usually its own planned switchover, whose new leader logs the same
+        # lock line (rule 6.5). The promotion stays (metrics.py ends MTTR and
+        # the disruption window at it); outcome and detection do not.
+        res.update(
+            outcome=None,
+            detection=None,
+            d300_if_read_as_reference=res["outcome"],
+            reason="treatment run: D300's outcome is for reference runs only (plan 3.2); "
+            "promotion and failed transfers are reported, not judged",
+        )
+    res["arm"] = arm
     return res
