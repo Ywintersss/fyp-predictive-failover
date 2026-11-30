@@ -22,13 +22,14 @@ never a measurement (D59). Evidence is in `docs/evidence/` (gitignored).
   above run a's maximum, so "above run a's max" is not a useful test
   (section 4). The laptop's wall clock gained 38 s in 420 s during the runs.
 - **Commits:**
-  - `d0c1f52`, `2291939` (the brief);
+  - `d0c1f52`, `2291939`, `5605e9f` (the brief: corrections 32, 33, 34);
   - `afb108e` (the code);
   - `452f035` (the pin);
   - `3c84a3e` (`kind-placeholder-3`);
+  - `49efe8a` (`prom-export.sh`, correction 34);
   - this report.
 - **Pushes:** `afb108e` and the commits before it were pushed at the user's
-  request. `452f035`, `3c84a3e` and this report are local. No tag.
+  request. Every commit after it, including this report, is local. No tag.
 
 ## 1. Gate (32.1, 33.4)
 
@@ -181,11 +182,10 @@ clusters` lists `fyp`; kind-fyp's server is `https://127.0.0.1:37191`.
 - Weights are 0.5 each, and c > b for both signals. The two readings of
   check 12's window start ("30 s after the apply" and "6 evaluations after")
   both pick seq 31.
-- **A choice for you to check:** I set `repl_lag`'s b and c from runs a and b
-  too, as `-1` and `-2` were each set whole from their runs. If 32.3 meant
-  only `write_mean`, `repl_lag` goes back to `-2`'s values (0.005081508333333333
-  and 0.025028500000000002). `repl_lag`'s c is now a 5 ms figure (0.0106),
-  where it was a 20 ms one (0.0250).
+- **Both signals are set from runs a and b, as `-1` and `-2` were each set
+  whole from their runs. The user accepted this on 30 Nov, and it stays.**
+  `repl_lag`'s c is now a 5 ms figure (0.0106); in `-2` it was a 20 ms one
+  (0.0250).
 - **Deployed:** `helm upgrade` revision 6, values only, and control-plane-0
   restarts 0. `cp-ctl.sh status`: `log`, 1.0, not armed, run_id null,
   `kind-placeholder-3` with the values above, image `cf7a5837...ca835`.
@@ -218,10 +218,16 @@ clusters` lists `fyp`; kind-fyp's server is `https://127.0.0.1:37191`.
      kind), so a 30 s window may cover about 27 s of real time. A ratio such
      as `write_mean` is barely affected by that.
    - On EKS the nodes keep their own clocks.
-5. **Export the histogram series in session 5.** Add
-   `wallet_request_seconds_sum` and `_count` (route `/api/transfers`) to
-   `prom-export.sh`, so `write_mean` can be recomputed after the fact, not
-   only read from the JSONL.
+5. **The histogram series are now exported (correction 34, `49efe8a`).**
+   `prom-export.sh` now also writes three files:
+   - `signal-write_mean.json`: the control plane's expression, checked equal
+     to `signals.py`'s;
+   - `raw-wallet_request_seconds_sum-transfers.json` and
+     `raw-wallet_request_seconds_count-transfers.json`.
+
+   Session 5 can recompute `write_mean` from the export, not only read it from
+   the JSONL. `shellcheck -x` is clean. No test or golden file lists the
+   export queries, so none needed an update.
 6. **The EKS fault-timing issue still stands** (Stop 3 section 10 item 5).
    Run b's fault was applied by a scratch driver. It took the run's output
    path as an argument and applied at t_s 120.8, but it is not committed.
