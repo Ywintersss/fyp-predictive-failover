@@ -30,12 +30,20 @@ controlPlane:
 # kind-mean-bootstrap (correction 33.2): only so the new image can run kind
 # runs a and b of correction 32.5; its score is not judged, and it is not used
 # again once kind-placeholder-3 exists. repl_lag b and c as kind-placeholder-2;
-# write_mean b and c as eks-uncalibrated's (values-eks.yaml).
+# write_mean b and c as eks-uncalibrated's (values-eks.yaml): repl_lag
+# {b: 0.005081508333333333, c: 0.025028500000000002}, write_mean
+# {b: 0.01827144706788519, c: 0.1885300415545902}, w 0.5 each. Used for runs
+# a (r-20261130T065329Z-583c) and b (r-20261130T070232Z-8115) only.
+# kind-placeholder-3 (correction 32.5.4): b is correction 17's method over run
+# a's JSONL (steady 300, log; repl_lag n 60, write_mean n 59); c is check 12's
+# method over run b's JSONL (5 ms on the leader from t_s 121.08 by the
+# monotonic clock, 120 s): statistics.median of seq 31 to 48, the first
+# evaluation 30 s after the apply to the fault's end (n 18 each).
 params:
-  params_id: kind-mean-bootstrap
+  params_id: kind-placeholder-3
   window_s: 30
-  repl_lag: {b: 0.005081508333333333, c: 0.025028500000000002, w: 0.5}
-  write_mean: {b: 0.01827144706788519, c: 0.1885300415545902, w: 0.5}
+  repl_lag: {b: 0.004963916666666667, c: 0.01060425, w: 0.5}
+  write_mean: {b: 0.014945326460996139, c: 0.09538297851177814, w: 0.5}
 
 storage:
   # kind's local-path class. It does not enforce the size, and its volumes are
