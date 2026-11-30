@@ -11,8 +11,8 @@
 
 controlPlane:
   image:
-    # Same as values-local.yaml controlPlane.image.digest (fyp/control-plane:0.1.0-777f92b).
-    digest: sha256:6c652bc1fca44e2bd0ba9d76292567fab04e6430671202c84d3901168cc45ee7
+    # Same as values-local.yaml controlPlane.image.digest (fyp/control-plane:0.2.0-afb108e).
+    digest: sha256:cf7a58373ec71b76b9f378c0e855c415c9f247970bb0d16c75e415bcd26ca835
 
 # Uncalibrated until 3 Dec (D258). repl_lag: the same numbers as
 # kind-placeholder-0. write_mean (correction 32.3, D305): placeholders for

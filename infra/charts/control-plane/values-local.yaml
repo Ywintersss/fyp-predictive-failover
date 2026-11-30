@@ -8,9 +8,9 @@
 
 controlPlane:
   image:
-    # public.ecr.aws/i6w7o2q3/fyp/control-plane:0.1.0-777f92b, index lists linux/amd64 + linux/arm64.
-    # Checked with `docker buildx imagetools inspect` on 27 Nov 2026.
-    digest: sha256:6c652bc1fca44e2bd0ba9d76292567fab04e6430671202c84d3901168cc45ee7
+    # public.ecr.aws/i6w7o2q3/fyp/control-plane:0.2.0-afb108e, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 30 Nov 2026.
+    digest: sha256:cf7a58373ec71b76b9f378c0e855c415c9f247970bb0d16c75e415bcd26ca835
 
 # P4: kind placeholders. kind-placeholder-0 until Phase B measures b (check 7)
 # and c (check 12). Kind values are never measurements (D59).
