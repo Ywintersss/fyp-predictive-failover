@@ -251,3 +251,17 @@ Stop A is accepted (`500e985`). Its decisions 1 to 16 stand, except decision 3, 
    1. `b` keeps every non-stale line of each steady run (correction 17's method). `kind-placeholder-3` must still reproduce exactly.
    2. The band and the score's steady 99th percentile (the D262 range's low end) use only non-stale lines with t_s >= 30.
    3. The calibration file records the n for each and the rule used. Re-run the kind cross-check and the dry calibration and report what changed.
+
+### 30 Nov 2026, corrections 3 and 4
+
+Stop B is accepted (`cf82367`). Its decisions 1 to 16 stand; decisions 3 and 4 change as correction 3 says. Validity's ceiling stays at 0.1: run b's failure is the check working (its pre-fault `repl_lag` was above `c`, so its score was about 0.54 before any fault).
+
+3. **The quiet window restarts on database changes only (amends D312 item 6 and Stop B decisions 3 and 4).**
+   1. Only these restart the 60 s: a switchover (the harness's own, or a new `patronictl history` row), a NetworkChaos apply or delete, and a freeze, thaw or kill. A control plane config change while it is idle does not restart it. It is still logged with its time.
+   2. Update `scenario-run.sh` and its tests: a case where the only recent change is the config, so the wait is skipped if the last database change is over 60 s old.
+   3. Report the new reset time per run in Stop C's kind runs.
+4. **Pin the EKS node image (OQ71, decided yes).**
+   1. In `infra/terraform/cluster/main.tf`, on the managed node group near line 168 (`ami_type` `AL2023_ARM_64_STANDARD`), add `release_version = var.node_release_version`. Declare `node_release_version` (string, with a description) where the module's other variables are declared, and set `"node_release_version": "1.36.5-20261119"` in `env/lab.tfvars.json`.
+   2. Report every file:line changed, and confirm that nothing else (a launch template, `image_id`, an SSM parameter) chooses the image. Report the line where `eks-up.sh` passes `lab.tfvars.json`.
+   3. Do not run terraform in any form (no init, validate, fmt, plan or apply). Run any existing repository test that reads the tfvars or the Terraform files, and report it.
+   4. Commit it on its own: `terraform: pin node release_version 1.36.5-20261119 (OQ71)`.
