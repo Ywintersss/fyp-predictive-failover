@@ -62,6 +62,16 @@ variable "ami_type" {
   type        = string
 }
 
+variable "node_release_version" {
+  description = "EKS managed node group AMI release version (OQ71): pins the node image, so every session's nodes boot the same AL2023 build. Format <kubernetes version>-<yyyymmdd>, as in the EKS AMI release notes."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]{8}$", var.node_release_version))
+    error_message = "node_release_version must look like 1.36.5-20261119."
+  }
+}
+
 variable "vpc_cidr" {
   description = "VPC CIDR block."
   type        = string
