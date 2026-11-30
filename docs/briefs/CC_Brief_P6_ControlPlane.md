@@ -518,6 +518,22 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
     4. One table, at most 15 lines, in docs/checkpoints/p6-c.md as an
        appendix "write_p95 resolution". No change to any code or values.
 
+### 30 Nov 2026, correction 32
+
+32. **`write_mean` replaces `write_p95` (D305; amends D260 and D270).**
+    1. **Gate first, before any code.** From correction 31's appendix in `docs/checkpoints/p6-c.md`, report for runs L, F5 and F10: the exact mean latency per window (`rate(_sum[30s]) / rate(_count[30s])` for `/api/transfers`), as n, min, median, p95 and max for L, and for F5 and F10 the same figures before, during (from 6 evaluations after the injection event to the delete) and after. Also give the per-bucket shares for one steady window and one window during each fault. The gate passes if (a) F5's median during the fault is above L's maximum and (b) the interquartile ranges of F5 and F10 during the fault do not overlap. If either fails, stop, report the numbers and wait. Write no code.
+    2. **The signal.** The control plane's second signal becomes `write_mean` = `sum(rate(wallet_request_seconds_sum{job="wallet",service="transaction",route="/api/transfers"}[30s])) / sum(rate(wallet_request_seconds_count{job="wallet",service="transaction",route="/api/transfers"}[30s]))`. The window value is the expression's result (a 30 s mean already); it is not averaged again. A NaN, an empty result or a zero count is stale, as before. Rename it everywhere the signal name appears: the JSONL `signals` key, the `fyp_cp_signal{signal=...}` label, parameter sets, tests, `cp-ctl.sh status` output, and panel 13 if it names the signal. `repl_lag` is unchanged. Report every file you changed with file:line, and whether the expression lives in code or in chart values.
+    3. **Parameter sets.** Keep `kind-placeholder-1` and `-2` and the `write_p95` handling needed to recompute their logged lines, so evidence from before this correction still rescores exactly (a test: rescore check 13's JSONL under `kind-placeholder-2` and match every logged score). Add `kind-placeholder-3` for `write_mean`, with `b` and `c` set from item 5's kind runs by the same methods as correction 17 and check 12. Replace `eks-uncalibrated`'s write-latency entry with `write_mean` placeholders taken from item 1's EKS figures (`b`: L's inclusive 95th percentile; `c`: F10's median during the fault). These are placeholders for session 5's rehearsal; calibration replaces them. `score.py` stays standard-library only.
+    4. **Tests and build.** Every suite passes; `ruff` and `shellcheck` clean. Commit, print `CORR32 CODE <commit>`, and wait: I push, CI builds the image, then you pin its index digest in both values files with the existing pin step and run `check-eks-values.sh`. Commit the pin.
+    5. **Kind check on `fyp`** (C3, kind timings, D59), after I approve the chart upgrade. The Docker rule (Section 9) comes first, word for word.
+       1. `cp-ctl.sh status` shows the new image digest, `log` 1.0 and `kind-placeholder-2`. Runs a and b are judged on raw signal values only; they supply `kind-placeholder-3`'s values (step 4).
+       2. Run a: `loadgen-run.sh --cp-arm steady 300` in `log` 1.0. Every step 2 verdict, `STABLE: PASS`, `ROWS BY ID: PASS`; `write_mean` present on every line after the first 30 s; its n, min, median, p95 and max.
+       3. Run b: as run a, with `netchaos.sh apply 5 120` at `t_s` 120 and `netchaos.sh delete` after the run; `netchaos.sh check` exits 0 after. `write_mean` and `repl_lag` medians before, during and after; 503 count; whether `write_mean` stays above run a's maximum for 6 consecutive evaluations.
+       4. Then set `kind-placeholder-3` from runs a and b, commit it, and show one `cp-ctl.sh status`.
+    6. **Report** `docs/checkpoints/p6-d.md`: item 1's gate with its numbers, the files changed, the image digest and pin commit, item 5's figures, and anything that would change session 5 (for example a steady `write_mean` that wanders more than `repl_lag`). Commit it and wait. No tag and no push.
+
+    Never in this correction: any change to `repl_lag`, the score form, the window, the evaluation interval, the switchover path or the gates; any EKS call; a fault other than item 5's; a docker or kind command outside the Docker rule.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
