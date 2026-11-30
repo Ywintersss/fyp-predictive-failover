@@ -61,6 +61,29 @@
 #                        Timeout: <s> (the run length, 30 to 3600 s), then
 #                        netem_seen=no and exit_code=8. It never freezes and
 #                        writes nothing to any cgroup file.
+#   --watch-freeze <pod> --delay <s> --kill-delay <s> --timeout <s> --label <id>
+#                        slow-then-crash (P7 brief Section 6 item 2, D308): the
+#                        --watch poll, then the --run issuer's own
+#                        freeze-then-kill <delay> s after the netem-seen stamp,
+#                        killing <kill-delay> s after the confirmed freeze
+#                        (1 to 49 s, as --run). The leader check runs at start
+#                        only: if the target no longer leads when the freeze is
+#                        due (a treatment run that switched over), the freeze
+#                        still lands on that pod, now a replica (plan 3.1 item
+#                        3, the prevented failure). role_at_freeze= records its
+#                        role, read 1.5 s before the freeze from its own
+#                        Patroni REST /patroni (bash /dev/tcp in its network
+#                        namespace; the daemon has no HTTP client). No netem
+#                        within the timeout: no freeze, exit_code=8.
+#   --blip <pod> --freeze <s> --label <id>
+#                        a freeze of <s> s (1 to 49), then a thaw, no kill
+#                        (P7 brief Section 6 item 2). Refuses unless <pod> is
+#                        the current leader; the freeze starts at once, like
+#                        --run's. Records role_at_freeze=, the --run freeze
+#                        stamps (freeze_wall_ns_before, freeze_confirmed_wall_ns)
+#                        and thaw_wall_ns_before and thaw_confirmed_wall_ns
+#                        (cgroup.events frozen 0 seen, polled every 10 ms for up
+#                        to 2 s).
 #   --kill-frozen <pod>  recovery only: if the target's cgroup shows frozen 1
 #                        and no issuer is running for it (an issuer is running
 #                        when a /tmp/fyp-fk-*.out names this container, has no
@@ -81,7 +104,10 @@
 # (D224: loadgen-run.sh places them on t_s).
 #
 # Nothing here writes 0 to any cgroup.freeze (brief 0 item 13): a frozen
-# container is ended only by SIGKILL.
+# container is ended only by SIGKILL. The one exception, by name, is mode
+# --blip (P7 brief Section 6 item 2): its thaw writes 0 to the cgroup it froze
+# itself. Every other mode keeps the rule; tests/freeze-kill/run.sh section C
+# checks that the only 0 written is inside the blip issuer.
 #
 # Exit: 0 done (CHECK: PASS, started, result printed with exit_code=0,
 # DRILL: PASS, killed); 1 refused or failed; 2 usage.
@@ -96,6 +122,8 @@
 #   infra/scripts/freeze-kill.sh --result <label> <pod>
 #   infra/scripts/freeze-kill.sh --drill <pod>
 #   infra/scripts/freeze-kill.sh --watch <pod> --timeout <s> --label <id>
+#   infra/scripts/freeze-kill.sh --watch-freeze <pod> --delay <s> --kill-delay <s> --timeout <s> --label <id>
+#   infra/scripts/freeze-kill.sh --blip <pod> --freeze <s> --label <id>
 #   infra/scripts/freeze-kill.sh --kill-frozen <pod>
 set -euo pipefail
 
@@ -120,13 +148,16 @@ usage: $0 --check <pod>
        $0 --result <label> <pod>
        $0 --drill <pod>
        $0 --watch <pod> --timeout <s> --label <id>
+       $0 --watch-freeze <pod> --delay <s> --kill-delay <s> --timeout <s> --label <id>
+       $0 --blip <pod> --freeze <s> --label <id>
        $0 --kill-frozen <pod>
 EOF
   exit 2
 }
 
 MODE="${1:-}"; [[ $# -ge 1 ]] && shift
-POD=""; DELAY=""; LABEL=""; TIMEOUT=""
+POD=""; DELAY=""; LABEL=""; TIMEOUT=""; KDELAY=""; HOLD=""
+whole() { [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "$1 must be a whole number of seconds, got '$2'"; }
 case "${MODE}" in
   --check|--drill|--kill-frozen)
     [[ $# -eq 1 ]] || usage; POD="$1" ;;
@@ -156,6 +187,34 @@ case "${MODE}" in
     [[ -n "${TIMEOUT}" && -n "${LABEL}" ]] || usage
     [[ "${TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a whole number of seconds, got '${TIMEOUT}'"
     (( TIMEOUT >= MIN_WATCH_S && TIMEOUT <= MAX_WATCH_S )) || die "--timeout ${TIMEOUT} s: must be ${MIN_WATCH_S} to ${MAX_WATCH_S} s; nothing done" ;;
+  --watch-freeze)
+    [[ $# -ge 1 ]] || usage; POD="$1"; shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --delay) [[ $# -ge 2 ]] || usage; DELAY="$2"; shift 2 ;;
+        --kill-delay) [[ $# -ge 2 ]] || usage; KDELAY="$2"; shift 2 ;;
+        --timeout) [[ $# -ge 2 ]] || usage; TIMEOUT="$2"; shift 2 ;;
+        --label) [[ $# -ge 2 ]] || usage; LABEL="$2"; shift 2 ;;
+        *) usage ;;
+      esac
+    done
+    [[ -n "${DELAY}" && -n "${KDELAY}" && -n "${TIMEOUT}" && -n "${LABEL}" ]] || usage
+    whole --delay "${DELAY}"; whole --kill-delay "${KDELAY}"; whole --timeout "${TIMEOUT}"
+    (( TIMEOUT >= MIN_WATCH_S && TIMEOUT <= MAX_WATCH_S )) || die "--timeout ${TIMEOUT} s: must be ${MIN_WATCH_S} to ${MAX_WATCH_S} s; nothing done"
+    (( DELAY < TIMEOUT )) || die "--delay ${DELAY} s must be below --timeout ${TIMEOUT} s; nothing done"
+    (( KDELAY <= MAX_DELAY_S )) || die "--kill-delay ${KDELAY} s: must be below 50 s (the liveness probe can restart a frozen container from about 55 s); nothing done" ;;
+  --blip)
+    [[ $# -ge 1 ]] || usage; POD="$1"; shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --freeze) [[ $# -ge 2 ]] || usage; HOLD="$2"; shift 2 ;;
+        --label) [[ $# -ge 2 ]] || usage; LABEL="$2"; shift 2 ;;
+        *) usage ;;
+      esac
+    done
+    [[ -n "${HOLD}" && -n "${LABEL}" ]] || usage
+    whole --freeze "${HOLD}"
+    (( HOLD <= MAX_DELAY_S )) || die "--freeze ${HOLD} s: must be below 50 s (the liveness probe can restart a frozen container from about 55 s); nothing done" ;;
   *) usage ;;
 esac
 [[ "${POD}" =~ ^patroni-[0-9]+$ ]] || die "the target must be a pod data/patroni-<n>, got '${POD}'; nothing done"
@@ -280,6 +339,104 @@ check() {
   return 1
 }
 
+# Sleeps until wall ns $1 (no sleep if it has passed).
+sleep_until() {
+  _rem=$(( $1 - $(now) ))
+  if [ "$_rem" -gt 0 ]; then
+    sleep "$(( _rem / 1000000000 )).$(printf %09d $(( _rem % 1000000000 )))"
+  fi
+}
+
+# Sets ROLE (primary, replica, ... or unknown) and ROLE_W: the target Patroni
+# REST /patroni, read from inside its network namespace with bash /dev/tcp
+# (the daemon has no HTTP client), under timeout 2.
+role_now() {
+  ROLE_W=$(now)
+  _j=$(nsenter -t "$PID" -n timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/8008; printf \"GET /patroni HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n\" >&3; cat <&3" 2>/dev/null | tail -n 1)
+  ROLE=$(printf "%s" "$_j" | sed -n "s/.*\"role\": *\"\([a-z_]*\)\".*/\1/p")
+  [ -n "$ROLE" ] || ROLE=unknown
+}
+
+# The --run issuer freeze and its confirmation (moved here unchanged, so
+# --watch-freeze and --blip run the same steps). Uses PID DIR; sets b, c,
+# base and rc.
+freeze_now() {
+  b=$(now)
+  echo "freeze_wall_ns_before=$b"
+  echo 1 > "$DIR/cgroup.freeze"
+  _wrc=$?
+  echo "freeze_write_rc=$_wrc"
+  [ "$_wrc" -eq 0 ] || rc=4
+  c=""
+  _end=$(( b + 2000000000 ))
+  while [ "$(now)" -lt "$_end" ]; do
+    if grep -q "^frozen 1" "$DIR/cgroup.events" 2>/dev/null; then c=$(now); break; fi
+    sleep 0.01
+  done
+  if [ -n "$c" ]; then
+    echo "freeze_confirmed_wall_ns=$c"
+    base=$c
+  else
+    echo "freeze_confirmed=no"
+    base=$b
+    rc=4
+  fi
+}
+
+# The --run issuer freeze-then-kill: freeze, wait <delay> s from the confirmed
+# stamp (the first if unconfirmed), check the PID, kill. Uses PID DIR cid.
+freeze_then_kill() { # delay_s
+  freeze_now
+  sleep_until $(( base + $1 * 1000000000 ))
+  case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
+    *"$cid"*) kill_and_wait ;;
+    *) echo "kill_skipped=the cgroup line of pid $PID no longer holds the container id"; rc=5 ;;
+  esac
+}
+
+# The --watch poll, shared by --watch and --watch-freeze. Prints its lines
+# (not exit_code=), sets NETEM_W, returns 0 seen, 8 timeout, 9 target lost.
+watch_loop() { # timeout_s
+  s0=$(now)
+  echo "watch_started_wall_ns=$s0"
+  _wend=$(( s0 + $1 * 1000000000 ))
+  polls=0; errs=0; last_clean=""
+  while [ "$(now)" -lt "$_wend" ]; do
+    case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
+      *"$cid"*) ;;
+      *) echo "watch_lost=the cgroup line of pid $PID no longer holds the container id"; echo "polls=$polls"
+         return 9 ;;
+    esac
+    _tb=$(now)
+    _q=$(nsenter -t "$PID" -n tc qdisc show dev eth0 2>&1); _qrc=$?
+    polls=$(( polls + 1 ))
+    if [ "$_qrc" -eq 0 ] && printf "%s\n" "$_q" | grep -q "^qdisc netem "; then
+      NETEM_W=$(now); mono
+      echo "netem_seen_wall_ns=$NETEM_W"
+      echo "netem_seen_mono_ns=$MONO"
+      echo "mono_source=$MONO_SRC"
+      echo "detecting_poll_wall_ns_before=$_tb"
+      echo "last_clean_poll_wall_ns_before=${last_clean:-none}"
+      echo "qdisc_line=$(printf "%s\n" "$_q" | grep -m1 "^qdisc netem " | tr -s " ")"
+      echo "polls=$polls"
+      echo "read_errors=$errs"
+      return 0
+    fi
+    if [ "$_qrc" -ne 0 ]; then
+      errs=$(( errs + 1 ))
+      [ "$errs" -gt 1 ] || echo "read_error_first=rc $_qrc: $(printf "%s" "$_q" | head -n 1)"
+    else
+      last_clean=$_tb
+    fi
+    sleep 0.2
+  done
+  echo "netem_seen=no"
+  echo "last_clean_poll_wall_ns_before=${last_clean:-none}"
+  echo "polls=$polls"
+  echo "read_errors=$errs"
+  return 8
+}
+
 # The kill and the wait, shared by the detached process and --kill-frozen.
 # Uses PID, DIR, cid; sets rc.
 kill_and_wait() {
@@ -337,34 +494,7 @@ detached)
     *"$cid"*) ;;
     *) echo "refused=the cgroup line of pid $PID no longer holds the container id"; echo "exit_code=3"; exit 3 ;;
   esac
-  b=$(now)
-  echo "freeze_wall_ns_before=$b"
-  echo 1 > "$DIR/cgroup.freeze"
-  _wrc=$?
-  echo "freeze_write_rc=$_wrc"
-  [ "$_wrc" -eq 0 ] || rc=4
-  c=""
-  _end=$(( b + 2000000000 ))
-  while [ "$(now)" -lt "$_end" ]; do
-    if grep -q "^frozen 1" "$DIR/cgroup.events" 2>/dev/null; then c=$(now); break; fi
-    sleep 0.01
-  done
-  if [ -n "$c" ]; then
-    echo "freeze_confirmed_wall_ns=$c"
-    base=$c
-  else
-    echo "freeze_confirmed=no"
-    base=$b
-    rc=4
-  fi
-  _rem=$(( base + delay * 1000000000 - $(now) ))
-  if [ "$_rem" -gt 0 ]; then
-    sleep "$(( _rem / 1000000000 )).$(printf %09d $(( _rem % 1000000000 )))"
-  fi
-  case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
-    *"$cid"*) kill_and_wait ;;
-    *) echo "kill_skipped=the cgroup line of pid $PID no longer holds the container id"; rc=5 ;;
-  esac
+  freeze_then_kill "$delay"
   echo "exit_code=$rc"
   exit "$rc"
   ;;
@@ -393,46 +523,105 @@ watcher)
   echo "pid=$PID"
   echo "timeout_s=$timeout_s"
   echo "poll_interval_s=0.2"
-  s0=$(now)
-  echo "watch_started_wall_ns=$s0"
-  _end=$(( s0 + timeout_s * 1000000000 ))
-  polls=0; errs=0; last_clean=""
+  watch_loop "$timeout_s"; _wl=$?
+  echo "exit_code=$_wl"
+  exit "$_wl"
+  ;;
+watchfreeze)
+  # args: cid timeout label target_pod target_node daemon_pod delay_s kill_delay_s
+  cid=$1; label=$3
+  out=/tmp/fyp-fk-$label.out
+  check "$cid" || { echo "WATCH-FREEZE: REFUSED (check failed)"; exit 1; }
+  [ ! -e "$out" ] || { echo "WATCH-FREEZE: REFUSED ($out exists: label already used)"; exit 1; }
+  setsid nohup sh -c "$self" fyp-fk-issuer "$self" wfissuer "$cid" "$PID" "$DIR" "$2" "$label" "$4" "$5" "$6" "$7" "$8" </dev/null >"$out" 2>&1 &
+  echo "issuer_started_wall_ns=$(now)"
+  echo "issuer_out=$out"
+  echo "WATCH-FREEZE: OK"
+  ;;
+wfissuer)
+  # args: cid pid dir timeout label target_pod target_node daemon_pod delay_s kill_delay_s
+  cid=$1; PID=$2; DIR=$3; timeout_s=$4
+  rc=0
+  echo "issuer_pid=$$"
+  echo "label=$5"
+  echo "kind=watch-freeze"
+  echo "target_pod=$6"
+  echo "target_node=$7"
+  echo "daemon_pod=$8"
+  echo "container_id=$cid"
+  echo "pid=$PID"
+  echo "cgroup_dir=$DIR"
+  echo "timeout_s=$timeout_s"
+  echo "poll_interval_s=0.2"
+  echo "freeze_after_netem_s=$9"
+  echo "delay_s=${10}"
+  watch_loop "$timeout_s"; _wl=$?
+  if [ "$_wl" -ne 0 ]; then echo "freeze_skipped=no netem seen; nothing frozen"; echo "exit_code=$_wl"; exit "$_wl"; fi
+  due=$(( NETEM_W + $9 * 1000000000 ))
+  echo "freeze_due_wall_ns=$due"
+  sleep_until $(( due - 1500000000 ))
+  role_now
+  echo "role_at_freeze=$ROLE"
+  echo "role_read_wall_ns=$ROLE_W"
+  sleep_until "$due"
+  case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
+    *"$cid"*) ;;
+    *) echo "refused=the cgroup line of pid $PID no longer holds the container id"; echo "exit_code=3"; exit 3 ;;
+  esac
+  freeze_then_kill "${10}"
+  echo "exit_code=$rc"
+  exit "$rc"
+  ;;
+blipstart)
+  # args: cid freeze_s label target_pod target_node daemon_pod
+  cid=$1; label=$3
+  out=/tmp/fyp-fk-$label.out
+  check "$cid" || { echo "BLIP: REFUSED (check failed)"; exit 1; }
+  [ ! -e "$out" ] || { echo "BLIP: REFUSED ($out exists: label already used)"; exit 1; }
+  setsid nohup sh -c "$self" fyp-fk-issuer "$self" blipissuer "$cid" "$PID" "$DIR" "$2" "$label" "$4" "$5" "$6" </dev/null >"$out" 2>&1 &
+  echo "issuer_started_wall_ns=$(now)"
+  echo "issuer_out=$out"
+  echo "BLIP: OK"
+  ;;
+blipissuer)
+  # args: cid pid dir freeze_s label target_pod target_node daemon_pod
+  cid=$1; PID=$2; DIR=$3; hold=$4
+  rc=0
+  echo "issuer_pid=$$"
+  echo "label=$5"
+  echo "kind=blip"
+  echo "target_pod=$6"
+  echo "target_node=$7"
+  echo "daemon_pod=$8"
+  echo "container_id=$cid"
+  echo "pid=$PID"
+  echo "cgroup_dir=$DIR"
+  echo "freeze_s=$hold"
+  case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
+    *"$cid"*) ;;
+    *) echo "refused=the cgroup line of pid $PID no longer holds the container id"; echo "exit_code=3"; exit 3 ;;
+  esac
+  role_now
+  echo "role_at_freeze=$ROLE"
+  echo "role_read_wall_ns=$ROLE_W"
+  freeze_now
+  sleep_until $(( base + hold * 1000000000 ))
+  echo "thaw_wall_ns_before=$(now)"
+  # The one write of 0 to a cgroup.freeze in this script, mode --blip only
+  # (P7 brief Section 6 item 2): the thaw of the cgroup this issuer froze.
+  echo 0 > "$DIR/cgroup.freeze"
+  _trc=$?
+  echo "thaw_write_rc=$_trc"
+  [ "$_trc" -eq 0 ] || rc=10
+  t=""
+  _end=$(( $(now) + 2000000000 ))
   while [ "$(now)" -lt "$_end" ]; do
-    case $(sed -n "s/^0:://p" "$P/$PID/cgroup" 2>/dev/null) in
-      *"$cid"*) ;;
-      *) echo "watch_lost=the cgroup line of pid $PID no longer holds the container id"; echo "polls=$polls"
-         echo "exit_code=9"; exit 9 ;;
-    esac
-    _tb=$(now)
-    _q=$(nsenter -t "$PID" -n tc qdisc show dev eth0 2>&1); _qrc=$?
-    polls=$(( polls + 1 ))
-    if [ "$_qrc" -eq 0 ] && printf "%s\n" "$_q" | grep -q "^qdisc netem "; then
-      _w=$(now); mono
-      echo "netem_seen_wall_ns=$_w"
-      echo "netem_seen_mono_ns=$MONO"
-      echo "mono_source=$MONO_SRC"
-      echo "detecting_poll_wall_ns_before=$_tb"
-      echo "last_clean_poll_wall_ns_before=${last_clean:-none}"
-      echo "qdisc_line=$(printf "%s\n" "$_q" | grep -m1 "^qdisc netem " | tr -s " ")"
-      echo "polls=$polls"
-      echo "read_errors=$errs"
-      echo "exit_code=0"
-      exit 0
-    fi
-    if [ "$_qrc" -ne 0 ]; then
-      errs=$(( errs + 1 ))
-      [ "$errs" -gt 1 ] || echo "read_error_first=rc $_qrc: $(printf "%s" "$_q" | head -n 1)"
-    else
-      last_clean=$_tb
-    fi
-    sleep 0.2
+    if grep -q "^frozen 0" "$DIR/cgroup.events" 2>/dev/null; then t=$(now); break; fi
+    sleep 0.01
   done
-  echo "netem_seen=no"
-  echo "last_clean_poll_wall_ns_before=${last_clean:-none}"
-  echo "polls=$polls"
-  echo "read_errors=$errs"
-  echo "exit_code=8"
-  exit 8
+  if [ -n "$t" ]; then echo "thaw_confirmed_wall_ns=$t"; else echo "thaw_confirmed=no"; rc=10; fi
+  echo "exit_code=$rc"
+  exit "$rc"
   ;;
 result)
   out=/tmp/fyp-fk-$1.out
@@ -548,6 +737,26 @@ case "${MODE}" in
     rc=$?
     set -e
     [[ "${rc}" -eq 0 ]] || die "the watcher did not start"
+    ;;
+  --watch-freeze)
+    L="$(leader)" || die "no Patroni member answered /cluster; nothing done"
+    [[ "${L}" == "${POD}" ]] || die "${POD} is not the current leader (leader: ${L:-none}); nothing done"
+    echo "leader=${L}"
+    set +e
+    dexec watchfreeze "${CID}" "${TIMEOUT}" "${LABEL}" "${POD}" "${NODE}" "${DAEMON}" "${DELAY}" "${KDELAY}"
+    rc=$?
+    set -e
+    [[ "${rc}" -eq 0 ]] || die "the watch-freeze issuer did not start; nothing frozen"
+    ;;
+  --blip)
+    L="$(leader)" || die "no Patroni member answered /cluster; nothing done"
+    [[ "${L}" == "${POD}" ]] || die "${POD} is not the current leader (leader: ${L:-none}); nothing done"
+    echo "leader=${L}"
+    set +e
+    dexec blipstart "${CID}" "${HOLD}" "${LABEL}" "${POD}" "${NODE}" "${DAEMON}"
+    rc=$?
+    set -e
+    [[ "${rc}" -eq 0 ]] || die "the blip issuer did not start; nothing frozen"
     ;;
   --kill-frozen)
     set +e; dexec killfrozen "${CID}"; rc=$?; set -e
