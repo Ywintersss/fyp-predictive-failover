@@ -75,28 +75,28 @@ def test_log_mode_decisions(tmp_path):
     ctl, prom, pat, _ = make(tmp_path, "log", 1.0)
     assert run(ctl.tick())["decision"] == "none"
     prom.set_signal("repl_lag", 1.0)
-    prom.set_signal("write_p95", 1.0)
+    prom.set_signal("write_mean", 1.0)
     r = run(ctl.tick())
     assert r["decision"] == "would_act" and r["score"] == 1.0 and r["crossed"] is True
-    prom.set_signal("write_p95", math.nan)
+    prom.set_signal("write_mean", math.nan)
     r = run(ctl.tick())
     assert r["decision"] == "skip_stale" and r["score"] is None and r["crossed"] is None
-    assert r["signals"]["write_p95"]["stale"] and r["signals"]["write_p95"]["norm"] is None
+    assert r["signals"]["write_mean"]["stale"] and r["signals"]["write_mean"]["norm"] is None
     assert not r["signals"]["repl_lag"]["stale"] and r["signals"]["repl_lag"]["raw"] == 1.0
     assert pat.sent == []
 
 
 def test_stale_blocks_act_even_when_the_other_signal_is_high(tmp_path):
-    """Section 11 item 5: during a freeze write_p95 rises while repl_lag goes stale."""
+    """Section 11 item 5: during a freeze write_mean rises while repl_lag goes stale."""
     ctl, prom, pat, _ = make(tmp_path, "act", 0.1)
-    prom.set_signal("write_p95", 2.5)
+    prom.set_signal("write_mean", 2.5)
     prom.set_signal("repl_lag", None)
     assert run(ctl.tick())["decision"] == "skip_stale"
     assert pat.sent == []
 
 
 def test_act_armed_latch_set_before_send_and_one_action_per_run(tmp_path):
-    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl, _prom, pat, _ = make(tmp_path, "act", 0.0)
     ctl.arm(RUN)
     r = run(tick_and_settle(ctl))
     assert r["decision"] == "act" and pat.sent == [("patroni-0", "patroni-2")]
@@ -115,7 +115,7 @@ def test_act_armed_latch_set_before_send_and_one_action_per_run(tmp_path):
 
 
 def test_failed_send_is_never_retried(tmp_path):
-    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl, _prom, pat, _ = make(tmp_path, "act", 0.0)
     pat.status = 412
     pat.result = "no_change"
     ctl.arm(RUN)
@@ -132,11 +132,11 @@ def idle_lines(tmp_path):
 
 def test_idle_act_mode_never_acts(tmp_path):
     """D275: idle + act + both signals fresh + crossed: skip_gate not_armed, nothing sent."""
-    ctl, prom, pat, clock = make(tmp_path, "act", 0.0)
+    ctl, _prom, pat, clock = make(tmp_path, "act", 0.0)
     for _ in range(3):
         r = run(ctl.tick())
         assert r["decision"] == "skip_gate" and r["gate"] == "not_armed" and r["crossed"] is True
-        assert not r["signals"]["repl_lag"]["stale"] and not r["signals"]["write_p95"]["stale"]
+        assert not r["signals"]["repl_lag"]["stale"] and not r["signals"]["write_mean"]["stale"]
         assert r["gates"]["armed"] is False and r["gates"]["latched"] is None
         assert all(r["gates"][g] is None for g in ("cluster_read", "leader_present", "replica_streaming", "no_pending"))
         assert r["action"] is None and r["leader"] is None and r["cluster"] is None
@@ -147,7 +147,7 @@ def test_idle_act_mode_never_acts(tmp_path):
 
 def test_tick_after_disarm_in_act_mode_is_not_armed(tmp_path):
     """Check 9's case: act/0.0 is pinned through the run, the hook disarms, the pod stays act/0.0."""
-    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl, _prom, pat, _ = make(tmp_path, "act", 0.0)
     ctl.arm(RUN)
     assert run(tick_and_settle(ctl))["decision"] == "act"
     run(ctl.disarm())
@@ -159,7 +159,7 @@ def test_tick_after_disarm_in_act_mode_is_not_armed(tmp_path):
 
 
 def test_log_mode_idle_would_act_unchanged(tmp_path):
-    ctl, prom, pat, _ = make(tmp_path, "log", 0.0)
+    ctl, _prom, pat, _ = make(tmp_path, "log", 0.0)
     r = run(ctl.tick())
     assert r["decision"] == "would_act" and r["gate"] is None and pat.sent == []
 
@@ -171,7 +171,7 @@ def test_log_mode_idle_would_act_unchanged(tmp_path):
     (cluster(scheduled={"at": "2026-11-27T10:00:02+00:00", "from": "patroni-2"}), "no_pending"),
 ])
 def test_gates_in_order(tmp_path, view, gate):
-    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl, _prom, pat, _ = make(tmp_path, "act", 0.0)
     pat.view = view
     ctl.arm(RUN)
     r = run(ctl.tick())
@@ -187,7 +187,7 @@ def test_gates_in_order(tmp_path, view, gate):
 
 
 def test_target_is_the_first_streaming_replica(tmp_path):
-    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl, _prom, pat, _ = make(tmp_path, "act", 0.0)
     ctl.arm(RUN)
     pat.view = cluster(replicas=(("patroni-0", "starting"), ("patroni-1", "streaming")))
     run(tick_and_settle(ctl))
@@ -214,7 +214,7 @@ def test_config_rules(tmp_path):
 
 
 def test_every_field_on_every_decision(tmp_path):
-    ctl, prom, pat, _ = make(tmp_path, "act", 0.0)
+    ctl, prom, _pat, _ = make(tmp_path, "act", 0.0)
     run(ctl.tick())                  # skip_gate not_armed (idle file)
     ctl.arm(RUN)
     run(tick_and_settle(ctl))        # act + action_result
@@ -241,7 +241,7 @@ def test_every_field_on_every_decision(tmp_path):
 
 
 def test_overrun_is_counted_and_not_queued(tmp_path):
-    ctl, prom, pat, clock = make(tmp_path)
+    ctl, _prom, _pat, clock = make(tmp_path)
     ticks = []
 
     async def slow_tick():

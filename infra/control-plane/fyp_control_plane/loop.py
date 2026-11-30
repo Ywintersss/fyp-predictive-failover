@@ -27,7 +27,13 @@ from fyp_control_plane import score as sc
 from fyp_control_plane.patroni import ClusterView, ConfirmResult, Patroni
 from fyp_control_plane.prom import Prometheus
 from fyp_control_plane.records import Recorder, blank
-from fyp_control_plane.settings import INTERVAL_S, MODES, RUN_ID_RE, SettingsError, parse_threshold
+from fyp_control_plane.settings import (
+    INTERVAL_S,
+    MODES,
+    RUN_ID_RE,
+    SettingsError,
+    parse_threshold,
+)
 from fyp_control_plane.signals import Reading, read_all
 
 log = logging.getLogger("fyp_control_plane")

@@ -1,4 +1,5 @@
-"""The two signals (D260, D269, D270; brief 4.2 item 3).
+"""The two signals (D260, D269, D270 as amended by D305; brief 4.2 item 3,
+corrections 32 and 33).
 
 Each tick reads, for each signal, three instant queries at one evaluation
 time: the window value, the sample count and the age of the newest sample.
@@ -13,7 +14,7 @@ import asyncio
 import math
 from dataclasses import dataclass, field
 
-from fyp_control_plane.prom import Prometheus, PromError, single
+from fyp_control_plane.prom import PromError, Prometheus, single
 from fyp_control_plane.settings import STALE_AGE_S
 
 REPL = "fyp_pg_replication_replay_lag_seconds"
@@ -25,8 +26,14 @@ QUERIES: dict[str, dict[str, str]] = {
         "samples": f"max(count_over_time({REPL}[30s]))",
         "age": f"time() - max(timestamp({REPL}))",
     },
-    "write_p95": {
-        "value": f"histogram_quantile(0.95, sum by (le) (rate(wallet_request_seconds_bucket{{{WRITE_SEL}}}[30s])))",
+    # D305 (correction 32): the exact 30 s mean of /api/transfers. The
+    # expression's result is already the window value; it is not averaged
+    # again. A zero count gives 0/0 = NaN, which judge() counts as stale.
+    "write_mean": {
+        "value": (
+            f"sum(rate(wallet_request_seconds_sum{{{WRITE_SEL}}}[30s]))"
+            f" / sum(rate(wallet_request_seconds_count{{{WRITE_SEL}}}[30s]))"
+        ),
         "samples": f"max(count_over_time(wallet_request_seconds_count{{{WRITE_SEL}}}[30s]))",
         "age": f"time() - max(timestamp(wallet_request_seconds_count{{{WRITE_SEL}}}))",
     },

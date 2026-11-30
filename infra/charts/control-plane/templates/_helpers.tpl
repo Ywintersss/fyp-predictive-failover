@@ -2,8 +2,9 @@
 Guards, checked on every render (D64 and D79 patterns):
   1. The release namespace must be `experiment`.
   2. controlPlane.image.digest must be `sha256:` plus 64 hex characters.
-  3. params must name params_id, window_s and both signals; the program
-     refuses anything else D261 forbids (c > b, weights) at start.
+  3. params must name params_id, window_s and both live signals (repl_lag,
+     write_mean; D305, corrections 32 and 33); the program refuses anything
+     else D261 forbids (c > b, weights, any other signal set) at start.
 */}}
 {{- define "cp.guards" -}}
 {{- if ne .Release.Namespace "experiment" -}}
@@ -12,7 +13,7 @@ Guards, checked on every render (D64 and D79 patterns):
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (toString .Values.controlPlane.image.digest)) -}}
 {{- fail (printf "controlPlane.image.digest must be sha256: followed by 64 hex characters (got '%s'). Pin it with infra/scripts/pin-image.sh." (toString .Values.controlPlane.image.digest)) -}}
 {{- end -}}
-{{- range $k := list "params_id" "window_s" "repl_lag" "write_p95" -}}
+{{- range $k := list "params_id" "window_s" "repl_lag" "write_mean" -}}
 {{- if not (hasKey $.Values.params $k) -}}
 {{- fail (printf "params.%s is missing: set the parameter set in values-local.yaml or values-eks.yaml" $k) -}}
 {{- end -}}

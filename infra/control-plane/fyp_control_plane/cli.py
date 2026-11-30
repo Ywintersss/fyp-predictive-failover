@@ -38,7 +38,7 @@ def _serve(_: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     uvicorn.run(
         create_app(s.Settings.from_env()),
-        host="0.0.0.0",  # noqa: S104 - the scrape job and the probes reach it through the Service
+        host="0.0.0.0",  # all interfaces: the scrape job and the probes reach it through the Service
         port=s.SERVER_PORT,
         loop="asyncio",  # never uvloop
         http="h11",
@@ -102,7 +102,7 @@ def self_check() -> tuple[bool, dict[str, Any]]:
         except importlib.metadata.PackageNotFoundError:
             report[name] = None
     try:
-        import fyp_control_plane.score  # noqa: F401
+        import fyp_control_plane.score
         import fyp_control_plane.server  # noqa: F401
 
         report["imports"] = True

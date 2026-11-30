@@ -13,7 +13,7 @@ from fyp_control_plane.signals import QUERIES
 PARAMS = Params.from_dict({
     "params_id": "test-1", "window_s": 30,
     "repl_lag": {"b": 0.01, "c": 0.2, "w": 0.5},
-    "write_p95": {"b": 0.05, "c": 0.25, "w": 0.5},
+    "write_mean": {"b": 0.05, "c": 0.25, "w": 0.5},
 })
 
 
@@ -23,7 +23,7 @@ class FakeProm:
     def __init__(self) -> None:
         self.values: dict[tuple[str, str], Any] = {}
         self.set_signal("repl_lag", 0.005)
-        self.set_signal("write_p95", 0.03)
+        self.set_signal("write_mean", 0.03)
         self.calls: list[tuple[str, float]] = []
 
     def set_signal(self, name: str, value: Any, samples: Any = 6.0, age: Any = 2.0) -> None:

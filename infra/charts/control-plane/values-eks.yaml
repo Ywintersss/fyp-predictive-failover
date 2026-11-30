@@ -14,12 +14,18 @@ controlPlane:
     # Same as values-local.yaml controlPlane.image.digest (fyp/control-plane:0.1.0-777f92b).
     digest: sha256:6c652bc1fca44e2bd0ba9d76292567fab04e6430671202c84d3901168cc45ee7
 
-# Uncalibrated until 3 Dec (D258); the same numbers as kind-placeholder-0.
+# Uncalibrated until 3 Dec (D258). repl_lag: the same numbers as
+# kind-placeholder-0. write_mean (correction 32.3, D305): placeholders for
+# session 5's rehearsal from session 4's EKS runs, 30 s window means of
+# transfer latency from loadgen's acks (the histogram's _sum and _count were
+# not exported; correction 33.4): b is run L's inclusive 95th percentile
+# (statistics.quantiles n=20, n 116 evaluations with t_s >= 30), c is run
+# F10's median during the fault (n 18). Calibration replaces them.
 params:
   params_id: eks-uncalibrated
   window_s: 30
   repl_lag: {b: 0.01, c: 0.2, w: 0.5}
-  write_p95: {b: 0.05, c: 0.25, w: 0.5}
+  write_mean: {b: 0.01827144706788519, c: 0.1885300415545902, w: 0.5}
 
 # The instruments node (tainted fyp.io/role=instruments:NoSchedule) hosts
 # Prometheus, Grafana and the Load Generator, so the control plane shares

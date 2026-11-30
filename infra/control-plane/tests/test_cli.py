@@ -21,14 +21,14 @@ def test_parser():
 def test_ctl_without_a_server_fails_cleanly():
     env = dict(os.environ)
     r = subprocess.run([sys.executable, "-m", "fyp_control_plane.cli", "ctl", "config", "act", "x"],
-                       capture_output=True, text=True, env=env)
+                       check=False, capture_output=True, text=True, env=env)
     assert r.returncode == 2 and "threshold must be a number" in r.stderr
 
 
 def test_settings_from_env(tmp_path):
     p = tmp_path / "params.json"
     p.write_text(json.dumps({"params_id": "kind-placeholder-0", "window_s": 30,
-                             "repl_lag": {"b": 0.01, "c": 0.2, "w": 0.5}, "write_p95": {"b": 0.05, "c": 0.25, "w": 0.5}}))
+                             "repl_lag": {"b": 0.01, "c": 0.2, "w": 0.5}, "write_mean": {"b": 0.05, "c": 0.25, "w": 0.5}}))
     s = Settings.from_env({"CP_PARAMS_FILE": str(p), "CP_STARTUP_THRESHOLD": "1.0"})
     assert s.params.params_id == "kind-placeholder-0" and s.startup_mode == "log"
     assert s.member_url("patroni-1") == "http://patroni-1.patroni.data.svc.cluster.local:8008"

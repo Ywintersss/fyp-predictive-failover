@@ -9,9 +9,11 @@ from tests.test_loop import RUN, make
 
 def call(app, fn, client=("127.0.0.1", 50000)):
     async def go():
-        async with app.router.lifespan_context(app):
-            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=client), base_url="http://cp") as c:
-                return await fn(c)
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=client), base_url="http://cp") as c,
+        ):
+            return await fn(c)
     return asyncio.run(go())
 
 
@@ -66,17 +68,17 @@ def test_metrics_and_the_stale_gap(tmp_path):
     async def fn(c):
         await ctl.tick()
         fresh = (await c.get("/metrics")).text
-        prom.set_signal("write_p95", math.nan)
+        prom.set_signal("write_mean", math.nan)
         await ctl.tick()
         stale = (await c.get("/metrics")).text
         return fresh, stale
     fresh, stale = call(app, fn)
     for name in ("fyp_cp_score ", "fyp_cp_threshold 0.0", 'fyp_cp_signal{kind="raw",signal="repl_lag"}',
-                 'fyp_cp_signal{kind="norm",signal="write_p95"}', 'fyp_cp_mode{mode="log"} 1.0', "fyp_cp_armed 0.0",
+                 'fyp_cp_signal{kind="norm",signal="write_mean"}', 'fyp_cp_mode{mode="log"} 1.0', "fyp_cp_armed 0.0",
                  'fyp_cp_evaluations_total{decision="would_act"} 1.0', 'fyp_cp_actions_total{result="switched"} 0.0',
                  "fyp_cp_overruns_total 0.0"):
         assert name in fresh, name
     assert "\nfyp_cp_score " not in stale                           # removed, not an old number
-    assert 'signal="write_p95"' not in stale
+    assert 'signal="write_mean"' not in stale
     assert 'fyp_cp_signal{kind="raw",signal="repl_lag"}' in stale
     assert 'fyp_cp_evaluations_total{decision="skip_stale"} 1.0' in stale
