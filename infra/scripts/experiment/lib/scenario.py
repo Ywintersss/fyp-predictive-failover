@@ -23,7 +23,10 @@
         age is printed (config_age_s, config_what) and never used.
 
 A scenario file is flat `key: value` lines (a subset of YAML; comments and
-blank lines allowed), so no YAML library is needed. Fault types and their
+blank lines allowed), so no YAML library is needed. Every file names
+mis_size_guard: on|off (brief correction 5; SC_MIS_SIZE_GUARD): whether D300's
+guard turns a run with no promotion and failed transfers above the floor into
+mis-sized (on) or counts it survived with those failures reported (off). Fault types and their
 keys (each fault also has type and target: target):
     netchaos-delay      latency_ms, offset_s, duration_s (netchaos.sh's limits)
     crash               offset_s, which must be 120: loadgen-run.sh crash mode
@@ -49,7 +52,7 @@ import shlex
 import sys
 
 KEY = re.compile(r"^([a-z0-9_]+):\s*(.*?)\s*$")
-TOP = {"name", "length_s", "load_profile", "rate_per_s", "mix", "seed", "fault_count"}
+TOP = {"name", "length_s", "load_profile", "rate_per_s", "mix", "seed", "mis_size_guard", "fault_count"}
 FAULT_KEYS = {
     "netchaos-delay": {"latency_ms", "offset_s", "duration_s"},
     "crash": {"offset_s"},
@@ -119,10 +122,13 @@ def scenario(path):
         die(f"{path}: rate_per_s must be 50 (loadgen-run.sh RATE)")
     if d["mix"] != "70/30":
         die(f"{path}: mix must be 70/30 (the load generator's transfer share)")
+    # Brief correction 5: D300's mis-size guard, per scenario.
+    if d["mis_size_guard"] not in ("on", "off"):
+        die(f"{path}: mis_size_guard must be on or off, got {d['mis_size_guard']!r}")
     length = whole(d, "length_s", 60, 1800, path)
     out = {"SC_NAME": d["name"], "SC_LENGTH_S": length,
            "SC_RATE": 50, "SC_MIX": d["mix"], "SC_SEED": whole(d, "seed", 0, 2**31, path),
-           "SC_FAULT_COUNT": n, "SC_SHA256": sha}
+           "SC_MIS_SIZE_GUARD": d["mis_size_guard"], "SC_FAULT_COUNT": n, "SC_SHA256": sha}
     seq = [types[i] for i in range(1, n + 1)]
     if seq not in ([], ["netchaos-delay"], ["crash"], ["blip"], ["netchaos-delay", "freeze-after-netem"]):
         die(f"{path}: fault types {seq}: allowed are none, one netchaos-delay, one crash, one blip, "

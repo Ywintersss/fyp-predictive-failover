@@ -161,6 +161,13 @@ sref "latency 51"              cal-fc 's/^fault_1_latency_ms: 10/fault_1_latency
 sref "fault_count 2 with one fault" cal-fc 's/^fault_count: 1/fault_count: 2/'
 mk2() { mkdir -p "${TMP}/sc"; sed "$2" "${SCRIPTS}/experiment/scenarios/$3.yaml" > "${TMP}/sc/$1.yaml"; }
 sref2() { mk2 "$2" "$3" "$4"; python3 -I -B "${PY}" shell "${TMP}/sc/$2.yaml" > "${TMP}/sh" 2>&1 && bad "C refuses $1: accepted" || ok "C refuses $1: $(grep -m1 ERROR "${TMP}/sh" | cut -c1-120)"; }
+sref2 "no mis_size_guard (correction 5)"       blip  '/^mis_size_guard:/d' blip
+sref2 "mis_size_guard maybe"                   blip  's/^mis_size_guard: off/mis_size_guard: maybe/' blip
+for sc in cal-steady cal-fc slow-recovers crash blip slow-then-crash; do
+  want=on; [[ "${sc}" == blip ]] && want=off
+  got="$(python3 -I -B "${PY}" shell "${SCRIPTS}/experiment/scenarios/${sc}.yaml" | sed -n 's/^SC_MIS_SIZE_GUARD=//p')"
+  [[ "${got}" == "${want}" ]] && ok "C ${sc}.yaml mis_size_guard ${got}" || bad "C ${sc}.yaml mis_size_guard ${got} (want ${want})"
+done
 sref2 "crash at 100 s (crash mode fixes 120)" crash 's/^fault_1_offset_s: 120/fault_1_offset_s: 100/' crash
 sref2 "blip freeze 50 s"                     blip  's/^fault_1_freeze_s: 8/fault_1_freeze_s: 50/' blip
 sref2 "freeze-after-netem as fault 1"        slow-then-crash 's/^fault_1_type: netchaos-delay/fault_1_type: freeze-after-netem/' slow-then-crash

@@ -307,3 +307,65 @@ def test_slow_then_crash_injection_is_the_netem_stamp(synth):
     assert m["method"].startswith("wrapped")
     assert m["first_failed_transfer"]["sent_t_s"] == pytest.approx(168.0, abs=1e-6)
     assert m["mttr_s"] == pytest.approx(190.01 - 168.01, abs=1e-6)
+
+
+def _blip_run(synth, guard: str | None, run_id: str):
+    """A synthetic blip: 8 s of 503s at 20/s (160), no promotion."""
+    s = synth(run_id=run_id, fail=((120.0, 128.0),))
+    (s.dir / "issuer.txt").write_text(
+        f"kind=blip\ntarget_pod=patroni-0\nrole_at_freeze=primary\nfreeze_wall_ns_before={wall_at(120.0)}\n"
+        f"freeze_confirmed_wall_ns={wall_at(120.004)}\nthaw_wall_ns_before={wall_at(128.0)}\n"
+        f"thaw_confirmed_wall_ns={wall_at(128.01)}\nexit_code=0\n"
+    )
+    if guard is not None:
+        (s.dir / "scenario.yaml").write_text(f"name: blip\nmis_size_guard: {guard}\n")
+    s.patroni([(5, "patroni-0", 60.0)])
+    run = load_run(s.dir)
+    return run, inject(run)
+
+
+def test_blip_guard_off_is_survived_with_its_cost(synth):
+    """Brief correction 5.3: the guard off, failures and no promotion: survived,
+    the failures reported as the fault's own cost."""
+    run, inj = _blip_run(synth, "off", "r-blip-off")
+    out = outcome(run, inj)
+    assert out["outcome"] == "survived"
+    assert out["mis_size_guard"] == {"on": False, "source": "the run's scenario.yaml (off)"}
+    cost = out["fault_cost"]
+    assert cost["count"] == 160 == out["failed_transfers_in_window"]
+    assert cost["first_t_s"] == pytest.approx(120.01, abs=1e-6)
+    assert cost["last_t_s"] == pytest.approx(127.96, abs=1e-6)
+    assert cost["by_status_and_code"] == {"server_error 503 UPSTREAM_UNAVAILABLE": 160}
+    assert "guard off" in out["reason"]
+
+
+def test_blip_guard_on_is_mis_sized(synth):
+    """Brief correction 5.3: the same run with the guard on: D300 unchanged."""
+    run, inj = _blip_run(synth, "on", "r-blip-on")
+    out = outcome(run, inj)
+    assert out["outcome"] == "mis-sized" and "fault_cost" not in out
+    assert out["mis_size_guard"]["on"] is True
+
+
+def test_guard_defaults_on_and_override(synth):
+    """No scenario file: on. A scenario.yaml that predates the key: on. An
+    explicit override wins (the re-analysis of Stop C run 3)."""
+    run, inj = _blip_run(synth, None, "r-blip-none")
+    out = outcome(run, inj)
+    assert out["outcome"] == "mis-sized" and out["mis_size_guard"]["source"] == "on: no scenario file"
+    (run.run_dir / "scenario.yaml").write_text("name: blip\n")
+    run2 = load_run(run.run_dir)
+    out2 = outcome(run2, inject(run2))
+    assert out2["outcome"] == "mis-sized" and "predates the key" in out2["mis_size_guard"]["source"]
+    out3 = outcome(run2, inject(run2), mis_size_guard="off")
+    assert out3["outcome"] == "survived" and out3["mis_size_guard"]["source"] == "override (off)"
+
+
+def test_guard_off_never_hides_a_promotion():
+    """With the guard off a promotion in the window is still failed."""
+    r = decide(INJ, "patroni-0", [Row(INJ + 22.0, "patroni-1")], [], [INJ + 1.0], guard=False)
+    assert r["outcome"] == "failed" and "fault_cost" not in r
+    r = decide(INJ, "patroni-0", [], [], [INJ + 1.0, INJ + 2.0], guard=False)
+    assert (
+        r["outcome"] == "survived" and r["fault_cost"]["count"] == 2 and r["fault_cost"]["by_status_and_code"] is None
+    )

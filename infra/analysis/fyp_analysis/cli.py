@@ -1,7 +1,7 @@
 """fyp-analysis (brief P7 2.2.7).
 
     fyp-analysis run <folder> [--ev PREFIX] [--fault-file F]... [--floor N]
-                     [--validity-params FILE] [--ceiling C]
+                     [--validity-params FILE] [--ceiling C] [--mis-size-guard on|off]
         prints injection, outcome, metrics and validity as JSON. Validity
         (brief correction 1) scales the 6 evaluations before injection with
         the run's own parameter set, or with --validity-params (a JSON
@@ -39,10 +39,11 @@ def analyse(
     floor: int = 0,
     validity_params: dict[str, Any] | None = None,
     ceiling: float = validity.DEFAULT_CEILING,
+    mis_size_guard: str | None = None,
 ) -> dict[str, Any]:
     run = load_run(folder, ev=ev, fault_files=fault_files or [])
     inj = inject(run)
-    out = outcome(run, inj, floor=floor)
+    out = outcome(run, inj, floor=floor, mis_size_guard=mis_size_guard)
     res: dict[str, Any] = {
         "run_id": run.run_id,
         "run_dir": str(run.run_dir),
@@ -107,6 +108,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--floor", type=int, default=0)
     r.add_argument("--validity-params")
     r.add_argument("--ceiling", type=float, default=validity.DEFAULT_CEILING)
+    r.add_argument(
+        "--mis-size-guard",
+        choices=("on", "off"),
+        help="override the run's scenario.yaml (brief correction 5); default: the file's key, else on",
+    )
     c = sub.add_parser("calibrate", help="the calibration figures from steady and Fc runs")
     c.add_argument("--steady", nargs="+", required=True)
     c.add_argument("--fc", nargs="+", required=True)
@@ -120,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.validity_params:
             vp = json.loads(Path(a.validity_params).read_text())
             vp = vp.get("params", vp)
-        res = analyse(a.folder, a.ev, a.fault_file, a.floor, vp, a.ceiling)
+        res = analyse(a.folder, a.ev, a.fault_file, a.floor, vp, a.ceiling, a.mis_size_guard)
         json.dump(res, sys.stdout, indent=1, sort_keys=True, default=str)
         sys.stdout.write("\n")
         return 0

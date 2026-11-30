@@ -14,7 +14,7 @@ A run's evidence lives in up to three places (context pass B.1):
 
 The harness (infra/scripts/experiment/scenario-run.sh, Stop B) copies its
 own files into the run folder, under these names (confirmed in p7-b.md):
-scenario.yaml and scenario.sha256; run-record.json (designated member,
+scenario.yaml (its name and mis_size_guard) and scenario.sha256; run-record.json (designated member,
 target {pod, node, zone}, gate results, harness verdicts); gate.txt;
 fault-apply.txt and fault-delete.txt (netchaos.sh's output); netem-seen.txt
 (freeze-kill.sh --result of the watcher: netem_seen_wall_ns=,
@@ -472,6 +472,10 @@ def load_run(
             "sha256": hashlib.sha256(data).hexdigest(),
             "name": m.group(1).decode() if m else sp.stem,
         }
+        # Brief correction 5: the mis-size guard, as the run's own file names it
+        # (None when the file predates the key; outcome.py then counts it on).
+        g = re.search(rb"^mis_size_guard:\s*(on|off)\s*$", data, re.M)
+        scenario["mis_size_guard"] = g.group(1).decode() if g else None
         shp = run_dir / "scenario.sha256"
         if shp.is_file():
             scenario["sha256_recorded"] = shp.read_text().split()[0]

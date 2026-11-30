@@ -7,4 +7,5 @@ load_profile: steady
 rate_per_s: 50
 mix: 70/30
 seed: 20261105
+mis_size_guard: on
 fault_count: 0

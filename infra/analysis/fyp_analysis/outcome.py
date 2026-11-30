@@ -9,6 +9,12 @@ survived   no such promotion, and failed transfers inside the window at or
 mis-sized  no such promotion, and failed transfers inside the window above
            the floor (excluded, reported with its counts).
 
+The mis-size guard is set per scenario (brief correction 5): with
+mis_size_guard off (blip), no promotion in the window is survived whatever the
+failed transfers, which are reported as fault_cost (count, first and last
+t_s, counts by outcome, status and error code). With it on, D300 as above.
+Evidence with no scenario file counts as on.
+
 Rules kept here (brief rule 6):
 - The promoted member comes from the history row, never from action.member,
   and must differ from the leader at injection. A row with an unchanged
@@ -60,7 +66,9 @@ class Lock:
     judged: bool = True
 
 
-def failed_transfer_times(run: Run) -> list[float]:
+def failed_transfers(run: Run) -> list[dict[str, Any]]:
+    """Each failed transfer: its t_s (done, else scheduled), outcome, HTTP
+    status and error code, in time order."""
     out = []
     for r in run.rows():
         if r.get("op") != "transfer" or r.get("outcome") == "ack" or r.get("error_code") == CANCELLED:
@@ -68,8 +76,43 @@ def failed_transfer_times(run: Run) -> list[float]:
         mono = r.get("done_mono_ns") if r.get("done_mono_ns") is not None else r.get("scheduled_mono_ns")
         t = run.t_of_mono(mono)
         if t is not None:
-            out.append(t)
-    return sorted(out)
+            out.append(
+                {
+                    "t_s": t,
+                    "outcome": r.get("outcome"),
+                    "http_status": r.get("http_status"),
+                    "error_code": r.get("error_code"),
+                }
+            )
+    return sorted(out, key=lambda x: x["t_s"])
+
+
+def failed_transfer_times(run: Run) -> list[float]:
+    return [f["t_s"] for f in failed_transfers(run)]
+
+
+def fault_cost(
+    failed_t_s: list[float], lo: float, hi: float, failed: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """The failed transfers in [lo, hi]: count, first and last t_s, and the
+    counts by "outcome http_status error_code" (brief correction 5.2)."""
+    if failed is not None:
+        inside = [f for f in failed if lo <= f["t_s"] <= hi]
+        ts = [f["t_s"] for f in inside]
+        by: dict[str, int] = {}
+        for f in inside:
+            k = f"{f['outcome']} {f['http_status']} {f['error_code']}"
+            by[k] = by.get(k, 0) + 1
+        by_code: dict[str, int] | None = dict(sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
+    else:
+        ts = sorted(t for t in failed_t_s if lo <= t <= hi)
+        by_code = None
+    return {
+        "count": len(ts),
+        "first_t_s": ts[0] if ts else None,
+        "last_t_s": ts[-1] if ts else None,
+        "by_status_and_code": by_code,
+    }
 
 
 def decide(
@@ -80,8 +123,12 @@ def decide(
     failed_t_s: list[float],
     floor: int = 0,
     window_s: float = WINDOW_S,
+    guard: bool = True,
+    failed: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """D300 and D301 on values already placed on t_s. Pure; the synthetic tests call it."""
+    """D300 and D301 on values already placed on t_s. Pure; the synthetic tests call it.
+    guard False (brief correction 5): no promotion gives survived whatever
+    the failed transfers, and those transfers are reported as fault_cost."""
     lo, hi = inj_t_s, inj_t_s + window_s
     res: dict[str, Any] = {
         "window": [lo, hi],
@@ -145,6 +192,14 @@ def decide(
             }
         return res
     res.update(promoted_member=None, promotion_t_s=None, detection=None)
+    if not guard:
+        res.update(
+            outcome="survived",
+            fault_cost=fault_cost(failed_t_s, lo, hi, failed),
+            reason=f"no promotion of another member in the window; mis-size guard off: {failed_in} failed "
+            f"transfers reported as the fault's own cost, not judged against the floor ({floor})",
+        )
+        return res
     if failed_in <= floor:
         res.update(
             outcome="survived",
@@ -174,7 +229,25 @@ def leader_at_injection(run: Run, inj: Injection) -> str | None:
     return run.netchaos.leader if run.netchaos else run.fault_leader
 
 
-def outcome(run: Run, inj: Injection | None, floor: int = 0, window_s: float = WINDOW_S) -> dict[str, Any]:
+def guard_of(run: Run, override: str | None = None) -> tuple[bool, str]:
+    """Brief correction 5: the mis-size guard and where it came from. An
+    explicit override wins; else the run's own scenario.yaml; else on (no
+    scenario file, or one that predates the key)."""
+    if override is not None:
+        if override not in ("on", "off"):
+            raise ValueError(f"mis-size guard must be on or off, got {override!r}")
+        return override == "on", f"override ({override})"
+    g = (run.scenario or {}).get("mis_size_guard")
+    if g in ("on", "off"):
+        return g == "on", f"the run's scenario.yaml ({g})"
+    if run.scenario:
+        return True, "on: the run's scenario.yaml predates the key"
+    return True, "on: no scenario file"
+
+
+def outcome(
+    run: Run, inj: Injection | None, floor: int = 0, window_s: float = WINDOW_S, mis_size_guard: str | None = None
+) -> dict[str, Any]:
     none = {"outcome": None, "promoted_member": None, "leader_at_injection": None, "detection": None}
     if inj is None:
         return {**none, "reason": "no injection (no fault in this run)"}
@@ -209,7 +282,10 @@ def outcome(run: Run, inj: Injection | None, floor: int = 0, window_s: float = W
     if unplaced:
         return {**none, "leader_at_injection": leader, "reason": f"history rows not placed on t_s: {unplaced}"}
     locks = [Lock(lk.stamp.t_s, lk.member, lk.stamp.judged) for lk in run.lock_lines if lk.stamp is not None]
-    res = decide(inj.t_s, leader, rows, locks, failed_transfer_times(run), floor, window_s)
+    guard, guard_src = guard_of(run, mis_size_guard)
+    failed = failed_transfers(run)
+    res = decide(inj.t_s, leader, rows, locks, [f["t_s"] for f in failed], floor, window_s, guard=guard, failed=failed)
+    res["mis_size_guard"] = {"on": guard, "source": guard_src}
     res["lock_lines_seen"] = len(run.lock_lines)
     arm = (run.record or {}).get("arm")
     if arm == "treat":
