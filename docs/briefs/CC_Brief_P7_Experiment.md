@@ -665,3 +665,55 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     8. Re-run scripts/stop_d_checks.py, update p7-d.md, commit, print
        "STOP D INTERIM 2 <commit>", then pause. Stop D does no work until I say: session 7
        runs on 2 Dec.
+
+### 1 Dec 2026, EKS session 7
+
+25. **Evidence step.** As correction 16: in `infra/scripts/lib/aws-lab.sh` change the default evidence step from `p7-s6` to `p7-s7`, nothing else in the file. Update any test that asserts it and run the whole script suite. Matrix: `docs/evidence/matrix/p7-s7.jsonl`.
+
+26. **Session rules.** Corrections 7, 8, 9 and 11 apply as amended by correction 17 (17.2 to 17.5), with these changes:
+    1. 7.5: R is 13 min when the leader is already the designated member at launch, and 14 min when a switchback is due. Session 6 measured W at 11.4 to 11.6 min without a switchback and 12.0 to 12.4 min with one. If a run tonight takes longer than its R minus 1 min, use that run's W plus 1 min as R for every later run of the same kind.
+    2. Launches (D333, amends D328 and correction 15.2): the bare command, started with your tool's background option, as in session 6. Read the result when the tool reports the exit. Check the clock before every launch (15.3). Never run two at once.
+    3. Every run is 300 s.
+
+27. **Runs, approved in advance, in order.**
+    1. AMI gate, bootstrap and pre-run checks: session 5's items 10.1, 10.2 and 10.3. `cp-ctl.sh status` must show `log`, 1.0, `eks-cal-1` and the hash `f2250737d777f6ed9187ad111ef0d5a5d3a37ca5631afe3c761ab8691936972b`. Then correction 28.
+    2. The runs. Run 1 is session 6's run 12, which didn't fit.
+
+       | # | Scenario | Arm |
+       |---|---|---|
+       | 1 | slow-then-crash | treat 0.75 |
+       | 2 | slow-recovers | ref |
+       | 3 | slow-then-crash | ref |
+       | 4 | crash | ref |
+       | 5 | blip | ref |
+       | 6 | slow-recovers | treat 0.25 |
+       | 7 | slow-then-crash | treat 0.50 |
+       | 8 | slow-then-crash | ref |
+       | 9 | blip | ref |
+       | 10 | slow-then-crash | treat 0.25 |
+       | 11 | crash | ref |
+       | 12 | slow-recovers | ref |
+       | 13 | slow-recovers | treat 0.75 |
+       | 14 | slow-then-crash | treat 0.75 |
+
+       Each run starts only if item 7.5 allows it. If one doesn't fit, no later run starts. The runs that don't fit go to session 8 in this order.
+    3. **Reference runs.** As 18.3. Beside every failed-transfer count, also give the count by status code (503 UPSTREAM_UNAVAILABLE, 503 DB_UNAVAILABLE, 500 INTERNAL_ERROR, any other) and the rows present but never acknowledged (item 140).
+    4. **`slow-then-crash` treat runs.** As 18.4, with the status codes and item 140 as in 27.3. Report any `act` at or after the freeze straight away. It is not a reason to stop, and the run is not repeated (D335). For each such act give:
+       - act minus injection, minus the freeze, and minus the promotion if there is one;
+       - the score and both normalised signals;
+       - every gate's value and the latch;
+       - `action_result`, and whether and when the control plane sent `DELETE /switchover`, with Patroni's status code for it from the logs;
+       - the promoted member and the timeline from the history row, and whether a second promotion followed;
+       - the later crossings and their decisions.
+
+       Runs 1 and 14 at 0.75 may cross during the freeze, as session 6's run 7 did 4.5 s into it. Correction 23.1 found that the latch is set before the send, so a run acts at most once; that after 15 s the control plane cancels a key still pending and records `cancelled` even when Patroni answers 404; and that a reactive failover inside the 15 s window is recorded as `switched`. So take every promotion from the history row, never from `action_result`.
+    5. **`slow-recovers` treat runs (0.25 and 0.75).** Whether each acted. If one did, it is a live false positive. Judge it as 18.4: one `act`, 202, `switched`, one new history row naming a different member, later crossings `skip_latched`, and `config log 1.0` straight after. Give its disruption window, its non-acknowledged transfers as in 27.3, and data loss. Expected from D329 and session 6's references: 0.25 acts (they first crossed 0.25 at injection + 13.5 to 15.9 s), and 0.75 does not.
+    6. **Exports and safe state:** session 5's items 10.15 and 10.16, with step `p7-s7`.
+
+28. **Designated leader by zone (D330 as amended by D334).**
+    1. After the bootstrap, read-only: the node and zone of `patroni-0`, `-1` and `-2` and of every transaction service pod, and which member the bootstrap drill killed, with its restartCount.
+    2. If exactly one member is in us-east-1b and every transaction service pod is in us-east-1a, that member is the designated leader. Log the table and the choice, and launch every run with `--designated <that member>`. Don't stop.
+    3. Otherwise stop before run 1 and tell me what you found.
+    4. After every run, report the target's pod, node and zone.
+
+29. **Steady-level watch.** As correction 20, with the client-side figure added. After every run, give the `repl_lag`, `write_mean` and client-side steady medians over the evaluations before injection, beside session 6's (1.78 to 2.00 ms, 25.0 to 26.5 ms, 26.2 to 27.7 ms) and session 5's (1.8 to 1.9 ms, 26.6 to 27.1 ms, 28.0 to 28.5 ms). If runs 1 and 2 both fail validity, start no further run and tell me.
