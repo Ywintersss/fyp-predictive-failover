@@ -219,6 +219,7 @@ Under rule 0.1, Stop D works only when no EKS session is running.
 1. **`freeze-kill.sh watch <pod>` (Stop B).** It runs the same way as the existing detached issuer, polls the pod's qdisc every 0.2 s until netem appears, writes one stamp (wall and monotonic nanoseconds, from the node's clock), and exits. Timeout: the run length. It never freezes. Tests go in its existing suite.
 2. **`freeze-kill.sh watch-freeze <pod> <delay_s>` and `freeze-kill.sh blip <pod> <freeze_s>` (Stop C).** `watch-freeze` is `watch`, then the existing freeze-then-kill `<delay_s>` after the stamp. `blip` freezes, then writes `0` to `cgroup.freeze` after `<freeze_s>`. The script's rule against writing 0 is lifted for the `blip` mode only, by name, in code and in the comment. Every other mode keeps it. Each new mode records the same stamps the existing freeze records (`freeze_before`, `freeze_confirmed`), plus `thaw_before` and `thaw_confirmed` for `blip`. Tests cover each new mode and show the rule still holds for the others.
 3. **`eks-run.sh`'s `ALLOWED` list (Stop B).** It gains `infra/scripts/experiment/scenario-run.sh` and nothing else. Report the line.
+4. **`lib/aws-lab.sh` evidence step default, correction 6.** The default `FYP_EV_STEP` changes from `p6-s4` to `p7-s5`, for this change only.
 
 No other shared file changes under this brief.
 
@@ -276,3 +277,137 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
    3. Tests: synthetic blip runs with the guard off (failures, no promotion: `survived`, with the cost reported) and with it on (`mis-sized`). Report the new sha256 of `blip.yaml`.
    4. Re-analyse Stop C run 3 (`r-20261130T122908Z-50e0`) into `docs/evidence/p7/c-run3-reanalysis.json`. Expected: `survived`, cost 306. Never touch its matrix line or `analysis.json`.
    5. Append the result to `p7-c.md` as a new Section 9. Commit. Print `CORRECTION 5 DONE <commit>` and wait. Do not push.
+
+### 3 Dec 2026, EKS session 5
+
+6. **Evidence step (a shared file, this correction only).**
+   1. In `infra/scripts/lib/aws-lab.sh`, change the default evidence step from `p6-s4` to `p7-s5`. This is the line phase 6 brief correction 24.3 set. Change nothing else in the file. Section 6 of this brief gains item 4, "`lib/aws-lab.sh` evidence step default, correction 6", for this change only.
+   2. Update any test that asserts the old default. Run the whole script suite.
+   3. Report, without changing anything: whether `scenario-run.sh` names the matrix file from this step (expected `docs/evidence/matrix/p7-s5.jsonl`), and where run folders and `prom-export.sh` output land under it. If the matrix name needs an environment variable, stop and tell me. A launch carries no environment prefix (item 8).
+
+7. **Session rules (D252), measured from the lab end time E that I give you.**
+   1. The hard stop is E minus 45 min. No run starts after it. If a run is still going at the hard stop, stop it, delete its fault and run `netchaos.sh check`. Then do the exports (item 10.15).
+   2. `eks-down.sh` must start by E minus 25 min. Tell me at the hard stop, and again at E minus 30 min, even if exports are still running.
+   3. The bootstrap is budgeted at 25 min. If it is still running at 25 min, tell me, and again at 35 min. Do not stop it.
+   4. The copy-out gate: every run's copy-out must finish within 25 min with every integrity check passing. If one doesn't, stop running, export what is local, and tell me to run `eks-down.sh`.
+   5. **Run-start rule for harness runs.** This replaces D281's 15 + C and 20 + C. Those timed bare `loadgen-run.sh` runs, without the reset gate, the quiet window or the capture.
+      - A run starts only if at least R min remain before the hard stop, where R = W + 3.
+      - Add 2 min to R when a switchback is due (the leader is not `patroni-0`, for example after `slow-then-crash` or after a `treat` run that acted).
+      - W is the longest launch-to-exit time so far this session of a harness run of the same length. Until one has finished, W is 15 min for a 300 s run and 20 min for a 600 s run.
+      - Report W after every run.
+   6. If I renew the lab, I send `NEW E <time>`. Recompute every time from the new E. Tell me the new hard stop and teardown times.
+   7. `COPY_WORKERS` is 6 on EKS.
+   8. You never run `terraform`, `eks-up.sh` or `eks-down.sh`, never change AWS, and never push.
+
+8. **Permissions and launches.**
+   1. I add the allow rule `Bash(infra/scripts/eks-run.sh experiment/scenario-run.sh:*)` before Part C. The earlier allow rules stay.
+   2. Launch every run as the bare command from the repository root: `infra/scripts/eks-run.sh experiment/scenario-run.sh <scenario> <arm> [θ]`. Use no `cd` and no environment prefix, and never `--dry-run` on EKS. `DESIGNATED_LEADER` stays at its default, `patroni-0`.
+   3. If a launch is refused, stop and tell me. Don't try another form of the command, and don't change any permission setting. Item 10.13's fallback runs only when I send `FALLBACK GO`.
+
+9. **How to read this session's records.**
+   1. Section 0, rules 6.1 to 6.5, apply as written.
+   2. Disarm over the link: phase 6 brief correction 28.4 applies unchanged.
+   3. Clocks: phase 6 brief correction 28.5 applies unchanged. Injection for the slow scenarios is the netem-seen stamp. Report the Chaos Mesh event beside it, and flag any gap above 1.5 s. The freeze inside `slow-then-crash` and the one in `blip` are placed by `freeze_before`.
+   4. For every run with a fault or a switchover, report the 503 count, their `t_s` range, the longest gap between acknowledgements and the largest `in_flight` (phase 6 brief correction 28.7).
+   5. **Parameters.** Every run in this session uses `eks-uncalibrated`, the `write_mean` set whose sha256 starts `291e66eb` and ends `ef0d`.
+      - Scores, crossings and validity under this set are information only. Judge the calibration runs on raw signal values.
+      - Under this set, validity (D316) should pass almost by construction, because `repl_lag`'s `b` (0.01) sits above its steady level. Report the results, but don't rely on them. Part D recomputes validity with the calibration figures.
+   6. Every figure is EKS, n = 1 per setting. The rehearsal runs (items 10.8 to 10.11) never feed calibration or the curve (D302).
+   7. Never repair a run that the harness marks discarded. A discarded calibration run may be repeated once, if item 7.5 allows it. A rehearsal run is never repeated.
+   8. For every run, report the wall time in five parts:
+      - the gate, including any switchback and the quiet window;
+      - the load;
+      - the post-run work (capture, delete, check);
+      - the copy-out C;
+      - the total W.
+
+10. **Session runs, approved in advance, in order.** Read-only `kubectl`, `helm` and `aws` calls need no approval. There is no Grafana port-forward.
+    1. **AMI gate (read-only), before the bootstrap (D319).**
+       - `aws eks describe-nodegroup --cluster-name <cluster> --nodegroup-name <nodegroup> --query nodegroup.releaseVersion` must print `1.36.5-20261119`.
+       - `kubectl get nodes -o wide`, saved to the evidence folder, must show kernel `6.18.62-127.179.amzn2023.aarch64` on every node.
+       - If either differs, stop before the bootstrap and tell me.
+       - Time the 1.6 MB EKS GET from Part B once more and report it.
+    2. **`bootstrap-eks.sh`.**
+       - One rerun is approved, if item 7.5 still leaves about 70 min for the four calibration runs after it.
+       - If a run dies with a half-installed Helm release, stop and tell me. Delete nothing; OQ73 is still open.
+    3. **Through `eks-run.sh`:**
+       - `node-clock-check.sh pre-runs`;
+       - `link-probe.sh` (information only);
+       - `patroni-config.sh C3` (every reading must agree);
+       - `cp-ctl.sh status`, which must show `log`, 1.0, `eks-uncalibrated` and the expected parameter-set hash.
+
+       If the leader is not `patroni-0`, the first run's gate switches it back. That is expected.
+    4. **Cal-S1:** `cal-steady ref`. Judged on:
+       - every gate item and every harness verdict PASS, including `STABLE` and `ROWS BY ID`;
+       - at least 114 lines in the run's JSONL;
+       - both signals present on every line after the first 30 s;
+       - the 503 count, expected 0 (it sets D300's floor);
+       - each signal's n, min, median, p95 and max (window values, non-stale).
+    5. **Cal-S2:** `cal-steady ref`, judged as item 10.4. Also compare the two runs' medians for each signal. Report any difference above 20%, because that is the drift D310 guards against.
+    6. **Cal-F1:** `cal-fc ref`. Judged on:
+       - the target is `patroni-0`;
+       - the netem-seen stamp is present, with its gap from the event;
+       - each signal's median before (`t_s` 30 to injection), during (from 6 evaluations after injection to injection + 120 s) and after;
+       - whether each signal stays above its Cal-S p95 for at least 6 consecutive evaluations during the fault;
+       - no promotion (no new history row);
+       - the 503 count, expected 0. Any 503 is a finding about Fc: report it with its `t_s` range;
+       - `ROWS BY ID: PASS` and data loss 0;
+       - after the run, `netchaos.sh check` exits 0 and all three members' qdiscs are clean.
+    7. **Cal-F2:** `cal-fc ref`, judged as item 10.6.
+    8. **Rehearsal 1:** `slow-then-crash ref`. Judged on:
+       - the freeze lands 45 s ± 1 s after the netem-seen stamp;
+       - a different member is promoted inside [injection, injection + 83.041 s], taken from the history row;
+       - the outcome is `failed`;
+       - the new leader's lock line (D301) is found, with its `t_s`;
+       - MTTR, the disruption window and the non-acknowledged transfers. Kind gave 20.432 s, 23.797 s and 810, for comparison only;
+       - data loss 0;
+       - the old leader's qdisc after the kill and after it rejoins (item 139: on kind, netem survived on it at 5 ms until the delete);
+       - after the delete, clean qdiscs on all three members;
+       - the next run's gate switches the leader back to `patroni-0`; report how long that took.
+    9. **Rehearsal 2:** `slow-recovers ref`. Judged on:
+       - outcome `survived` (the guard is on);
+       - the netem-seen stamp's gap from the event;
+       - the 503 count;
+       - the signal medians, as in item 10.6.
+    10. **Rehearsal 3:** `slow-recovers treat 0.15`. The threshold is 0.15 because, under `eks-uncalibrated`, `repl_lag`'s `b` (0.01) sits above its 5 ms level (0.0067), so the score under Fe is about 0.26. A threshold of 0.5 would never act. Judged as phase 6 run T:
+        - exactly one `act` line, `http_status` 202;
+        - one `action_result` `switched`;
+        - exactly one new history row, naming a different member;
+        - later crossings `skip_latched`;
+        - `config log 1.0` straight after the run;
+        - the `act` line's `t_s` minus injection, and the promotion's `t_s` minus the `act` line's;
+        - the 503s, as in item 9.4;
+        - data loss 0 and money conserved.
+
+        A `treat` run gets no D300 outcome. If the run never acts, report its scores during the fault and don't rerun it.
+    11. **If item 7.5 allows, in this order:**
+        - Cal-F3: `cal-fc ref`, judged as item 10.6.
+        - `blip ref`. Judged on: the thaw 8 s after `freeze_before`; no promotion; outcome `survived` with its cost under D320 (failed transfers, their codes and their `t_s` range); data loss 0.
+    12. **Short session.** If fewer than 90 min remain before the hard stop when item 10.3 is done, run Cal-S1, Cal-F1, Cal-S2, Cal-F2, in that order. A session cut short then still has one steady run and one Fc run. After those four, item 7.5 decides every run.
+    13. **Fallback by hand, only on `FALLBACK GO`.** Calibration runs only; no rehearsal runs.
+        - Before each run, read who leads. If it is not `patroni-0`, stop and tell me.
+        - Steady runs: `loadgen-run.sh --cp-arm steady 600`.
+        - Fc runs: `loadgen-run.sh --cp-arm steady 300`, with `netchaos.sh apply 10 120` at `t_s` 120 and `netchaos.sh delete <name>` after the run. `netchaos.sh check` must exit 0 afterwards.
+        - After each run, capture `patronictl history` and the three Patroni logs with the commands you listed in Part A, step 3. Then run `fyp-analysis run <folder>`.
+        - Injection comes from the event, flagged "event only, ±1 s".
+    14. After each run with a fault, `netchaos.sh check` must exit 0 before the next run starts. The gate checks it too.
+    15. **Exports:** `prom-export.sh p7-s5 <first run start> <last run end>`, which includes the control plane series, `signal-write_mean.json` and the raw `_sum` and `_count` series. Then run `node-clock-check.sh post-runs`.
+    16. **Safe state before teardown:**
+        - `netchaos.sh check` exits 0;
+        - no cgroup is frozen;
+        - the control plane is disarmed at `log` 1.0 (`cp-ctl.sh status`);
+        - there is no `scheduled_switchover` in `/cluster`.
+
+        Then tell me to run `eks-down.sh`.
+
+11. **Never, in this session:**
+    - `modprobe` or any module load on a node;
+    - editing a running NetworkChaos, or a second apply after a reset;
+    - any fault or scenario other than those in item 10;
+    - editing a scenario file (its sha256 is evidence);
+    - any change to the control plane's parameters, image or chart;
+    - creating a parameter set, including `eks-cal-1` (that is 4 Dec's work);
+    - `recommend`;
+    - a `treat` threshold other than 0.15;
+    - any switchover outside the harness's gate;
+    - any docker or kind command. If one seems needed, stop and ask. The Docker rule in Section 0 applies word for word.
