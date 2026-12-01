@@ -124,6 +124,33 @@ printf 'a=1\na=2\n' > "${TMP}/kvf"
 out="$(bash -c "set -euo pipefail; ${kvdef}; kv a '${TMP}/kvf'")"
 [[ "${out}" == 2 ]] && ok "E kv takes the last value" || bad "E kv last value: ${out}"
 
+# ---------------------------------------------------------------- F. history_captured (correction 15.1)
+# Session 5 discarded four runs on a fresh cluster: an empty history read at
+# timeline 1 is a capture; empty at a later timeline, or a failed read, is not.
+hv() { # history-json cluster-timeline read-rc -> pass value and detail
+  printf '%s' "$1" > "${TMP}/h.json"
+  printf '{"members":[{"name":"patroni-0","role":"leader","state":"running","timeline":%s},{"name":"patroni-1","role":"replica","state":"streaming","timeline":%s}]}' "$2" "$2" > "${TMP}/c.json"
+  python3 -I -B "${PY}" history-verdict "${TMP}/h.json" "${TMP}/c.json" "$3"
+}
+o="$(hv '[{"TL":1,"New Leader":"patroni-2"}]' 2 0)"
+grep -qx 'pass=true' <<< "${o}" && grep -qx 'history_rows=1' <<< "${o}" && grep -qx 'timeline=2' <<< "${o}" \
+  && ok "F one history row at timeline 2: captured (history_rows 1, timeline 2)" || bad "F one row: ${o}"
+o="$(hv '[]' 1 0)"
+grep -qx 'pass=true' <<< "${o}" && grep -qx 'history_rows=0' <<< "${o}" && grep -qx 'timeline=1' <<< "${o}" \
+  && ok "F empty history at timeline 1 (never promoted): captured" || bad "F empty at TL 1: ${o}"
+o="$(hv '[]' 3 0)"
+grep -qx 'pass=false' <<< "${o}" && grep -q '^detail=0 rows at timeline 3' <<< "${o}" \
+  && ok "F empty history at timeline 3: not captured" || bad "F empty at TL 3: ${o}"
+o="$(hv '[]' 1 1)"
+grep -qx 'pass=false' <<< "${o}" && grep -q 'history read failed' <<< "${o}" && ok "F a failed read is not a capture, even at timeline 1" || bad "F failed read: ${o}"
+o="$(hv 'not json' 1 0)"
+grep -qx 'pass=false' <<< "${o}" && grep -q 'not a JSON array' <<< "${o}" && ok "F output that is not a JSON array is not a capture" || bad "F not json: ${o}"
+o="$(hv '[]' 1 0 | sed -n 's/^detail=//p')"; printf '{}' > "${TMP}/c.json"
+o2="$(python3 -I -B "${PY}" history-verdict "${TMP}/h.json" "${TMP}/c.json" 0)"
+grep -qx 'pass=false' <<< "${o2}" && grep -qx 'timeline=?' <<< "${o2}" && ok "F empty history with an unreadable /cluster: not captured" || bad "F no cluster: ${o2}"
+grep -q 'history-verdict' "${SR}" && ! grep -q "length > 0' \"\${PD}/history.json\"" "${SR}" \
+  && ok "F scenario-run.sh judges history_captured through history-verdict" || bad "F scenario-run.sh still uses the old check"
+
 # ---------------------------------------------------------------- D. quiet window
 Q="${TMP}/state"; rm -f "${Q}"
 qw() { python3 -I -B "${PY}" quiet 60 "${Q}" "$1" "$2" "$3" | sed -n 's/^wait_s=//p'; }

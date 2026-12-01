@@ -80,7 +80,9 @@
 #      repaired: fault applied on the target, netem-seen stamp, delete clean
 #      (NetworkChaos); issuer result present, freeze stamps, kill confirmed or
 #      thaw confirmed, --previous logs for the killed member (freezes); copied
-#      out, exit check 3, money conserved, JSONL fetched, history captured,
+#      out, exit check 3, money conserved, JSONL fetched, history captured
+#      (correction 15.1: the read exits 0 and gives a JSON array with a row,
+#      or an empty one while /cluster reports timeline 1),
 #      control plane back in log 1.0 (every run). loadgen-run.sh's other
 #      verdicts are recorded: a run that fails over fails STABLE by design.
 #
@@ -685,6 +687,7 @@ if [[ "${DRY}" == true ]]; then
   echo "+ kubectl get --raw /api/v1/namespaces/data/pods/<member>:8008/proxy/cluster > ${HDIR}/patroni/cluster.json"
   echo "+ kubectl -n data exec <leader, else any member> -c patroni -- patronictl history -f json > ${HDIR}/patroni/history.json"
   echo "+ kubectl -n data exec <same> -c patroni -- patronictl history > ${HDIR}/patroni/history.txt"
+  echo "+ python3 -I -B ${SCEN_PY#"${REPO_ROOT}"/} history-verdict ${HDIR}/patroni/history.json ${HDIR}/patroni/cluster.json <read exit>   # history_captured: rows, or 0 rows at timeline 1 (correction 15.1)"
   for m in ${MEMBERS}; do
     echo "+ kubectl -n data logs ${m} -c patroni --since-time=<run start - 60 s> > ${HDIR}/patroni/${m}.log   # and --previous > ${m}-previous.log if its restartCount rose"
   done
@@ -740,8 +743,10 @@ NETEM_SEEN="$(kv netem_seen_wall_ns "${HDIR}/netem-seen.txt")"
 PD="${HDIR}/patroni"; mkdir -p "${PD}"
 cluster_read && cp "${WORK}/cluster.json" "${PD}/cluster.json" || echo '{}' > "${PD}/cluster.json"
 NOWL="$(jq -r '[.members[]? | select(.role == "leader") | .name][0] // ""' "${PD}/cluster.json")"
+HIST_RC=1
 for m in ${NOWL} ${MEMBERS}; do
   if timeout "${T}" kubectl -n data exec "${m}" -c patroni -- patronictl history -f json > "${PD}/history.json" 2> "${PD}/history.err"; then
+    HIST_RC=0
     timeout "${T}" kubectl -n data exec "${m}" -c patroni -- patronictl history > "${PD}/history.txt" 2>&1 || true
     echo "read from ${m}" >> "${PD}/history.err"
     break
@@ -759,8 +764,11 @@ for m in ${MEMBERS}; do
     timeout 90 kubectl -n data logs "${m}" -c patroni --previous "${since_arg[@]}" > "${PD}/${m}-previous.log" 2>&1 || echo "(logs --previous failed: exit $?)" >> "${PD}/${m}-previous.log"
   fi
 done
-HIST_OK=false; jq -e 'type == "array" and length > 0' "${PD}/history.json" >/dev/null 2>&1 && HIST_OK=true
-echo "patroni: history $(jq 'length' "${PD}/history.json" 2>/dev/null || echo '?') rows; logs $(for f in "${PD}"/*.log; do printf '%s %s B; ' "${f##*/}" "$(wc -c < "${f}" | tr -d ' ')"; done)"
+# Brief correction 15.1: an empty history counts as captured only at timeline 1.
+HV_OUT="$(python3 -I -B "${SCEN_PY}" history-verdict "${PD}/history.json" "${PD}/cluster.json" "${HIST_RC}" 2>/dev/null || true)"
+HIST_OK="$(sed -n 's/^pass=//p' <<< "${HV_OUT}")"; [[ "${HIST_OK}" == true ]] || HIST_OK=false
+HIST_DETAIL="$(sed -n 's/^detail=//p' <<< "${HV_OUT}")"; HIST_DETAIL="${HIST_DETAIL:-history verdict unreadable}"
+echo "patroni: history $(jq 'length' "${PD}/history.json" 2>/dev/null || echo '?') rows (timeline $(sed -n 's/^timeline=//p' <<< "${HV_OUT}")); logs $(for f in "${PD}"/*.log; do printf '%s %s B; ' "${f##*/}" "$(wc -c < "${f}" | tr -d ' ')"; done)"
 
 # ---------------------------------------------------------------- 7. record
 verdict_line() { grep -m1 "^$1" "${HDIR}/loadgen-run.out" 2>/dev/null || true; }
@@ -861,6 +869,6 @@ check copied_out "$([[ -d "${DEST}" ]] && grep -q '^== verdicts' "${HDIR}/loadge
 l3="$(verdict_line 'exit check 3:')"; check exit_check_3 "$([[ "${l3}" == *PASS* ]] && echo true || echo false)" "${l3:-absent}"
 lm="$(verdict_line 'step 7 check, money conserved:')"; check money_conserved "$([[ "${lm}" == *PASS* ]] && echo true || echo false)" "${lm:-absent}"
 check cp_jsonl_fetched "$([[ -s "${DEST}/control-plane.jsonl" ]] && echo true || echo false)" "$(grep -m1 'control plane:' "${HDIR}/loadgen-run.out" | sed 's/^ *//' || echo absent)"
-check history_captured "${HIST_OK}" "$(jq 'length' "${PD}/history.json" 2>/dev/null || echo 0) rows"
+check history_captured "${HIST_OK}" "${HIST_DETAIL}"
 check cp_back_to_log "${CP_AFTER_OK}" "$(jq -c '.body | {mode, threshold, armed}' "${HDIR}/cp-status-after.json" 2>/dev/null || echo unreadable)"
 if [[ "${STATUS}" == ok ]]; then record_and_exit 0; else record_and_exit 1; fi

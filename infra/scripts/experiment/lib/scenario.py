@@ -11,6 +11,12 @@
         the parameter set in a `cp-ctl.sh status` answer ({"body": {"params":
         ...}}): prints the same two lines.
 
+    python3 -I scenario.py history-verdict <history.json> <cluster.json> <read_rc>
+        the history_captured verdict (P7 brief correction 15.1): pass when the
+        history read exited 0, history.json parses as a JSON array, and either
+        it has at least one row or it is empty and the timeline /cluster
+        reports at capture is 1 (a cluster that has never promoted). Prints
+        pass=true|false, history_rows=<n|?>, timeline=<n|?> and detail=<text>.
     python3 -I scenario.py state-set <state> db|config <what> <mono_ns> <wall> <boot_id>
         records the last database change (a switchover, a NetworkChaos apply
         or delete, a freeze, thaw or kill) or the last control plane config
@@ -235,15 +241,58 @@ def quiet(quiet_s, path, boot, now_mono, hist_age):
     print(f"config_what={kv.get('config_change_what', '')}")
 
 
+def cluster_timeline(path):
+    """The timeline /cluster reports: the leader's, else the highest any
+    member reports; None when unreadable."""
+    try:
+        members = json.load(open(path, encoding="utf-8")).get("members")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(members, list):
+        return None
+    tls = [m.get("timeline") for m in members if isinstance(m, dict) and isinstance(m.get("timeline"), int)]
+    lead = [m.get("timeline") for m in members
+            if isinstance(m, dict) and m.get("role") == "leader" and isinstance(m.get("timeline"), int)]
+    return lead[0] if lead else (max(tls) if tls else None)
+
+
+def history_verdict(hist_path, cluster_path, read_rc):
+    """Brief correction 15.1."""
+    tl = cluster_timeline(cluster_path)
+    rows = None
+    try:
+        h = json.load(open(hist_path, encoding="utf-8"))
+        rows = len(h) if isinstance(h, list) else None
+    except (OSError, ValueError):
+        h = None
+    if str(read_rc) != "0":
+        ok, why = False, f"history read failed (exit {read_rc})"
+    elif rows is None:
+        ok, why = False, "history output is not a JSON array"
+    elif rows > 0:
+        ok, why = True, f"{rows} rows"
+    elif tl == 1:
+        ok, why = True, "0 rows at timeline 1 (the cluster has never promoted)"
+    else:
+        ok, why = False, f"0 rows at timeline {tl if tl is not None else 'unknown'}"
+    print(f"pass={'true' if ok else 'false'}")
+    print(f"history_rows={rows if rows is not None else '?'}")
+    print(f"timeline={tl if tl is not None else '?'}")
+    print(f"detail={why}; history_rows {rows if rows is not None else '?'}, timeline {tl if tl is not None else '?'}")
+
+
 def main(argv):
     if argv[:1] == ["state-set"] and len(argv) == 7:
         state_set(*argv[1:])
+        return
+    if argv[:1] == ["history-verdict"] and len(argv) == 4:
+        history_verdict(*argv[1:])
         return
     if argv[:1] == ["quiet"] and len(argv) == 6:
         quiet(*argv[1:])
         return
     if len(argv) != 2:
-        die("usage: scenario.py shell|expected-params|status-params <file> | state-set ... | quiet ...")
+        die("usage: scenario.py shell|expected-params|status-params <file> | history-verdict ... | state-set ... | quiet ...")
     cmd, path = argv
     if cmd == "shell":
         for k, v in scenario(path).items():
