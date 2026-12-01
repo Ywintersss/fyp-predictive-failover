@@ -6,7 +6,7 @@
 #      entry (correction 24.4 kept the two in step).
 #   3. A script not in ALLOWED (and a path that only ends like one) is
 #      refused with exit 2 before lib/aws-lab.sh is sourced: no aws call.
-#   4. The default evidence step (lib/aws-lab.sh, P7 correction 16) is p7-s6,
+#   4. The default evidence step (lib/aws-lab.sh, P7 correction 25) is p7-s7,
 #      and an exported FYP_EV_STEP wins.
 # Exit: 0 all pass; 1 a case failed. Usage: infra/scripts/tests/eks-run/run.sh
 # shellcheck disable=SC2015
@@ -37,14 +37,14 @@ for s in scenario-run.sh experiment/../eks-up.sh eks-up.sh experiment/scenario-r
     && ok "3 '${s}' refused (exit 2, no aws call)" || { bad "3 '${s}': exit ${rc}"; sed 's/^/    /' "${TMP}/out"; }
 done
 # 4. The evidence step eks-run.sh exports comes from lib/aws-lab.sh's default
-#    (P7 correction 16: p7-s6, so run folders land in docs/evidence/p7-s6/ and
-#    scenario-run.sh's matrix is docs/evidence/matrix/p7-s6.jsonl), and an
+#    (P7 correction 25: p7-s7, so run folders land in docs/evidence/p7-s7/ and
+#    scenario-run.sh's matrix is docs/evidence/matrix/p7-s7.jsonl), and an
 #    exported FYP_EV_STEP still wins. Sourcing makes no aws call.
 # shellcheck disable=SC2016  # expands in the child bash
 step_of() { env -u FYP_EV_STEP HOME="${TMP}" PATH="${TMP}/bin:${PATH}" "$@" \
   bash -c 'source "$1"; echo "${EV_DIR_NAME} ${EV_TAG}"' _ "${SCRIPTS}/lib/aws-lab.sh" 2>&1; }
 got="$(step_of)"
-[[ "${got}" == "p7-s6 p7s6" && ! -e "${TMP}/aws.log" ]] && ok "4 default evidence step: EV_DIR_NAME EV_TAG = ${got}" || bad "4 default evidence step: got '${got}'"
+[[ "${got}" == "p7-s7 p7s7" && ! -e "${TMP}/aws.log" ]] && ok "4 default evidence step: EV_DIR_NAME EV_TAG = ${got}" || bad "4 default evidence step: got '${got}'"
 got="$(step_of FYP_EV_STEP=p6-s4)"
 [[ "${got}" == "p6-s4 p6s4" ]] && ok "4 an exported FYP_EV_STEP wins: ${got}" || bad "4 FYP_EV_STEP=p6-s4: got '${got}'"
 if [[ "${fail}" -eq 0 ]]; then echo "EKS-RUN TESTS: ALL PASS"; else echo "EKS-RUN TESTS: FAIL"; fi
