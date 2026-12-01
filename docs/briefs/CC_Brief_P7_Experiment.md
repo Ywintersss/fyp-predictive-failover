@@ -469,3 +469,67 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
        a. Client-side mean transfer latency from `acks.jsonl` (sent to done, acknowledged transfers only), computed the way phase 6 correction 32.1's gate computed it for session 4's runs L, F5 and F10. Give it for Cal-S1 and Cal-S2 (`t_s` ≥ 30), for Cal-F1 to F3 and R2 over the same "during" window as Section 4, and for session 4's L, F5 and F10. Put the histogram's `write_mean` median beside each.
        b. For sessions 4 and 5: the node and zone of `patroni-0`, `-1` and `-2`, the transaction service pods, PgBouncer, HAProxy and the Load Generator. Name the file each comes from; write "not recorded" where it isn't.
        c. One paragraph: is the steady `write_mean` change from session 4 to session 5 (about 18 to 27 ms) explained by the measurement source, by placement, or by neither? Say which figures support that.
+
+### 1 Dec 2026, EKS session 6
+
+16. **Evidence step.** As correction 6: in `infra/scripts/lib/aws-lab.sh` change the default evidence step from `p7-s5` to `p7-s6`, nothing else in the file. Update any test that asserts it and run the whole script suite. Matrix: `docs/evidence/matrix/p7-s6.jsonl`.
+
+17. **Session rules.** Corrections 7, 8, 9 and 11 apply as written, with these changes:
+    1. 7.5: until a run of the same kind finishes this session, W is 13 min for a 300 s run (session 5's measured 12.9). Every run tonight is 300 s.
+    2. 8.3: there is no fallback tonight. If the harness can't run, stop and tell me.
+    3. 9.5: every run uses `eks-cal-1`, set hash `f2250737d777f6ed9187ad111ef0d5a5d3a37ca5631afe3c761ab8691936972b`. Scores, crossings and validity now count.
+    4. 9.6: these are evaluation runs. Each one feeds the curve. No run is repeated, and a discarded run is reported, not replaced.
+    5. 11: replace "creating a parameter set" with: any change to a values file, a parameter set or the tag. The only `treat` thresholds are 0.25, 0.50 and 0.75. The only scenarios are those in correction 18.
+    6. Corrections 15.2 (foreground launches) and 15.3 (clock checks, no timers) apply.
+
+18. **Runs, approved in advance, in order.**
+    1. AMI gate, bootstrap and pre-run checks: session 5's items 10.1, 10.2 and 10.3. `cp-ctl.sh status` must show `log`, 1.0, `eks-cal-1` and the hash above. Then correction 19.2.
+    2. The runs:
+
+       | # | Scenario | Arm |
+       |---|---|---|
+       | 1 | slow-recovers | ref |
+       | 2 | slow-then-crash | ref |
+       | 3 | crash | ref |
+       | 4 | blip | ref |
+       | 5 | slow-then-crash | treat 0.50 |
+       | 6 | slow-recovers | treat 0.50 |
+       | 7 | slow-then-crash | ref |
+       | 8 | blip | ref |
+       | 9 | crash | ref |
+       | 10 | slow-recovers | ref |
+       | 11 | slow-then-crash | treat 0.25 |
+       | 12 | slow-then-crash | treat 0.75 |
+
+       Each run starts only if item 7.5 allows it. If one doesn't fit, no later run starts.
+    3. **Reference runs.** Report:
+       - the outcome. Expected: `slow-recovers` survived, `slow-then-crash` failed, `crash` failed, `blip` survived with its cost. An unexpected outcome is reported, never rerun or tuned;
+       - injection, its source, and its gap from the event (flag anything above 1.5 s);
+       - for `failed`: the promotion from the history row (a different member), the lock line (D301), MTTR, the disruption window and the non-acknowledged transfers;
+       - for `blip`: the thaw and its failed transfers with their `t_s` range;
+       - data loss, `ROWS BY ID`, and validity under `eks-cal-1`;
+       - the highest score between injection and detection (or injection + 83.041 s), and the first evaluation at or above 0.25, 0.50 and 0.75. Information only: Stop D does the replay;
+       - the five time parts (9.8) and W.
+    4. **`slow-then-crash` treat runs.** If the run acts before the freeze, judge it as session 5's item 10.10:
+       - exactly one `act` line, 202, `switched`, one new history row naming a different member;
+       - later crossings `skip_latched`; `config log 1.0` straight after the run;
+       - act minus injection, and promotion minus act;
+       - where the freeze landed (the target's role at the freeze: a replica means the failure was prevented);
+       - 503s and data loss.
+
+       If it doesn't act before the freeze, report its scores and the reactive promotion. Any `act` after a promotion is a finding: report it straight away.
+    5. **`slow-recovers` treat 0.50.** Whether it acted. If it did, judge it as in 18.4 (a live false positive); if not, report its scores.
+    6. **Exports and safe state:** session 5's items 10.15 and 10.16, with step `p7-s6`.
+
+19. **Designated leader by zone (D330).** The member holding the primary before every run is the one in us-east-1b, the zone `eks-cal-1` was calibrated in.
+    1. **Part A, read-only:**
+       - how Patroni pods are placed on the db node groups, and whether `patroni-N` gets a fixed zone (file:line in the charts and Terraform);
+       - where the harness reads `DESIGNATED_LEADER`, and whether a session can change it without a prefix on the launch line (item 8.2). Change nothing.
+    2. **Part C, after the bootstrap, read-only:** the node and zone of `patroni-0`, `-1` and `-2` and of the transaction service pods.
+       - If `patroni-0` is in us-east-1b and the transaction service is in us-east-1a, carry on with the default.
+       - Otherwise stop before run 1 and tell me what you found and Part A's answer. I'll decide.
+    3. After every run, report the target's zone.
+
+20. **Steady-level watch.**
+    - After every run, give each signal's raw median over the evaluations before injection, beside session 5's (`repl_lag` 1.8 to 1.9 ms, `write_mean` 26.6 to 27.1 ms).
+    - If runs 1 and 2 both fail validity, start no further run and tell me.
