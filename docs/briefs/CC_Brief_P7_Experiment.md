@@ -555,3 +555,87 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
        patroni-0 landed in us-east-1c; correction 21." Note that patroni-1's restartCount of 1
        comes from the bootstrap drill and is the baseline in restarts-before.txt.
     5. After every run, keep reporting the target's zone (19.3) and the steady levels (20).
+
+22. Session 6 follow-up. Offline. No EKS session is running. Change no code.
+    1. Append correction 21 (as sent tonight) to docs/briefs/CC_Brief_P7_Experiment.md. Text-only commit.
+    2. Evidence backup, first: copy docs/evidence/p7-s6/, docs/evidence/runs/<the 11 run_ids>/
+       and docs/evidence/matrix/p7-s6.jsonl to <BACKUP PATH>, with a sha256 manifest. Re-hash
+       the copy against the manifest and report the file count and any mismatch.
+    3. p7-s6.md fixes:
+       - header: D331, not D324;
+       - item 140: beside every failed-transfer count, the rows present but never acknowledged.
+         For run 11's 500 INTERNAL_ERROR: its request id, t_s, and whether a row exists;
+       - Section 8: each run's client-side steady median beside session 5's (28.5, 28.0 ms)
+         and session 4's (18.1 ms);
+       - gate: what "quiet window waited 0.0 s" means, and confirm the 60 s with no change
+         ran after each switchback (runs 1, 3, 4, 6, 8, 10), with times;
+       - for each failed reference (runs 2, 3, 7, 9): the time from freeze_before to the first
+         skip_stale, and any non-stale evaluation in between with its score;
+       - Section 10 item 2: add that run 7 crossed 0.75 at inj + 49.514 s, 4.5 s into the
+         freeze, so at 0.75 an act during the freeze can come before any act after the promotion.
+    4. Read-only, for run 12. Report with file:line:
+       - the control plane's switchover call: endpoint, method, body, scheduled_at, and which
+         member's REST API it is sent to;
+       - in Patroni 4.1.5 (the pinned version; source at tag v4.1.5), what happens to a
+         switchover or failover key written while the leader is frozen, once its leader key
+         expires: which member is promoted, and whether the key survives;
+       - what the gates (cluster_read, leader_present, replica_streaming, no_pending) would
+         read during the first 5 s of a freeze.
+    5. Commit, then reply "CORRECTION 22 DONE <commit>" and wait. Don't start Stop D.
+
+23. Stop D starts now (brief Section 5), with rulings D335 to D337. Offline.
+    Rule 0.1: no work while an EKS session runs. I'll tell you when to pause before session 7
+    (2 Dec). Don't change the control plane, the services, eks-cal-1, the tag, or anything in
+    p7-freeze.md Sections 1 and 2. If a plan Section 3 definition seems to need a change, list
+    it in p7-d.md and leave it unchanged.
+    1. First, read-only, file:line: the control plane's 15 s confirm window. When it expires:
+       what call it makes, what action_result it records, and whether the latch is set after a
+       cancelled or failed action. Also what happens if the cancel arrives after the new leader
+       has already deleted the key. Put the answer at the top of p7-d.md.
+    2. replay.py: brief 5.1 and plan 3.3 as written.
+    3. classify.py: brief 5.2 and plan 3.3, plus:
+       a. Live acts (D335). A live run's act counts for its cell and its replay check only if it
+          comes before that run's own detection (D301). After detection, the run is "not
+          crossed", and the act goes in a table of post-detection acts: run_id, θ, act minus
+          injection, minus freeze and minus detection; the score and both normalised signals;
+          the gates and the latch; action_result; any second history row; the run's
+          non-acknowledged transfers and disruption window. An act between the freeze and
+          detection counts as crossed, with its action_result shown beside it.
+       b. Ties (D337). When the references split evenly, the check is "no majority": neither
+          pass nor fail, and the live result stands. Validation proportion = passes / checks
+          with a majority, with the number of ties beside it.
+    4. metrics.py: lead time unchanged (D336). Add two descriptive columns that change no cell:
+       - for every TP in slow-then-crash and crash: crossing minus freeze_before (negative means
+         before the freeze), with the live runs' promotion-minus-act times beside them
+         (session 6: 3.546 s);
+       - for every FP in a survived reference: crossing minus the end of the fault (blip: the
+         thaw; slow-recovers: the netem-gone stamp, flagged if it falls back to the scheduled
+         removal).
+    5. report.py: brief 5.4, plus:
+       - failed transfers by status code, with item 140's present-but-never-acknowledged rows
+         beside them;
+       - the post-detection acts table and the two columns from 23.4;
+       - per session: steady repl_lag, write_mean and client-side medians beside sessions 4
+         and 5, and each run's target pod and zone (OQ83);
+       - an "analysis overrides" section: every place a non-default rule applied, with run_id
+         and the decision or correction. At least: the D301 history-row fallback, event-only
+         injection (item 113), D328's empty-history pass, ties, live-wins disagreements,
+         post-detection acts, correction 21's designation, and any excluded, mis-sized or
+         discarded run.
+    6. plots.py: brief 5.5, with act marks that show whether each act was before or after
+       detection.
+    7. Tests: small fixtures cut from session 6's runs, committed with the analysis tests. The
+       full checks run as a script over docs/evidence. p7-s6.md implies the results below. If
+       the code disagrees, find out which is right; don't bend either to match:
+       - recomputed scores match the logged ones within Stop A's tolerance;
+       - run 11 at 0.25: crossed at inj + 17.570 s, inside [10.9, 24.5] s, so the check passes;
+       - run 5 at 0.50: act after detection, so not crossed. References: run 2 FN, run 7 TP
+         (+44.515 s), so no majority;
+       - run 6 at 0.50: run 1 FP (+65.894 s), run 10 TN, live run not crossed, so no majority;
+       - run 7 at 0.75: TP, crossing minus freeze +4.51 s, lead time about 18 s;
+       - runs 3 and 9: FN at every θ;
+       - runs 4 and 8 at 0.50: FP, crossing minus thaw about +3.3 s.
+    8. Run it on session 6's 11 runs. Write docs/checkpoints/p7-d.md as an interim report
+       (11 of 25): 23.1's answer first, then the tables at 0.25, 0.50 and 0.75 and the curve
+       over the full grid, with n at every point. Commit, print "STOP D INTERIM <commit>",
+       and wait.
