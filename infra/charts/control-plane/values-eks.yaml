@@ -14,18 +14,16 @@ controlPlane:
     # Same as values-local.yaml controlPlane.image.digest (fyp/control-plane:0.2.0-afb108e).
     digest: sha256:cf7a58373ec71b76b9f378c0e855c415c9f247970bb0d16c75e415bcd26ca835
 
-# Uncalibrated until 3 Dec (D258). repl_lag: the same numbers as
-# kind-placeholder-0. write_mean (correction 32.3, D305): placeholders for
-# session 5's rehearsal from session 4's EKS runs, 30 s window means of
-# transfer latency from loadgen's acks (the histogram's _sum and _count were
-# not exported; correction 33.4): b is run L's inclusive 95th percentile
-# (statistics.quantiles n=20, n 116 evaluations with t_s >= 30), c is run
-# F10's median during the fault (n 18). Calibration replaces them.
+# eks-cal-1 (P6 brief correction 36, D329): calibrated on EKS session 5,
+# 1 Dec 2026 (docs/checkpoints/p7-s5.md 8.1). b and c are copied at full
+# precision, in seconds, from docs/evidence/p7/s5-calibration.json: b from
+# every non-stale line of Cal-S1 and Cal-S2, c from Cal-F1 to F3 (10 ms Fc).
+# Frozen by the tag p7-score-freeze (docs/checkpoints/p7-freeze.md).
 params:
-  params_id: eks-uncalibrated
+  params_id: eks-cal-1
   window_s: 30
-  repl_lag: {b: 0.01, c: 0.2, w: 0.5}
-  write_mean: {b: 0.01827144706788519, c: 0.1885300415545902, w: 0.5}
+  repl_lag: {b: 0.002002916666666667, c: 0.0119685, w: 0.5}
+  write_mean: {b: 0.027495812987516154, c: 0.1980861755144348, w: 0.5}
 
 # The instruments node (tainted fyp.io/role=instruments:NoSchedule) hosts
 # Prometheus, Grafana and the Load Generator, so the control plane shares
