@@ -533,3 +533,25 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
 20. **Steady-level watch.**
     - After every run, give each signal's raw median over the evaluations before injection, beside session 5's (`repl_lag` 1.8 to 1.9 ms, `write_mean` 26.6 to 27.1 ms).
     - If runs 1 and 2 both fail validity, start no further run and tell me.
+
+21. Designated leader for session 6 (D330). Replaces item 8.2 for this session only.
+    1. Read-only, before run 1. Report:
+       - the zone of patroni-1 and of every transaction service pod (your table was cut off).
+         Go on only if patroni-1 is in us-east-1b and every transaction service pod is in us-east-1a.
+         Otherwise stop and tell me.
+       - grep experiment/, infra/scripts/ and the control plane chart/config for a hard-coded
+         "patroni-0" (file:line). Any hit that names a fault target, the netem watcher, a lag or
+         history read, or the control plane's target instead of the designated member: stop and tell me.
+         Change nothing.
+       - confirm at scenario-run.sh:124-129 that --designated is parsed before the positional
+         arguments and that the run record writes the designated member, its node and its zone.
+    2. Launch every run as:
+       infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 <scenario> <arm> [θ]
+       Same flag on every run, including runs after a failover (the gate switches back).
+    3. Run 1's R is 18 min. Later runs: 14 min (13 plus 1 for the switchback). If your measured W
+       runs higher, use the measured figure. Start a run only if now + R ends by 12:09Z. Runs that
+       don't fit go to session 7 (D332). Teardown is still mine at 12:29Z.
+    4. In p7-s6.md, add a deviation line: "Designated leader patroni-1 (us-east-1b) under D330;
+       patroni-0 landed in us-east-1c; correction 21." Note that patroni-1's restartCount of 1
+       comes from the bootstrap drill and is the baseline in restarts-before.txt.
+    5. After every run, keep reporting the target's zone (19.3) and the steady levels (20).
