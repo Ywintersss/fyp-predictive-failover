@@ -411,3 +411,15 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     - a `treat` threshold other than 0.15;
     - any switchover outside the harness's gate;
     - any docker or kind command. If one seems needed, stop and ask. The Docker rule in Section 0 applies word for word.
+
+12. **Fallback capture (item 10.13 only).** On `FALLBACK GO`, after each
+    hand-run run, these calls are approved, each wrapped in `timeout 20`,
+    reads retried up to 3 times:
+    1. `kubectl -n data exec <leader> -c patroni -- patronictl history -f json`
+       and the same without `-f json`. <leader> is the leader at capture time,
+       read from `cp-ctl.sh status` or `/cluster`.
+    2. `kubectl -n data logs patroni-<n> -c patroni --since-time=<run start
+       minus 60 s>` for n = 0, 1, 2, plus `--previous` under the harness's
+       own rule.
+    No other exec is approved by this item. Outside the fallback, the harness
+    captures, and you run none of these by hand.
