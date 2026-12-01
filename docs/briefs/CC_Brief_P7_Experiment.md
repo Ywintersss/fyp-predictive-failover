@@ -454,3 +454,18 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     8. **Part D without `LEFTOVERS: NONE`.** Once items 10.15 and 10.16 are done, run Part D steps 1 to 3. In the report, write "not observed by Claude Code" for the teardown times; I'll supply them. Commit the report with the log, then wait for me. No tag and no push.
     9. If your context is compacted, re-read Section 10 of this brief from "EKS session 5" to the end, and the log, before your next command.
     10. Unchanged: items 7 to 11, the Docker rule, D306 (`main` only), and no kind command while EKS is up.
+
+### 1 Dec 2026, the freeze
+
+15. **The history verdict, launches and time checks.**
+    1. `history_captured` (`scenario-run.sh:762`) passes when the history read exits 0, its output parses as a JSON array, and either:
+       - the array has at least one row; or
+       - it is empty and the timeline that `/cluster` reports at capture is 1.
+
+       An empty array at any later timeline fails. Record `history_rows` and that timeline beside the verdict. Add tests for all three cases. Run the scenario-run suite and the whole script suite.
+    2. Every launch is the bare command in the foreground: no redirect, no `&`, no pipe. One run at a time.
+    3. No timers for session times. Before every launch, and at every poll of a running run, compare the clock with the hard stop, E minus 30 and E minus 25.
+    4. **Read-only report; change nothing.** Use evidence on disk only. Append it to `p7-s5.md` as Section 10, "Session 4 against session 5":
+       a. Client-side mean transfer latency from `acks.jsonl` (sent to done, acknowledged transfers only), computed the way phase 6 correction 32.1's gate computed it for session 4's runs L, F5 and F10. Give it for Cal-S1 and Cal-S2 (`t_s` ≥ 30), for Cal-F1 to F3 and R2 over the same "during" window as Section 4, and for session 4's L, F5 and F10. Put the histogram's `write_mean` median beside each.
+       b. For sessions 4 and 5: the node and zone of `patroni-0`, `-1` and `-2`, the transaction service pods, PgBouncer, HAProxy and the Load Generator. Name the file each comes from; write "not recorded" where it isn't.
+       c. One paragraph: is the steady `write_mean` change from session 4 to session 5 (about 18 to 27 ms) explained by the measurement source, by placement, or by neither? Say which figures support that.
