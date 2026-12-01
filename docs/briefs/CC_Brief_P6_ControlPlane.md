@@ -558,6 +558,25 @@ expect 202; confirm from /cluster for up to 15 s; DELETE /switchover if still pe
 
     Commit the correction text first, then the code. End with `CORRECTION 35 DONE <commit>`. Do not push.
 
+### 1 Dec 2026, the freeze
+
+36. **Pin `eks-cal-1`.**
+    1. In `infra/charts/control-plane/values-eks.yaml`, replace `eks-uncalibrated` with a set whose `params_id` is `eks-cal-1`.
+       - `b` and `c` for `repl_lag` and `write_mean`: copy the full-precision floats, in seconds, from `docs/evidence/p7/s5-calibration.json`, not the rounded milliseconds in `p7-s5.md`.
+       - Weights 0.5 and 0.5. Same fields as `eks-uncalibrated`.
+       - Nothing else in the file changes. `values-local.yaml` (`kind-placeholder-3`), the image and the chart version stay as they are. Don't edit the calibration JSON.
+    2. Checks:
+       - a test that loads the set from `values-eks.yaml` through `Params.from_dict` and asserts `b` and `c` equal the JSON's values exactly;
+       - the control plane tests;
+       - the analysis tests;
+       - `check-eks-values.sh` PASS.
+
+       Report the set's sha256 computed the way `cp-ctl.sh status` hashes it. That is the hash session 6's gate will expect.
+    3. Rescore offline under `eks-cal-1` (information only, not judged):
+       - the steady score's 99th percentile over Cal-S1 and S2 (`t_s` ≥ 30) and the median score under Fc over Cal-F1 to F3. These must equal the calibration file's range lo and hi;
+       - R2's median score during Fe, and R1's median score from 6 evaluations after injection to the freeze.
+    4. Commit the pin as its own commit. Then create the annotated tag `p7-score-freeze` on it, with message "Score frozen: eks-cal-1 (D329)". Don't push.
+
 ## 11. Common mistakes
 
 1. **A switchover without `scheduled_at`.** Its key can act after a hang, after the caller has given up (D.5 cases A and C).
