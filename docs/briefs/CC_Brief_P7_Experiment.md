@@ -423,3 +423,34 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
        own rule.
     No other exec is approved by this item. Outside the fallback, the harness
     captures, and you run none of these by hand.
+
+13. **Fallback reads (item 10.13).** This settles the two differences you reported with `CORR12 DONE`.
+    1. Log reads use `timeout 90`, as the harness does at `scenario-run.sh:757` and `:759`. History reads keep `timeout 20`. Each read gets up to 3 tries.
+    2. Before each fallback run, read each member's `patroni` container restartCount with a read-only `kubectl get pod <member> -o jsonpath=...`. Write it to `restarts-before.txt` in the run's folder, in the format the harness writes. After the run, read the counts again and fetch `--previous` logs for any member whose count changed. This is the harness's rule at `scenario-run.sh:758` to `:759`.
+    3. Fallback still needs `FALLBACK GO` (item 10.13). Correction 14.6 says what applies while I'm away.
+
+14. **Unattended session, 1 Dec.** This applies from now until I send `BACK`.
+    1. Nobody will answer questions. Don't ask me anything and don't wait for a reply. Where this brief doesn't cover a case, take the action that starts no new run and changes nothing in AWS or in the cluster, log it, and carry on with whatever is still safe.
+    2. **Log.** Every message that items 7 to 10 say to "tell me" goes into your reply and into `docs/evidence/p7-s5/unattended-log.md`, with its time in UTC and MYT.
+       - First lines, now: E, the hard stop (E minus 45 min), the teardown start (E minus 25 min) and W's starting values.
+       - After every run, one line: its verdict, its five time parts (item 9.8), the new W, and the minutes left to the hard stop.
+       - Commit the log with the Part D report.
+    3. **Readiness.** If the EKS READY block above has `eks-up.sh`'s last lines and exit 0, start item 10.1. If it says NOT SEEN, check readiness yourself, read-only, every 2 min. All four must hold:
+       - `pgrep -f eks-up.sh` finds nothing, so the script has exited;
+       - `aws eks describe-cluster` shows status ACTIVE, and `aws eks describe-nodegroup` shows status ACTIVE, with the names `eks-up.sh` uses;
+       - `kubectl config current-context` names the EKS cluster. If it names `kind-fyp`, stop: no `kubectl` call reaches kind;
+       - `kubectl get nodes` shows every node Ready.
+
+       When all four hold, log "EKS READY (self-detected, exit code not seen)" and start item 10.1. If they don't all hold within 45 min of this message, log "EKS NOT READY" with the last reading of each, and stop. Don't start the bootstrap.
+    4. **"Stop and tell me"** (items 7.4, 8.3, 10.1, 10.2 and any other) now means:
+       - start no further run;
+       - if a run is going, let the harness finish it, or at the hard stop end it as item 7.1 says;
+       - do item 10.16, and item 10.15 if any run finished;
+       - log what happened and why;
+       - then go to 14.8.
+    5. A refused launch, or a command that fails on permissions, is never retried in another form. You change no permission setting (item 8.3).
+    6. **Fallback while I'm away:** none. If the harness can't run, that is a 14.4 stop.
+    7. **Teardown.** You still never run `eks-down.sh` (item 7.8). Log item 7.2's messages at the hard stop and at E minus 30 min. Item 10.16's safe state must be logged by E minus 25 min at the latest.
+    8. **Part D without `LEFTOVERS: NONE`.** Once items 10.15 and 10.16 are done, run Part D steps 1 to 3. In the report, write "not observed by Claude Code" for the teardown times; I'll supply them. Commit the report with the log, then wait for me. No tag and no push.
+    9. If your context is compacted, re-read Section 10 of this brief from "EKS session 5" to the end, and the log, before your next command.
+    10. Unchanged: items 7 to 11, the Docker rule, D306 (`main` only), and no kind command while EKS is up.
