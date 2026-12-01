@@ -1,0 +1,372 @@
+"""Stop D (brief P7 5.6; plan 5.2 items 6 to 8; correction 23.7).
+
+1. Synthetic: every cell, a stale-gated crossing, a crossing after detection,
+   an anchor-placed line, D335's three live cases, D337's tie, the check's
+   window and majority, lead time's rounding, the fault-end fallback.
+2. Session 6 fixtures (tests/fixtures/s6/, cut by make_stop_d_fixtures.py):
+   correction 23.7's expectations, which p7-s6.md implies.
+3. docs/evidence (skip when absent): the kind replay sanity check (check 11
+   rescored under kind-placeholder-2 at 0.4 against check 13's live act) and
+   the plots on one kind folder and one EKS folder.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from conftest import load_fixture
+from fyp_control_plane import score as cp_score
+from runs import CHECK11, CHECK13, EVIDENCE, FIXTURES
+
+from fyp_analysis import classify, replay
+from fyp_analysis.injection import inject
+from fyp_analysis.metrics import crossing_minus_freeze, fault_end, lead_time
+
+P = {
+    "params_id": "synthetic",
+    "window_s": 30,
+    "repl_lag": {"b": 0.002, "c": 0.012, "w": 0.5},
+    "write_mean": {"b": 0.0275, "c": 0.198, "w": 0.5},
+}
+
+
+def line(seq, t_s, rl, wm, method="near", decision="none", stale=False, **kw):
+    sig = {
+        "repl_lag": {"raw": None if stale else rl, "stale": stale},
+        "write_mean": {"raw": wm, "stale": False},
+    }
+    return {"seq": seq, "t_s": t_s, "t_s_method": method, "decision": decision, "signals": sig, "score": None, **kw}
+
+
+def ramp(inj=100.0, n=20, dt=5.0, rl_step=0.0005, wm=0.0275):
+    """Evaluations every 5 s from injection; repl_lag rises by rl_step each."""
+    return [line(i, inj + i * dt, 0.002 + i * rl_step, wm) for i in range(n)]
+
+
+def score_of(rl, wm):
+    p = cp_score.Params.for_rescoring(P)
+    return cp_score.score({"repl_lag": rl, "write_mean": wm}, p)
+
+
+# ---------------------------------------------------------------- 1. synthetic
+def test_cells():
+    assert classify.cell("failed", {"t_s": 1}) == "TP"
+    assert classify.cell("failed", None) == "FN"
+    assert classify.cell("survived", {"t_s": 1}) == "FP"
+    assert classify.cell("survived", None) == "TN"
+    with pytest.raises(ValueError):
+        classify.cell("mis-sized", None)
+
+
+def test_first_crossing_and_grid():
+    tr = replay.trace("x", ramp(), P, 100.0)
+    c = replay.first_crossing(tr, 0.25)
+    assert c is not None
+    assert c["score"] >= 0.25
+    earlier = [e for e in tr.evals if e.t_s < c["t_s"]]
+    assert all(e.score < 0.25 for e in earlier)
+    assert len(replay.GRID) == 101 and replay.GRID[29] == 0.29 and replay.GRID[-1] == 1.0
+    rp = replay.replay(tr)
+    ts = [rp[th]["t_s"] if rp[th] else float("inf") for th in replay.GRID]
+    assert ts == sorted(ts)  # a higher θ never crosses earlier (item 130)
+
+
+def test_stale_line_never_crosses():
+    ls = ramp()
+    k = 10
+    ls[k] = line(k, ls[k]["t_s"], None, 0.5, stale=True)  # write_mean alone would score 0.5
+    tr = replay.trace("x", ls, P, 100.0)
+    c = replay.first_crossing(tr, 0.2)
+    assert c["seq"] != k
+    assert all(e.score is None for e in tr.evals if e.seq == k)
+
+
+def test_crossing_after_detection_is_not_tp():
+    ls = ramp()
+    tr = replay.trace("x", ls, P, 100.0, detection_t_s=110.0)
+    assert replay.first_crossing(tr, 0.25) is None  # crosses only later
+    tr2 = replay.trace("x", ls, P, 100.0)
+    assert replay.first_crossing(tr2, 0.25)["t_s"] > 110.0
+
+
+def test_anchor_line_skipped():
+    ls = ramp()
+    ls[2] = line(2, ls[2]["t_s"], 0.02, 0.5, method="anchor")
+    tr = replay.trace("x", ls, P, 100.0)
+    assert tr.anchor_skipped == [2]
+    assert replay.first_crossing(tr, 0.9) is None or replay.first_crossing(tr, 0.9)["seq"] != 2
+
+
+def test_before_injection_never_crosses():
+    ls = [line(0, 90.0, 0.02, 0.5)] + ramp()
+    tr = replay.trace("x", ls, P, 100.0)
+    assert replay.first_crossing(tr, 0.9)["t_s"] >= 100.0 if replay.first_crossing(tr, 0.9) else True
+
+
+def test_theta_zero_crosses_any_scored_line():
+    """D261: crossed at score >= θ, so at θ 0.00 the first scored line after
+    injection crosses whatever its score (the reason runs 3 and 9 are TP at
+    0.00 only)."""
+    ls = [line(i, 100.0 + i * 5, 0.001, 0.02) for i in range(5)]
+    tr = replay.trace("x", ls, P, 100.0, detection_t_s=120.0)
+    assert replay.first_crossing(tr, 0.0)["seq"] == 0
+    assert replay.first_crossing(tr, 0.01) is None
+
+
+def ref(run_id, scenario, outcome, lines, inj=100.0, det=None, excluded=None):
+    tr = replay.trace(run_id, lines, P, inj, det if outcome == "failed" else None)
+    return SimpleNamespace(run_id=run_id, scenario=scenario, arm="ref", outcome=outcome, trace=tr, excluded=excluded)
+
+
+def live_run(theta, acts, det=None, freeze=None, inj=100.0, results=()):
+    lines = list(acts) + list(results)
+    return SimpleNamespace(
+        run_id="live",
+        scenario="sc",
+        arm="treat",
+        theta=theta,
+        inj_t_s=inj,
+        detection={"t_s": det, "source": "lock line (D301)"} if det is not None else None,
+        detection_t_s=det,
+        freeze_before_t_s=freeze,
+        acts=[x for x in lines if x.get("decision") == "act"],
+        action_results=[x for x in lines if x.get("decision") == "action_result"],
+        run=SimpleNamespace(lines=lines),
+    )
+
+
+def act(seq, t_s, method="near"):
+    return {
+        "seq": seq,
+        "t_s": t_s,
+        "t_s_method": method,
+        "decision": "act",
+        "score": 0.5,
+        "gates": {"latched": False},
+        "signals": {},
+        "action": {"http_status": 202, "member": "m"},
+    }
+
+
+def test_d335_live_cases():
+    before = classify.live(live_run(0.25, [act(5, 120.0)], det=150.0, freeze=145.0))
+    assert before["crossed"] is True and before["why"] == "act before detection"
+    during = classify.live(
+        live_run(
+            0.25,
+            [act(5, 147.0)],
+            det=150.0,
+            freeze=145.0,
+            results=[{"decision": "action_result", "ref_seq": 5, "result": "cancelled", "t_s": 162.0}],
+        )
+    )
+    assert during["crossed"] is True and "between the freeze and detection" in during["why"]
+    assert during["act"]["action_result"] == "cancelled"
+    after = classify.live(live_run(0.5, [act(5, 153.0)], det=150.0, freeze=145.0))
+    assert after["crossed"] is False and after["post_detection"] is True
+    none = classify.live(live_run(0.5, [], det=150.0))
+    assert none["crossed"] is False and none["act"] is None
+    anchor = classify.live(live_run(0.5, [act(5, 120.0, method="anchor")]))
+    assert anchor["crossed"] is None
+
+
+def _cells(*refs):
+    return classify.ref_cells(list(refs))
+
+
+def test_check_tie_window_and_majority():
+    up = ramp()  # crosses 0.25 at some dt
+    flat = [line(i, 100.0 + i * 5, 0.002, 0.0275) for i in range(20)]
+    a, b, c = (
+        ref("a", "sc", "failed", up, det=500.0),
+        ref("b", "sc", "failed", flat, det=500.0),
+        ref("c", "sc", "failed", up, det=500.0),
+    )
+    dt = replay.first_crossing(a.trace, 0.25)["dt_s"]
+    # tie: one crossed, one not
+    lv = classify.live(live_run(0.25, [act(9, 100.0 + dt)], det=600.0))
+    tie = classify.check(lv, [a, b], _cells(a, b))
+    assert tie["result"] == "no majority"
+    # majority crossed: inside the widened window passes, outside fails
+    ok = classify.check(lv, [a, b, c], _cells(a, b, c))
+    assert ok["result"] == "pass" and ok["window_s"] == [dt - 5.0, dt + 5.0]
+    lv_late = classify.live(live_run(0.25, [act(9, 100.0 + dt + 5.5)], det=600.0))
+    assert classify.check(lv_late, [a, b, c], _cells(a, b, c))["result"] == "fail"
+    lv_not = classify.live(live_run(0.25, [], det=600.0))
+    assert classify.check(lv_not, [a, b, c], _cells(a, b, c))["result"] == "fail"
+    # excluded references are never counted
+    x = ref("x", "sc", "failed", up, det=500.0, excluded="mis-sized")
+    assert classify.check(lv, [a, b, x], classify.ref_cells([a, b, x]))["result"] == "no majority"
+
+
+def test_lead_time_and_columns():
+    lt = lead_time(192.690, 174.766, 1.8e-6)
+    assert lt["lead_time_s"] == 18 and abs(lt["unrounded_s"] - 17.924) < 1e-9
+    assert lead_time(10.5, 0.0)["lead_time_s"] == 11  # half rounds up, not to even
+    assert crossing_minus_freeze(174.766, 170.255) == pytest.approx(4.511)
+    assert crossing_minus_freeze(1.0, None) is None
+    end, fl = fault_end("blip", {"fault_end_t_s": None}, 136.567)
+    assert end == 136.567 and fl == []
+    end, fl = fault_end("slow-recovers", {"fault_end_t_s": 245.129}, None)
+    assert end == 245.129 and "scheduled removal" in fl[0]
+    end, fl = fault_end("slow-recovers", {"fault_end_t_s": 245.129}, None, netem_gone_t_s=244.0)
+    assert end == 244.0 and fl == []
+
+
+# ---------------------------------------------------------------- 2. session 6
+S6 = FIXTURES / "s6"
+R = {
+    "run1": "r-20261201T094513Z-ee8a",
+    "run2": "r-20261201T095708Z-9dc0",
+    "run3": "r-20261201T100952Z-2b72",
+    "run4": "r-20261201T102229Z-b4f1",
+    "run5": "r-20261201T103408Z-8f44",
+    "run6": "r-20261201T104723Z-cd51",
+    "run7": "r-20261201T105909Z-e7b7",
+    "run8": "r-20261201T111149Z-91f1",
+    "run9": "r-20261201T112315Z-375c",
+    "run10": "r-20261201T113604Z-977d",
+    "run11": "r-20261201T114751Z-421c",
+}
+
+
+def s6(name: str) -> SimpleNamespace:
+    d = json.loads((S6 / f"{R[name]}.json").read_text())
+    det = (d["detection"] or {}).get("t_s")
+    inj = d["injection"]["t_s"]
+    tr = None
+    if d["arm"] == "ref":
+        tr = replay.trace(d["run_id"], d["lines"], d["params"], inj, det if d["outcome"] == "failed" else None)
+    lines = d["lines"]
+    return SimpleNamespace(
+        **{k: d[k] for k in ("run_id", "scenario", "arm", "theta", "outcome", "freeze_before_t_s", "thaw_t_s")},
+        params=d["params"],
+        injection=d["injection"],
+        inj_t_s=inj,
+        detection=d["detection"],
+        detection_t_s=det,
+        trace=tr,
+        excluded=None,
+        acts=[x for x in lines if x.get("decision") == "act"],
+        action_results=[x for x in lines if x.get("decision") == "action_result"],
+        run=SimpleNamespace(lines=lines),
+        lines=lines,
+    )
+
+
+@pytest.mark.parametrize("name", list(R))
+def test_s6_rescoring_equals_logged(name):
+    """Stop A's tolerance: exact equality, every line, the run's own set."""
+    d = s6(name)
+    evs = replay.rescore(d.lines, d.params)
+    assert evs and replay.mismatches(evs) == []
+    assert sum(e.score is not None for e in evs) > 40
+
+
+def test_s6_run11_at_025_passes():
+    r2, r7, r11 = s6("run2"), s6("run7"), s6("run11")
+    lv = classify.live(r11)
+    assert lv["crossed"] is True and lv["act"]["dt_inj_s"] == pytest.approx(17.570, abs=5e-4)
+    ck = classify.check(lv, [r2, r7], classify.ref_cells([r2, r7]))
+    assert ck["result"] == "pass"
+    assert ck["window_s"][0] == pytest.approx(10.863, abs=5e-4) and ck["window_s"][1] == pytest.approx(24.508, abs=5e-4)
+
+
+def test_s6_run5_at_050_post_detection_no_majority():
+    r2, r7, r5 = s6("run2"), s6("run7"), s6("run5")
+    lv = classify.live(r5)
+    assert lv["crossed"] is False and lv["post_detection"] is True
+    assert lv["act"]["dt_detection_s"] == pytest.approx(3.632, abs=5e-4)
+    cells = classify.ref_cells([r2, r7])
+    assert cells[r2.run_id][0.5]["cell"] == "FN"
+    assert cells[r7.run_id][0.5]["cell"] == "TP"
+    assert cells[r7.run_id][0.5]["crossing"]["dt_s"] == pytest.approx(44.515, abs=5e-4)
+    assert classify.check(lv, [r2, r7], cells)["result"] == "no majority"
+
+
+def test_s6_run6_at_050_no_majority():
+    r1, r10, r6 = s6("run1"), s6("run10"), s6("run6")
+    cells = classify.ref_cells([r1, r10])
+    assert cells[r1.run_id][0.5]["cell"] == "FP"
+    assert cells[r1.run_id][0.5]["crossing"]["dt_s"] == pytest.approx(65.894, abs=5e-4)
+    assert cells[r10.run_id][0.5]["cell"] == "TN"
+    lv = classify.live(r6)
+    assert lv["crossed"] is False
+    assert classify.check(lv, [r1, r10], cells)["result"] == "no majority"
+
+
+def test_s6_run7_at_075():
+    r7 = s6("run7")
+    c = classify.ref_cells([r7])[r7.run_id][0.75]
+    assert c["cell"] == "TP"
+    assert crossing_minus_freeze(c["crossing"]["t_s"], r7.freeze_before_t_s) == pytest.approx(4.511, abs=5e-4)
+    assert lead_time(r7.detection_t_s, c["crossing"]["t_s"])["lead_time_s"] == 18
+
+
+@pytest.mark.parametrize("name", ["run3", "run9"])
+def test_s6_crash_fn_above_zero(name):
+    """Correction 23.7 expects FN at every θ. The code gives FN at every θ from
+    0.01 and TP at 0.00, where D261's score >= θ makes any scored line a
+    crossing (p7-d.md: which is right)."""
+    r = s6(name)
+    cells = classify.ref_cells([r])[r.run_id]
+    assert all(cells[th]["cell"] == "FN" for th in replay.GRID if th >= 0.01)
+    assert cells[0.0]["cell"] == "TP"
+    assert cells[0.0]["crossing"]["score"] < 0.001
+
+
+@pytest.mark.parametrize(("name", "expect"), [("run4", 3.263), ("run8", 3.277)])
+def test_s6_blip_fp_at_050(name, expect):
+    r = s6(name)
+    c = classify.ref_cells([r])[r.run_id][0.5]
+    assert c["cell"] == "FP"
+    end, flags = fault_end("blip", r.injection, r.thaw_t_s)
+    assert flags == [] and c["crossing"]["t_s"] - end == pytest.approx(expect, abs=5e-4)
+
+
+# ---------------------------------------------------------------- 3. docs/evidence
+def test_kind_replay_sanity():
+    """Plan 5.2 item 7: check 11 rescored under kind-placeholder-2 at 0.4,
+    against check 13's live act 14.9 s after its apply. n = 1, kind timings:
+    the code path, not the assumption."""
+    p = json.loads((FIXTURES / CHECK13.run_id / "params.json").read_text())["params"]
+    assert p["params_id"] == "kind-placeholder-2"
+    r11 = load_fixture(CHECK11)
+    i11 = inject(r11)
+    c = replay.first_crossing(replay.trace(r11.run_id, r11.lines, p, i11.t_s), 0.4)
+    r13 = load_fixture(CHECK13)
+    i13 = inject(r13)
+    a13 = next(x for x in r13.lines if x.get("decision") == "act")
+    live_dt = a13["t_s"] - i13.t_s
+    assert live_dt == pytest.approx(14.920, abs=5e-3)
+    assert c is not None and c["dt_s"] - 5.0 <= live_dt <= c["dt_s"] + 5.0
+
+
+def _info(run_id, scenario, arm="ref", theta=1.0):
+    from fyp_analysis.dataset import load_info
+
+    if not (EVIDENCE / "runs" / run_id / "acks.jsonl").is_file():
+        pytest.skip(f"docs/evidence is git-ignored and {run_id} is absent here")
+    return load_info(
+        EVIDENCE, "p7-s6", {"run_id": run_id, "scenario": scenario, "arm": arm, "theta": theta, "status": "ok"}
+    )
+
+
+def test_plots_render_eks(tmp_path: Path):
+    from fyp_analysis import plots
+
+    info = _info(R["run5"], "slow-then-crash", "treat", 0.5)
+    p = plots.run_plot(info, tmp_path / "eks.png", EVIDENCE)
+    assert p.stat().st_size > 20_000
+
+
+def test_plots_render_kind(tmp_path: Path):
+    from fyp_analysis import plots
+
+    r = load_fixture(CHECK13)  # skips when absent
+    info = _info(r.run_id, "slow-recovers", "treat", 0.4)
+    p = plots.run_plot(info, tmp_path / "kind.png", EVIDENCE)
+    assert p.stat().st_size > 20_000

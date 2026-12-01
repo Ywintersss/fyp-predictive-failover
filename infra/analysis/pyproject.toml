@@ -39,3 +39,8 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# report.py's markdown() writes one table row per f-string; splitting them
+# would hide the column order (Stop D).
+"fyp_analysis/report.py" = ["E501"]

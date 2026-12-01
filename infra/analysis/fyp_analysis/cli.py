@@ -7,6 +7,11 @@
         the run's own parameter set, or with --validity-params (a JSON
         parameter set, or a calibrate output's "params"), against the ceiling
         (default 0.1).
+    fyp-analysis matrix --session S [--session S]... [--out-md F] [--out-json F]
+        Stop D: replay, cells, checks and the Chapter 5 tables over the
+        sessions' matrix files (docs/evidence/matrix/<S>.jsonl).
+    fyp-analysis pair --session S...    the live runs' replay checks, as JSON.
+    fyp-analysis plot --session S... --out DIR    per-run plots and the curve.
     fyp-analysis calibrate --steady <run>... --fc <run>... [--out FILE]
                      [--params-id ID] [--fault-file RUN=F]...
         writes the calibration file (default calibration.json) and prints it.
@@ -119,7 +124,19 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--out", default="calibration.json")
     c.add_argument("--params-id", default="calibration-draft")
     c.add_argument("--fault-file", action="append", default=[])
+    for name in ("matrix", "pair", "plot"):
+        p = sub.add_parser(name, help=f"Stop D: {name}")
+        p.add_argument("--session", action="append", required=True)
+        p.add_argument("--evidence", default=None, help="default: the repository's docs/evidence")
+        if name == "matrix":
+            p.add_argument("--out-md")
+            p.add_argument("--out-json")
+        if name == "plot":
+            p.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+
+    if a.cmd in ("matrix", "pair", "plot"):
+        return _stop_d(a)
 
     if a.cmd == "run":
         vp = None
@@ -140,6 +157,34 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(res, indent=1, sort_keys=True, default=str) + "\n"
     Path(a.out).write_text(text)
     sys.stdout.write(text)
+    return 0
+
+
+def _stop_d(a: argparse.Namespace) -> int:
+    from . import classify, plots
+    from .dataset import load_sessions
+    from .report import markdown, report
+
+    ev = Path(a.evidence) if a.evidence else Path(__file__).resolve().parents[3] / "docs" / "evidence"
+    runs = load_sessions(ev, a.session)
+    if a.cmd == "pair":
+        json.dump(classify.evaluate(runs)["checks"], sys.stdout, indent=1, default=str)
+        sys.stdout.write("\n")
+        return 0
+    rep = report(runs, ev, a.session)
+    if a.cmd == "matrix":
+        md = markdown(rep)
+        if a.out_md:
+            Path(a.out_md).write_text(md)
+        if a.out_json:
+            Path(a.out_json).write_text(json.dumps(rep, indent=1, sort_keys=True, default=str) + "\n")
+        if not a.out_md:
+            sys.stdout.write(md)
+        return 0
+    out = Path(a.out)
+    for r in runs:
+        print(plots.run_plot(r, out / f"{r.run_id}-{r.scenario}-{r.arm}.png", ev))
+    print(plots.curve_plot(rep, out / "curve.png"))
     return 0
 
 

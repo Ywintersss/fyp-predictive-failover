@@ -39,6 +39,7 @@ files give the ids; without them, unknown.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from . import libs
@@ -156,3 +157,40 @@ def metrics(run: Run, inj: Injection | None, out: dict[str, Any]) -> dict[str, A
             "http_status": ff["row"]["http_status"],
         }
     return res
+
+
+# ---------------------------------------------------------------- Stop D
+# Lead time (brief P7 5.3; plan 3.4; D336 unchanged) and correction 23.4's two
+# descriptive columns, which change no cell.
+
+
+def lead_time(detection_t_s: float, crossing_t_s: float, clock_bound_s: float | None = None) -> dict[str, Any]:
+    """Detection (D301) minus the predicted crossing, for a TP only. Reported
+    to the second (the 5 s evaluation interval is the floor on its
+    resolution, IR 2.3.5), with the unrounded value and the db nodes' clock
+    offset bound beside it."""
+    v = detection_t_s - crossing_t_s
+    return {"lead_time_s": int(math.floor(v + 0.5)), "unrounded_s": v, "clock_bound_s": clock_bound_s}
+
+
+def crossing_minus_freeze(crossing_t_s: float, freeze_before_t_s: float | None) -> float | None:
+    """For a TP in slow-then-crash or crash: negative means before the freeze."""
+    return None if freeze_before_t_s is None else crossing_t_s - freeze_before_t_s
+
+
+def fault_end(scenario: str, inj: dict[str, Any], thaw_t_s: float | None, netem_gone_t_s: float | None = None):
+    """The end of a survived reference's fault (correction 23.4): blip, the
+    thaw (thaw_before); slow-recovers, the netem-gone stamp. No harness file
+    records netem going (the watcher stops at netem-seen, and Chaos Mesh's own
+    recovery at the duration is not stamped), so without one the scheduled
+    removal, injection + duration (rule 6.3), is used and flagged."""
+    if scenario == "blip":
+        if thaw_t_s is None:
+            return None, ["no thaw stamp"]
+        return thaw_t_s, []
+    if netem_gone_t_s is not None:
+        return netem_gone_t_s, []
+    end = inj.get("fault_end_t_s")
+    if end is None:
+        return None, ["no netem-gone stamp and no fault duration"]
+    return end, ["no netem-gone stamp: the scheduled removal (injection + duration) is used"]

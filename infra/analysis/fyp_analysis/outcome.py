@@ -293,10 +293,13 @@ def outcome(
         # is usually its own planned switchover, whose new leader logs the same
         # lock line (rule 6.5). The promotion stays (metrics.py ends MTTR and
         # the disruption window at it); outcome and detection do not.
+        # D335 (P7 correction 23.3a): a live act counts only before the run's
+        # own detection (D301), so that detection is kept under its own name.
         res.update(
             outcome=None,
             detection=None,
             d300_if_read_as_reference=res["outcome"],
+            detection_if_read_as_reference=res.get("detection"),
             reason="treatment run: D300's outcome is for reference runs only (plan 3.2); "
             "promotion and failed transfers are reported, not judged",
         )
