@@ -639,3 +639,29 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
        (11 of 25): 23.1's answer first, then the tables at 0.25, 0.50 and 0.75 and the curve
        over the full grid, with n at every point. Commit, print "STOP D INTERIM <commit>",
        and wait.
+
+24. Rulings on p7-d.md Section 4 (D338 to D341). Offline; same limits as correction 23.
+    1. Low end of the grid (D338): definition unchanged. Compute the highest non-stale score
+       before injection across all references, and shade every θ at or below it, in the curve
+       and the tables, as "would act before the fault". No operating-point claim there. List it
+       under analysis overrides.
+    2. "Live wins" (D339): the confusion matrix keeps the replay's counts (D303). List each
+       failed check beside the matrix with the live cell, the replayed cells and the reason.
+       Ties stay "no majority" (D337) and are not listed as disagreements.
+    3. Proactive MTTR (D340): report it only at live thresholds where a live run acted before
+       the freeze, with n. Elsewhere write "not measured, n = 0". The FP-rate-against-MTTR curve
+       plots only those points. The replay's FP and TP rates over the full grid go in a separate
+       figure. Impute nothing.
+    4. Fault end (D341): for slow-recovers, use injection + the scheduled duration. List it once
+       under analysis overrides, with its precision (the injection-to-event gap, up to about
+       1 s). No per-row flag.
+    5. In the post-detection acts table, show action_result beside what the history rows show,
+       and the DELETE's HTTP status where it is logged (23.1: "switched" can be a reactive
+       failover, and "cancelled" can be a 404).
+    6. Copy docs/evidence/p7/stop-d/ to D:\Projects\FYP\Backup\stop-d-20261201\ with a sha256
+       manifest, as in 22.2, and re-hash the copy.
+    7. The other three items in Section 4: paste them word for word in your reply, each with
+       your recommendation. Change nothing for them.
+    8. Re-run scripts/stop_d_checks.py, update p7-d.md, commit, print
+       "STOP D INTERIM 2 <commit>", then pause. Stop D does no work until I say: session 7
+       runs on 2 Dec.
