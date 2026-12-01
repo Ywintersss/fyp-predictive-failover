@@ -211,9 +211,8 @@ def test_lead_time_and_columns():
     end, fl = fault_end("blip", {"fault_end_t_s": None}, 136.567)
     assert end == 136.567 and fl == []
     end, fl = fault_end("slow-recovers", {"fault_end_t_s": 245.129}, None)
-    assert end == 245.129 and "scheduled removal" in fl[0]
-    end, fl = fault_end("slow-recovers", {"fault_end_t_s": 245.129}, None, netem_gone_t_s=244.0)
-    assert end == 244.0 and fl == []
+    assert end == 245.129 and fl == []  # D341: injection + duration, no per-row flag
+    assert fault_end("slow-recovers", {"fault_end_t_s": None}, None) == (None, ["no scheduled fault duration"])
 
 
 # ---------------------------------------------------------------- 2. session 6
@@ -370,3 +369,54 @@ def test_plots_render_kind(tmp_path: Path):
     info = _info(r.run_id, "slow-recovers", "treat", 0.4)
     p = plots.run_plot(info, tmp_path / "kind.png", EVIDENCE)
     assert p.stat().st_size > 20_000
+
+
+# ---------------------------------------------------------------- 4. correction 24 (D338 to D341, 24.5)
+@pytest.fixture(scope="module")
+def s6_report():
+    from fyp_analysis.dataset import load_sessions
+    from fyp_analysis.report import report
+
+    if not (EVIDENCE / "matrix" / "p7-s6.jsonl").is_file():
+        pytest.skip("docs/evidence is git-ignored and session 6's matrix is absent here")
+    runs = load_sessions(EVIDENCE, ["p7-s6"])
+    return report(runs, EVIDENCE, ["p7-s6"])
+
+
+def test_d338_pre_fault_shading(s6_report):
+    pre = s6_report["pre_fault_max"]
+    assert pre["run_id"] == R["run7"] and pre["score"] == pytest.approx(0.010892, abs=5e-7) and pre["dt_s"] < 0
+    shaded = [c["theta"] for c in s6_report["curve"] if c["would_act_before_fault"]]
+    assert shaded == [0.0, 0.01]
+    assert not any(pt["would_act_before_fault"] for pt in s6_report["per_theta"].values())
+    assert sum(o["rule"] == "D338" for o in s6_report["overrides"]) == 1
+
+
+def test_d339_matrix_keeps_replay_counts(s6_report):
+    for pt in s6_report["per_theta"].values():
+        assert pt["failed_checks"] == []  # session 6: 1 pass, 2 ties; ties are not disagreements
+    assert s6_report["per_theta"]["0.50"]["confusion"]["all"] == {"TP": 1, "FN": 3, "FP": 3, "TN": 1}
+
+
+def test_d340_proactive_mttr_only_before_the_freeze(s6_report):
+    pt = s6_report["per_theta"]
+    pro25 = pt["0.25"]["arms"]["slow-then-crash"]["proactive"]
+    assert pro25["runs"] == [R["run11"]] and pro25["mttr"]["n"] == 1
+    assert pro25["mttr"]["mean"] == pytest.approx(2.102, abs=5e-4)
+    for th in ("0.50", "0.75"):
+        assert all(a["proactive"]["mttr"]["n"] == 0 for a in pt[th]["arms"].values())  # run 5 acted after detection
+
+
+def test_d341_fault_end_listed_once(s6_report):
+    d341 = [o for o in s6_report["overrides"] if o["rule"] == "D341"]
+    assert len(d341) == 1 and "+0.442 s" in d341[0]["what"] and "+0.880 s" in d341[0]["what"]
+    for pt in s6_report["per_theta"].values():
+        assert all(fp["fault_end_flags"] == [] for fp in pt["fps"])
+
+
+def test_24_5_post_detection_history(s6_report):
+    (p,) = s6_report["post_detection"]
+    assert p["run_id"] == R["run5"] and p["action_result"] == "switched"
+    assert p["history_shows"].startswith("history row after the act names patroni-0")
+    assert [h["new_leader"] for h in p["history_before_act"]] == ["patroni-2"]
+    assert p["delete_http_status"] is None

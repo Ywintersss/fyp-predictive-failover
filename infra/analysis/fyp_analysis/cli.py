@@ -184,7 +184,8 @@ def _stop_d(a: argparse.Namespace) -> int:
     out = Path(a.out)
     for r in runs:
         print(plots.run_plot(r, out / f"{r.run_id}-{r.scenario}-{r.arm}.png", ev))
-    print(plots.curve_plot(rep, out / "curve.png"))
+    print(plots.rates_plot(rep, out / "rates.png"))
+    print(plots.tradeoff_plot(rep, out / "tradeoff.png"))
     return 0
 
 

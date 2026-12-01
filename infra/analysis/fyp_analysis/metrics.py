@@ -178,19 +178,18 @@ def crossing_minus_freeze(crossing_t_s: float, freeze_before_t_s: float | None) 
     return None if freeze_before_t_s is None else crossing_t_s - freeze_before_t_s
 
 
-def fault_end(scenario: str, inj: dict[str, Any], thaw_t_s: float | None, netem_gone_t_s: float | None = None):
-    """The end of a survived reference's fault (correction 23.4): blip, the
-    thaw (thaw_before); slow-recovers, the netem-gone stamp. No harness file
-    records netem going (the watcher stops at netem-seen, and Chaos Mesh's own
-    recovery at the duration is not stamped), so without one the scheduled
-    removal, injection + duration (rule 6.3), is used and flagged."""
+def fault_end(scenario: str, inj: dict[str, Any], thaw_t_s: float | None):
+    """The end of a survived reference's fault (correction 23.4 as ruled by
+    D341): blip, the thaw (thaw_before); slow-recovers, injection + the
+    scheduled duration (rule 6.3). No harness file stamps netem going, so the
+    precision is the injection's own (its gap to the Chaos Mesh event, up to
+    about 1 s); report.py lists that once under analysis overrides, not per
+    row. Returns (end, flags); flags only when no end can be given."""
     if scenario == "blip":
         if thaw_t_s is None:
             return None, ["no thaw stamp"]
         return thaw_t_s, []
-    if netem_gone_t_s is not None:
-        return netem_gone_t_s, []
     end = inj.get("fault_end_t_s")
     if end is None:
-        return None, ["no netem-gone stamp and no fault duration"]
-    return end, ["no netem-gone stamp: the scheduled removal (injection + duration) is used"]
+        return None, ["no scheduled fault duration"]
+    return end, []

@@ -13,11 +13,19 @@ rows; the post-detection acts (D335); steady levels per session beside
 sessions 4 and 5, with each run's target pod and zone (OQ83); the analysis
 overrides; every excluded or discarded run with its reason.
 
-MTTR for the treatment arm at θ (decision taken alone, p7-d.md): per failed
-reference opportunity, a TP takes the mean MTTR of the live runs of that
-scenario at θ that crossed before their detection (none: unknown, counted
-apart), and an FN takes the reference's own MTTR ("fell back to reactive
-detection", plan 3.3). The reference arm is the failed references' own MTTR.
+Rulings applied (correction 24):
+- D338: the highest non-stale score before injection across the counted
+  references; every θ at or below it is shaded "would act before the fault"
+  in the tables and the curve. The definition is unchanged; no operating-point
+  claim is made there.
+- D339: the confusion matrix keeps the replay's counts (D303); each failed
+  replay check is listed beside it with the live cell, the replayed cells and
+  the reason. Ties stay "no majority" (D337) and are not disagreements.
+- D340: proactive MTTR only at a live threshold where a live run acted before
+  the freeze, with n; elsewhere "not measured, n = 0". Nothing is imputed.
+  The reference arm is the failed references' own MTTR.
+- D341: a slow-recovers fault ends at injection + the scheduled duration,
+  listed once under analysis overrides with its precision.
 """
 
 from __future__ import annotations
@@ -70,6 +78,8 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
     clocks = {s: clock_offsets(evidence, s) for s in sessions}
     by_id = {r.run_id: r for r in runs}
 
+    pre = pre_fault_max(cref)
+
     per_theta = {}
     for th in LIVE_THETAS:
         conf = classify.confusion(refs, cells, th, by_class=True)
@@ -115,34 +125,28 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
                 pr = (by_id[lv["run_id"]].analysis.get("outcome") or {}).get("promotion_t_s")
                 if pr is not None:
                     promo_minus_act.append({"run_id": lv["run_id"], "promotion_minus_act_s": pr - lv["act"]["t_s"]})
-        # MTTR and disruption per arm and fault class.
+        # MTTR and disruption per arm and fault class (D340: nothing imputed).
         arms: dict[str, Any] = {}
-        for sc in sorted({r.scenario for r in cref}):
-            sref = [r for r in cref if r.scenario == sc]
-            failed = [r for r in sref if r.outcome == "failed"]
-            lv_sc = [by_id[lv["run_id"]] for lv in live_at if lv["scenario"] == sc and lv.get("crossed")]
-            live_mttr = [_metric(x, "mttr_s") for x in lv_sc if _metric(x, "mttr_s") is not None]
-            live_dis = [_metric(x, "disruption_s") for x in lv_sc if _metric(x, "disruption_s") is not None]
-            treat_mttr, unknown = [], 0
-            for r in failed:
-                if cells[r.run_id][th]["cell"] == "TP":
-                    if live_mttr:
-                        treat_mttr.append(statistics.fmean(live_mttr))
-                    else:
-                        unknown += 1
-                else:
-                    treat_mttr.append(_metric(r, "mttr_s"))
+        for sc in sorted({r.scenario for r in cref} | {lv["scenario"] for lv in live_at}):
+            failed = [r for r in cref if r.scenario == sc and r.outcome == "failed"]
+            # A live run that acted (counted under D335) before its own freeze
+            # (a scenario with no freeze: any counted act).
+            pro = [
+                by_id[lv["run_id"]]
+                for lv in live_at
+                if lv["scenario"] == sc
+                and lv.get("crossed")
+                and (lv["act"].get("dt_freeze_s") is None or lv["act"]["dt_freeze_s"] < 0)
+            ]
             arms[sc] = {
                 "reference": {
                     "mttr": _stats([_metric(r, "mttr_s") for r in failed]),
                     "disruption": _stats([_metric(r, "disruption_s") for r in failed]),
                 },
-                "treatment": {
-                    "mttr": _stats(treat_mttr),
-                    "tp_without_live_mttr": unknown,
-                    "live_mttr": _stats(live_mttr),
-                    "live_disruption": _stats(live_dis),
-                    "live_runs": [x.run_id for x in lv_sc],
+                "proactive": {
+                    "mttr": _stats([_metric(x, "mttr_s") for x in pro]),
+                    "disruption": _stats([_metric(x, "disruption_s") for x in pro]),
+                    "runs": [x.run_id for x in pro],
                 },
             }
         per_theta[f"{th:.2f}"] = {
@@ -157,7 +161,19 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
             "live": live_at,
             "live_promotion_minus_act": promo_minus_act,
             "checks": [c for c in ev["checks"] if c["theta"] == th],
+            "failed_checks": [
+                {
+                    "run_id": c["run_id"],
+                    "scenario": c["scenario"],
+                    "live_cell": "crossed" if c["live_crossed"] else "not crossed",
+                    "replayed": [(x["run_id"], x["cell"]) for x in c["references"]],
+                    "reason": c["why"],
+                }
+                for c in ev["checks"]
+                if c["theta"] == th and c["result"] == "fail"
+            ],
             "arms": arms,
+            "would_act_before_fault": pre is not None and th <= pre["score"],
         }
 
     curve = []
@@ -179,6 +195,7 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
                 "tp_rate": classify.rate(c["TP"], c["TP"] + c["FN"]),
                 "lead_time_mean_s": statistics.fmean(lts) if lts else None,
                 "lead_time_n": len(lts),
+                "would_act_before_fault": pre is not None and th <= pre["score"],
             }
         )
 
@@ -241,6 +258,7 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
             for r in runs
         ],
         "clocks": clocks,
+        "pre_fault_max": pre,
         "per_theta": per_theta,
         "curve": curve,
         "post_detection": ev["post_detection"],
@@ -250,19 +268,62 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
         "transfers": transfers,
         "steady": steady,
         "earlier_steady": EARLIER_STEADY,
-        "overrides": overrides(runs, ev, per_theta),
+        "overrides": overrides(runs, ev, per_theta, pre),
         "excluded": [
             {"run_id": r.run_id, "scenario": r.scenario, "arm": r.arm, "why": r.excluded} for r in runs if r.excluded
         ],
     }
 
 
-def overrides(runs: list[RunInfo], ev: dict[str, Any], per_theta: dict[str, Any]) -> list[dict[str, Any]]:
+def pre_fault_max(refs: list[RunInfo]) -> dict[str, Any] | None:
+    """D338: the highest non-stale score before injection across the counted
+    references, rescored under each run's own set. Anchor-placed lines are
+    left out (their t_s cannot place them before or after injection, rule 6.2)."""
+    best = None
+    for r in refs:
+        inj = r.inj_t_s
+        before = [x for x in r.run.lines if x.get("t_s") is not None and x["t_s"] < inj]
+        for e in replay.rescore(before, r.run.params):
+            if e.score is None or not e.judged:
+                continue
+            if best is None or e.score > best["score"]:
+                best = {"score": e.score, "run_id": r.run_id, "seq": e.seq, "t_s": e.t_s, "dt_s": e.t_s - inj}
+    if best is not None:
+        best["n_runs"] = len(refs)
+        best["theta_shaded_to"] = max((th for th in replay.GRID if th <= best["score"]), default=None)
+    return best
+
+
+def overrides(
+    runs: list[RunInfo], ev: dict[str, Any], per_theta: dict[str, Any], pre: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Every place a non-default rule applied (correction 23.5)."""
     out: list[dict[str, Any]] = []
 
     def add(run_id: str, what: str, rule: str) -> None:
         out.append({"run_id": run_id, "what": what, "rule": rule})
+
+    if pre is not None:
+        add(
+            "all references",
+            f"highest non-stale score before injection {pre['score']:.6f} (`{pre['run_id']}` seq {pre['seq']}, "
+            f"inj {pre['dt_s']:+.3f} s; {pre['n_runs']} references): θ ≤ {pre['score']:.6f} "
+            f"(grid {'0.00 to ' + format(pre['theta_shaded_to'], '.2f') if pre['theta_shaded_to'] is not None else 'none'}) "
+            "shaded 'would act before the fault'; no operating-point claim there",
+            "D338",
+        )
+    sr = [r for r in classify.counted(classify.references(runs)) if r.scenario == "slow-recovers"]
+    if sr:
+        gaps = [
+            ((r.analysis.get("injection") or {}).get("cross_check") or {}).get("netem_seen_minus_event_s") for r in sr
+        ]
+        gaps_s = ", ".join(f"`{r.run_id[-4:]}` {g:+.3f} s" for r, g in zip(sr, gaps, strict=True) if g is not None)
+        add(
+            "slow-recovers references",
+            "fault end = injection + the scheduled duration (no netem-gone stamp exists); precision is the "
+            f"injection's own, its gap to the Chaos Mesh event (up to about 1 s): {gaps_s}",
+            "D341",
+        )
 
     for r in runs:
         rec = r.run.record or {}
@@ -307,7 +368,7 @@ def overrides(runs: list[RunInfo], ev: dict[str, Any], per_theta: dict[str, Any]
     for th, pt in per_theta.items():
         for fp in pt["fps"]:
             for f in fp["fault_end_flags"]:
-                add(fp["run_id"], f"at {th}: {f}", "correction 23.4")
+                add(fp["run_id"], f"at {th}: {f}", "D341")
         for x in pt["tps"] + pt["fps"]:
             for f in x["flags"]:
                 add(x["run_id"], f"at {th}: crossing {f}", "replay, no upper bound (decision taken alone)")
@@ -334,6 +395,13 @@ def _st(s: dict[str, Any]) -> str:
     if not s or not s.get("n"):
         return "n 0"
     return f"{s['mean']:.3f} ({s['min']:.3f} to {s['max']:.3f}), n {s['n']}"
+
+
+def _pm(st: dict[str, Any], runs: list[str]) -> str:
+    """D340: a proactive figure, or "not measured, n = 0"."""
+    if not st.get("n"):
+        return "not measured, n = 0"
+    return f"{_st(st)} ({', '.join(f'`{r[-4:]}`' for r in runs)})"
 
 
 def markdown(rep: dict[str, Any]) -> str:
@@ -366,8 +434,20 @@ def markdown(rep: dict[str, Any]) -> str:
         "Stop A's tolerance is exact equality).\n"
     )
 
+    pre = rep.get("pre_fault_max")
+    if pre:
+        a(
+            f"**D338.** Highest non-stale score before injection across the {pre['n_runs']} counted references: "
+            f"**{pre['score']:.6f}** (`{pre['run_id']}` seq {pre['seq']}, inj {pre['dt_s']:+.3f} s). Every θ at or "
+            f"below it is shaded ░ *would act before the fault*"
+            + (f" (grid 0.00 to {pre['theta_shaded_to']:.2f})" if pre["theta_shaded_to"] is not None else "")
+            + ". No operating-point claim is made there.\n"
+        )
+
     for th, pt in rep["per_theta"].items():
         a(f"### θ = {th}\n")
+        if pt.get("would_act_before_fault"):
+            a("░ **Would act before the fault (D338)**: no operating-point claim at this θ.\n")
         conf = pt["confusion"]
         a("| Fault class | TP | FN | FP | TN |")
         a("|---|---|---|---|---|")
@@ -379,6 +459,15 @@ def markdown(rep: dict[str, Any]) -> str:
             f"- FP rate: **{_f(pt['fp_rate'])}** = {conf['all'].get('FP', 0)} / {pt['fp_denominator']}"
             f" (survived references); TP {pt['tp']}, FN {pt['fn']}, TP rate {_f(pt['tp_rate'])} of {pt['tp'] + pt['fn']}."
         )
+        a("- Counts are the replay's (D303). Failed replay checks at this θ (D339; ties are not disagreements, D337):")
+        if not pt["failed_checks"]:
+            a("  none.")
+        for fc in pt["failed_checks"]:
+            a(
+                f"  - `{fc['run_id']}` ({fc['scenario']}): live {fc['live_cell']}; replayed "
+                + ", ".join(f"`{rid[-4:]}` {cell}" for rid, cell in fc["replayed"])
+                + f"; {fc['reason']}. The live result wins for this scenario and θ."
+            )
         if pt["tps"]:
             a(
                 "\n| TP (reference) | Scenario | Crossing (inj +) | Score | Lead time (s) | unrounded | clock bound | Crossing − freeze_before | Detection |"
@@ -409,13 +498,14 @@ def markdown(rep: dict[str, Any]) -> str:
                     f"{_f(x['crossing_minus_fault_end_s'])} s | {'; '.join(x['fault_end_flags'] + x['flags']) or '–'} |"
                 )
         a(
-            "\n| Fault class | Reference MTTR (s) | Reference disruption (s) | Treatment MTTR (s) | TP with no live MTTR | Live MTTR | Live disruption |"
+            "\n| Fault class | Reference MTTR (s) | Reference disruption (s) | Proactive MTTR (s): live runs that acted before the freeze (D340) | Proactive disruption (s) |"
         )
-        a("|---|---|---|---|---|---|---|")
+        a("|---|---|---|---|---|")
         for sc, v in pt["arms"].items():
+            pro = v["proactive"]
             a(
-                f"| {sc} | {_st(v['reference']['mttr'])} | {_st(v['reference']['disruption'])} | {_st(v['treatment']['mttr'])} | "
-                f"{v['treatment']['tp_without_live_mttr']} | {_st(v['treatment']['live_mttr'])} | {_st(v['treatment']['live_disruption'])} |"
+                f"| {sc} | {_st(v['reference']['mttr'])} | {_st(v['reference']['disruption'])} | "
+                f"{_pm(pro['mttr'], pro['runs'])} | {_pm(pro['disruption'], pro['runs'])} |"
             )
         if pt["live"]:
             a(
@@ -445,14 +535,16 @@ def markdown(rep: dict[str, Any]) -> str:
 
     a("### Curve over the full grid\n")
     a("n is the number of counted references behind each rate: FP + TN for the FP rate, TP + FN for the TP rate.\n")
+    a("░ marks a θ at or below the highest score before injection: would act before the fault (D338).\n")
     a("| θ | FP | TN | FP rate (n) | TP | FN | TP rate (n) | Mean lead time, s (n) |")
     a("|---|---|---|---|---|---|---|---|")
     prev = None
     for c in rep["curve"]:
         key = (c["FP"], c["TN"], c["TP"], c["FN"], c["lead_time_n"], c["lead_time_mean_s"])
         mark = "" if key != prev else " ″"
+        sh = "░ " if c.get("would_act_before_fault") else ""
         a(
-            f"| {c['theta']:.2f} | {c['FP']} | {c['TN']} | {_f(c['fp_rate'])} ({c['FP'] + c['TN']}) | {c['TP']} | {c['FN']} | "
+            f"| {sh}{c['theta']:.2f} | {c['FP']} | {c['TN']} | {_f(c['fp_rate'])} ({c['FP'] + c['TN']}) | {c['TP']} | {c['FN']} | "
             f"{_f(c['tp_rate'])} ({c['TP'] + c['FN']}) | {_f(c['lead_time_mean_s'])} ({c['lead_time_n']}){mark} |"
         )
         prev = key
@@ -468,17 +560,25 @@ def markdown(rep: dict[str, Any]) -> str:
     a("### Post-detection acts (D335)\n")
     if not rep["post_detection"]:
         a("None.\n")
-    for p in rep["post_detection"]:
+    else:
         a(
-            f"- `{p['run_id']}` ({p['scenario']}, θ {p['theta']:.2f}): act − injection {p['act_minus_injection_s']:.3f} s, "
-            f"− freeze {_f(p['act_minus_freeze_s'])} s, − detection {p['act_minus_detection_s']:+.3f} s; score {p['score']:.4f}, "
-            f"norms {', '.join(f'{k} {_f(x, 4)}' for k, x in p['norms'].items())} "
-            f"(raw {', '.join(f'{k} {x * 1000:.3f} ms' for k, x in p['raw'].items() if x is not None)}); "
-            f"gates {', '.join(f'{k} {x}' for k, x in (p['gates'] or {}).items())}; latched before the act {p['latched']}; "
-            f"http {p['http_status']} to {p['sent_to']}; action_result **{p['action_result']}** (new leader {p['new_leader']}); "
-            f"second history rows: {', '.join(f'TL {h["tl"]} → {h["new_leader"]} at t_s {h["t_s"]:.3f}' for h in p['second_history_rows']) or 'none'}; "
-            f"non-acknowledged transfers {p['non_acknowledged_transfers']} ({', '.join(f'{k} × {n}' for k, n in p['failed_by_code'].items())}); "
-            f"disruption window {_f(p['disruption_s'])} s (t_s {_f(p['disruption_start_t_s'])} to {_f(p['disruption_end_t_s'])})."
+            "| run_id | θ | Act − injection | − freeze | − detection | Score | Norms | Gates; latched | Sent (http) | "
+            "action_result (new leader) | What the history rows show (24.5) | DELETE status | Non-acked transfers | Disruption window |"
+        )
+        a("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for p in rep["post_detection"]:
+        hist_before = ", ".join(f"TL {h['tl']} → {h['new_leader']} at {h['t_s']:.3f}" for h in p["history_before_act"])
+        dele = _f(p["delete_http_status"]) if p["delete_http_status"] is not None else "– (no DELETE sent)"
+        a(
+            f"| `{p['run_id']}` ({p['scenario']}) | {p['theta']:.2f} | {p['act_minus_injection_s']:.3f} s | "
+            f"{_f(p['act_minus_freeze_s'])} s | {p['act_minus_detection_s']:+.3f} s | {p['score']:.4f} | "
+            f"{', '.join(f'{k} {_f(x, 4)}' for k, x in p['norms'].items())} "
+            f"(raw {', '.join(f'{k} {x * 1000:.3f} ms' for k, x in p['raw'].items() if x is not None)}) | "
+            f"{', '.join(k for k, x in (p['gates'] or {}).items() if x is True)} true; latched {p['latched']} | "
+            f"{p['sent_to']} ({p['http_status']}) | **{p['action_result']}** ({p['new_leader']}) | "
+            f"before the act: {hist_before or 'none'}; {p['history_shows']} | {dele} | "
+            f"{p['non_acknowledged_transfers']} ({', '.join(f'{k} × {n}' for k, n in p['failed_by_code'].items())}) | "
+            f"{_f(p['disruption_s'])} s (t_s {_f(p['disruption_start_t_s'])} to {_f(p['disruption_end_t_s'])}) |"
         )
     a("")
 

@@ -145,6 +145,29 @@ def post_detection_row(r: RunInfo, lv: dict[str, Any]) -> dict[str, Any]:
     promo_t = (r.analysis.get("outcome") or {}).get("promotion_t_s")
     second = [h for h in r.history_in_run if promo_t is not None and h["t_s"] > promo_t]
     m = r.analysis.get("metrics") or {}
+    # Correction 24.5: what the history rows show beside action_result (23.1:
+    # "switched" only means the leader changed within 15 s, and "cancelled"
+    # can carry a 404), and the DELETE's HTTP status where it is logged.
+    act_t = act["t_s"]
+    ar = next((x for x in r.action_results if x.get("ref_seq") == act.get("seq")), None)
+    cancel = ((ar or {}).get("action") or {}).get("cancel")
+    after = [h for h in r.history_in_run if act_t is not None and h["t_s"] > act_t]
+    before = [h for h in r.history_in_run if act_t is not None and h["t_s"] <= act_t and h["t_s"] >= (r.inj_t_s or 0)]
+    res = act["action_result"]
+    if res == "switched":
+        match = [h for h in after if h["new_leader"] == act["new_leader"]]
+        shows = (
+            f"history row after the act names {act['new_leader']} (TL {match[0]['tl']} at t_s {match[0]['t_s']:.3f}): "
+            "the act's own switchover"
+            if match
+            else f"no history row after the act names {act['new_leader']}: the leader change may be reactive"
+        )
+    elif res == "cancelled":
+        shows = f"cancelled; DELETE /switchover answered {(cancel or {}).get('http_status')}" + (
+            " (no key left: 404)" if (cancel or {}).get("http_status") == 404 else ""
+        )
+    else:
+        shows = f"{res}; history rows after the act: {len(after)}"
     return {
         "run_id": r.run_id,
         "scenario": r.scenario,
@@ -162,6 +185,10 @@ def post_detection_row(r: RunInfo, lv: dict[str, Any]) -> dict[str, Any]:
         "action_result": act["action_result"],
         "new_leader": act["new_leader"],
         "second_history_rows": second,
+        "history_before_act": before,
+        "history_after_act": after,
+        "history_shows": shows,
+        "delete_http_status": (cancel or {}).get("http_status") if cancel else None,
         "non_acknowledged_transfers": (r.row_ids or {}).get("sent_not_acked"),
         "failed_by_code": r.failed_by_code,
         "disruption_s": m.get("disruption_s"),

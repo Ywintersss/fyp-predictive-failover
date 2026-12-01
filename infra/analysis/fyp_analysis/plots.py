@@ -13,9 +13,10 @@ Per run, four panels on one t_s axis (one y-scale each, never two):
 Vertical marks on every panel: injection, freeze_before, thaw, the
 promotion (history row) and detection (D301).
 
-The curve: the FP rate and the TP rate against θ over the full grid, with n
-in the legend; and the FP rate against the MTTR change (treatment mean minus
-reference mean, slow-then-crash) at the live thresholds where it is defined.
+Two more figures (D340): rates.png, the replay's FP and TP rates against θ
+over the full grid, n in the legend, θ at or below the highest pre-injection
+score shaded (D338); tradeoff.png, the FP rate against the proactive MTTR,
+only at live thresholds where a live run acted before the freeze.
 
 Matplotlib, Agg only. Colours: the reference categorical palette in fixed
 order (dataviz skill, references/palette.md); text in neutral inks.
@@ -193,11 +194,15 @@ def run_plot(info: RunInfo, out_path: Path, evidence: Path) -> Path:
     return out_path
 
 
-def curve_plot(rep: dict[str, Any], out_path: Path) -> Path:
+def rates_plot(rep: dict[str, Any], out_path: Path) -> Path:
+    """The replay's FP and TP rates over the full grid (D340: a figure of its
+    own), with θ at or below the highest pre-injection score shaded (D338)."""
     cv = rep["curve"]
     th = [c["theta"] for c in cv]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
-    ax = axes[0]
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    pre = rep.get("pre_fault_max")
+    if pre and pre.get("theta_shaded_to") is not None:
+        ax.axvspan(-0.005, pre["score"], color=GRID, zorder=0, label="would act before the fault (D338)")
     n_fp = cv[0]["FP"] + cv[0]["TN"]
     n_tp = cv[0]["TP"] + cv[0]["FN"]
     ax.step(
@@ -209,28 +214,64 @@ def curve_plot(rep: dict[str, Any], out_path: Path) -> Path:
     ax.set_xlabel("θ")
     ax.set_ylabel("rate")
     ax.set_ylim(-0.03, 1.05)
-    ax.set_title("Replay over the full grid", fontsize=9, color=INK, loc="left")
+    ax.set_title("Replay over the full grid (D303)", fontsize=9, color=INK, loc="left")
     _style(ax)
     ax.legend(fontsize=8, frameon=False)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=110)
+    plt.close(fig)
+    return out_path
 
-    ax = axes[1]
+
+def tradeoff_plot(rep: dict[str, Any], out_path: Path) -> Path:
+    """FP rate against MTTR, only at live thresholds where a live run acted
+    before the freeze (D340); nothing imputed. The reference arm's MTTR for
+    the same fault class is drawn as a line for comparison."""
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    ref_line = None
     pts = []
     for key, pt in rep["per_theta"].items():
-        arm = pt["arms"].get("slow-then-crash")
-        if not arm:
-            continue
-        t, r = arm["treatment"]["mttr"], arm["reference"]["mttr"]
-        if t["n"] and r["n"] and arm["treatment"]["tp_without_live_mttr"] == 0:
-            pts.append((pt["fp_rate"], t["mean"] - r["mean"], key, t["n"]))
-    for x, y, key, n in pts:
+        for sc, arm in pt["arms"].items():
+            pro = arm["proactive"]["mttr"]
+            if pro["n"]:
+                pts.append((pt["fp_rate"], pro["mean"], key, sc, pro["n"]))
+                r = arm["reference"]["mttr"]
+                if r["n"]:
+                    ref_line = (sc, r["mean"], r["n"])
+    if ref_line:
+        ax.axhline(
+            ref_line[1],
+            color=INK2,
+            linewidth=1,
+            linestyle=(0, (4, 3)),
+            label=f"reference MTTR, {ref_line[0]} (n {ref_line[2]})",
+        )
+    for x, y, key, sc, n in pts:
         ax.plot([x], [y], marker="o", markersize=8, color=BLUE, linestyle="none")
-        ax.annotate(f"θ {key} (n {n})", (x, y), textcoords="offset points", xytext=(6, 4), fontsize=8, color=INK)
-    ax.axhline(0, color=INK2, linewidth=0.8)
-    ax.set_xlabel("FP rate")
-    ax.set_ylabel("MTTR change, slow-then-crash (s)")
+        ax.annotate(
+            f"θ {key}, {sc} (n {n})",
+            (x, y),
+            textcoords="offset points",
+            xytext=(-6, 8),
+            fontsize=8,
+            color=INK,
+            ha="right",
+        )
+    if not pts:
+        ax.text(0.5, 0.5, "no live run acted before the freeze", transform=ax.transAxes, ha="center", color=INK2)
+    ax.set_xlabel("FP rate (replay)")
+    ax.set_ylabel("MTTR (s)")
     ax.set_xlim(-0.05, 1.05)
-    ax.set_title("Trade-off at the live thresholds (defined points only)", fontsize=9, color=INK, loc="left")
+    ax.set_ylim(bottom=0)
+    ax.set_title(
+        "Proactive MTTR at live thresholds where an act came before the freeze (D340)",
+        fontsize=9,
+        color=INK,
+        loc="left",
+    )
     _style(ax)
+    ax.legend(fontsize=8, frameon=False, loc="center left")
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=110)
