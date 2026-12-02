@@ -731,3 +731,19 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     6. kubectl get pods -A -o wide | head -40
 
     30.3 If 30.2.5 and 30.2.6 succeed, carry on with Part C under correction 27 as written. If either is refused or unauthorized, stop, report 30.2 in full, and change nothing. Don't try another profile, don't run aws configure, and don't touch IAM or the kubeconfig.
+
+### 2 Dec 2026, Stop D rulings
+
+31. Correction 31 (Stop D rulings; p7-s7.md edits). Commit correction 30's text into Section 10 first, as sent in session 7.
+
+    31.1 Item 2 (no bound on a survived reference's crossing): plan 3.3 stands as written. Keep the flag past inj + 83.041 s and list every flagged crossing. No new bound.
+
+    31.2 Item 5 (a treat run's detection): an act causes the first promotion within 15 s after it unless the act came after the freeze and before the reactive promotion. A frozen leader can't run a scheduled switchover, so in that gap the act causes nothing. A treat run's detection is D301's first promotion that its act did not cause; if there is none, the run shows "no reactive detection". Report session 6's runs 5 and 11 and session 7's run 7 under this rule.
+
+    31.3 Item 7 (gate-refused crossing): count it as "crossed, refused" for the replay check, timed at the first skip_gate line. No MTTR or disruption. List it under overrides with the refusing gate.
+
+    31.4 Post-detection acts table (D335): add each act's own cost. Give the failed transfers sent from the act to the recovery after the act's promotion, by status code, and that promotion's disruption window, beside the run's reactive MTTR and disruption. Sessions 6 (run 5) and 7 (run 7).
+
+    31.5 p7-s7.md Section 10.3: the hold-off after a new timeline is a rejected alternative (frozen control plane; D335). List it as a limitation, not an open question. Amend and commit.
+
+    31.6 Session 8's Part B: run the cluster list under the lab profile as the scripts do (lab_guard; account 548075865520), and before eks-up.sh. Propose the exact command and its allow rule in your reply. Don't run it yet.
