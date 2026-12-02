@@ -193,3 +193,53 @@ def fault_end(scenario: str, inj: dict[str, Any], thaw_t_s: float | None):
     if end is None:
         return None, ["no scheduled fault duration"]
     return end, []
+
+
+def act_cost(run: Run, act_t_s: float, promotion_t_s: float) -> dict[str, Any]:
+    """P7 correction 31.4: a post-detection act's own cost.
+
+    The recovery is the wrapped end point for the promotion the act caused
+    (31.2): the done time of the first transfer ack sent after that
+    promotion's history row. The failed transfers are those sent from the
+    act to that recovery, by "http_status error_code" (cancelled at run end
+    excluded, as everywhere). The promotion's disruption window is the
+    wrapper's with the act as the anchor: from the last ack done before the
+    first failed transfer sent at or after the act, to the recovery, through
+    fault_timing.compute() unchanged. When the reactive outage had not
+    recovered by the act, the two windows overlap; the caller shows the
+    reactive end beside this one."""
+    ff = first_failed_transfer(run, act_t_s)
+    with open(run.run_dir / "manifest.json", encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    res: dict[str, Any] = {"act_t_s": act_t_s, "promotion_t_s": promotion_t_s}
+    sel_issue = {"freeze_before_t_s": act_t_s, "freeze_confirmed_t_s": promotion_t_s, "promotion_t_s": promotion_t_s}
+    ft_end = libs.fault_timing().compute(run.rows(), manifest, sel_issue, run.fault_kv)
+    end = (ft_end.get("selected") or {}).get("done_t_s")
+    res["recovery"] = ft_end.get("selected")
+    res["recovery_t_s"] = end
+    by: dict[str, int] = {}
+    n = 0
+    if end is not None:
+        for r in run.rows():
+            if r.get("op") != "transfer" or r.get("outcome") == "ack" or r.get("error_code") == "CancelledAtRunEnd":
+                continue
+            t = run.t_of_mono(r.get("sent_mono_ns"))
+            if t is not None and act_t_s <= t <= end:
+                k = f"{r.get('http_status')} {r.get('error_code')}"
+                by[k] = by.get(k, 0) + 1
+                n += 1
+    res["failed_sent_act_to_recovery"] = n
+    res["failed_by_code"] = dict(sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
+    if ff is None or end is None:
+        res.update(disruption_s=None, disruption_start=None)
+        return res
+    issue = {"freeze_before_t_s": ff["sent_t_s"], "freeze_confirmed_t_s": promotion_t_s, "promotion_t_s": promotion_t_s}
+    ft = libs.fault_timing().compute(run.rows(), manifest, issue, run.fault_kv)
+    res.update(
+        first_failed_sent_t_s=ff["sent_t_s"],
+        disruption_s=ft.get("disruption_s"),
+        disruption_start=ft.get("disruption_start"),
+        mttr_s=ft.get("mttr_s"),
+        status=ft.get("status"),
+    )
+    return res

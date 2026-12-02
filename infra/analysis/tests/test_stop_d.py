@@ -132,6 +132,7 @@ def live_run(theta, acts, det=None, freeze=None, inj=100.0, results=()):
         detection={"t_s": det, "source": "lock line (D301)"} if det is not None else None,
         detection_t_s=det,
         freeze_before_t_s=freeze,
+        treat_detection=None,
         acts=[x for x in lines if x.get("decision") == "act"],
         action_results=[x for x in lines if x.get("decision") == "action_result"],
         run=SimpleNamespace(lines=lines),
@@ -247,6 +248,7 @@ def s6(name: str) -> SimpleNamespace:
         inj_t_s=inj,
         detection=d["detection"],
         detection_t_s=det,
+        treat_detection=d.get("treat_detection"),
         trace=tr,
         excluded=None,
         acts=[x for x in lines if x.get("decision") == "act"],
@@ -420,3 +422,130 @@ def test_24_5_post_detection_history(s6_report):
     assert p["history_shows"].startswith("history row after the act names patroni-0")
     assert [h["new_leader"] for h in p["history_before_act"]] == ["patroni-2"]
     assert p["delete_http_status"] is None
+
+
+# ---------------------------------------------------------------- 5. correction 31
+from fyp_analysis.outcome import Lock, Row, treat_detection  # noqa: E402
+
+
+def test_31_2_act_before_freeze_causes_its_promotion():
+    rows = [Row(146.4, "patroni-2", 13)]
+    locks = [Lock(146.3, "patroni-2")]
+    td = treat_detection(125.0, "patroni-1", rows, locks, act_t_s=142.8, freeze_t_s=170.0)
+    assert td["caused_promotion"]["t_s"] == 146.4
+    assert td["detection"] is None and td["detection_note"] == "no reactive detection"
+
+
+def test_31_2_act_in_the_frozen_gap_causes_nothing():
+    """After the freeze and before the reactive promotion: a frozen leader
+    can't run the switchover, so the promotion 3 s later is reactive."""
+    rows = [Row(200.0, "patroni-0", 10)]
+    locks = [Lock(199.9, "patroni-0")]
+    td = treat_detection(130.0, "patroni-2", rows, locks, act_t_s=197.0, freeze_t_s=175.0)
+    assert td["caused_promotion"] is None and "frozen leader" in td["cause"]
+    assert td["detection"]["t_s"] == 199.9 and td["detection"]["source"] == "lock line (D301)"
+
+
+def test_31_2_act_after_the_reactive_promotion():
+    rows = [Row(199.063, "patroni-0", 10), Row(207.403, "patroni-1", 11)]
+    locks = [Lock(198.952, "patroni-0"), Lock(207.3, "patroni-1")]
+    td = treat_detection(132.0, "patroni-2", rows, locks, act_t_s=204.002, freeze_t_s=177.0)
+    assert td["caused_promotion"]["new_leader"] == "patroni-1"
+    assert td["detection"]["t_s"] == 198.952 and td["detection"]["member"] == "patroni-0"
+
+
+def test_31_2_promotion_more_than_15_s_after_the_act_is_not_caused():
+    rows = [Row(140.0, "patroni-0", 3)]
+    td = treat_detection(100.0, "patroni-1", rows, [], act_t_s=120.0, freeze_t_s=None)
+    assert td["caused_promotion"] is None
+    assert td["detection"]["t_s"] == 140.0 and td["detection"]["flags"]  # D301 fallback to the row
+
+
+def test_31_2_lock_line_of_the_caused_promotion_is_not_the_detection():
+    """A reactive promotion back to a member the act promoted earlier must
+    not take that earlier promotion's lock line."""
+    rows = [Row(110.0, "patroni-0", 3), Row(150.0, "patroni-2", 4), Row(170.0, "patroni-0", 5)]
+    locks = [Lock(109.9, "patroni-0"), Lock(169.8, "patroni-0")]
+    td = treat_detection(100.0, "patroni-1", rows, locks, act_t_s=106.0, freeze_t_s=None)
+    assert td["caused_promotion"]["t_s"] == 110.0
+    assert td["reactive_promotion"]["t_s"] == 150.0  # patroni-2: no lock line, the row
+    assert td["detection"]["t_s"] == 150.0 and td["detection"]["source"].startswith("history row")
+
+
+def skip_gate(seq, t_s, gate="replica_streaming", method="near"):
+    return {"seq": seq, "t_s": t_s, "t_s_method": method, "decision": "skip_gate", "gate": gate, "score": 0.6}
+
+
+def test_31_3_gate_refused_crossing():
+    lv = classify.live(live_run(0.5, [skip_gate(7, 130.0), skip_gate(8, 135.0)], det=160.0, freeze=150.0))
+    assert lv["crossed"] is True and lv["kind"] == "crossed, refused" and lv["act"] is None
+    assert lv["first_refused"]["seq"] == 7 and lv["first_refused"]["dt_inj_s"] == pytest.approx(30.0)
+    refs = [ref("a", "sc", "failed", ramp(n=20, rl_step=0.0006), det=200.0)]
+    ck = classify.check(lv, refs, classify.ref_cells(refs))
+    assert ck["live_kind"] == "crossed, refused" and ck["live_dt_s"] == pytest.approx(30.0)
+    assert "gate-refused crossing" in ck["why"]
+    # after detection, a refusal is not a crossing (D335 applied alike)
+    late = classify.live(live_run(0.5, [skip_gate(9, 170.0)], det=160.0))
+    assert late["crossed"] is False and late["kind"] is None
+
+
+def test_31_1_flagged_crossings_listed():
+    from fyp_analysis.report import flagged_crossings
+
+    ls = [line(i, 100.0 + i * 5, 0.002, 0.0275) for i in range(18)] + [line(18, 190.0, 0.012, 0.0275)]
+    r = ref("late", "slow-recovers", "survived", ls)
+    cells = classify.ref_cells([r])
+    (row,) = flagged_crossings([r], cells)
+    assert row["dt_s"] == pytest.approx(90.0) and row["cell"] == "FP"
+    assert row["theta_from"] == 0.01 and row["theta_to"] == 0.5  # 0.00 crosses at injection
+
+
+def test_31_2_s6_runs_5_and_11():
+    """p7-s6.md: run 5's reactive lock line at t_s 191.959 (patroni-2), the act's
+    own switchover TL 7 -> patroni-0 after it; run 11's act promoted
+    patroni-2 3.546 s later, and nothing else promoted."""
+    r5, r11 = s6("run5"), s6("run11")
+    td5 = r5.treat_detection
+    assert td5["detection"]["t_s"] == pytest.approx(191.959, abs=1e-3) and td5["detection"]["member"] == "patroni-2"
+    assert td5["caused_promotion"]["new_leader"] == "patroni-0" and td5["caused_promotion"]["tl"] == 7
+    td11 = r11.treat_detection
+    assert td11["detection"] is None and td11["detection_note"] == "no reactive detection"
+    assert td11["caused_promotion"]["t_s"] - td11["act_t_s"] == pytest.approx(3.546, abs=5e-4)
+    lv11 = classify.live(SimpleNamespace(**{**vars(r11), "detection": None, "detection_t_s": None}))
+    assert lv11["crossed"] is True and lv11["kind"] == "act"
+
+
+@pytest.fixture(scope="module")
+def s67_report():
+    from fyp_analysis.dataset import load_sessions
+    from fyp_analysis.report import report
+
+    if not (EVIDENCE / "matrix" / "p7-s7.jsonl").is_file():
+        pytest.skip("docs/evidence is git-ignored and session 7's matrix is absent here")
+    runs = load_sessions(EVIDENCE, ["p7-s6", "p7-s7"])
+    return report(runs, EVIDENCE, ["p7-s6", "p7-s7"])
+
+
+S7_RUN7 = "r-20261201T163649Z-7bab"
+
+
+def test_31_2_s7_run7(s67_report):
+    """p7-s7.md Section 6: lock line t_s 198.952 (patroni-0); the act's
+    switchover TL 11 -> patroni-1 at act + 3.401 s."""
+    (t,) = [x for x in s67_report["treat_detection"] if x["run_id"] == S7_RUN7]
+    assert t["detection"]["t_s"] == pytest.approx(198.952, abs=5e-4) and t["detection"]["member"] == "patroni-0"
+    assert t["caused_promotion"]["tl"] == 11 and t["caused_promotion"]["t_s"] - t["act_t_s"] == pytest.approx(
+        3.401, abs=5e-4
+    )
+    assert t["crossed"] is False
+
+
+def test_31_4_act_cost(s67_report):
+    rows = {p["run_id"]: p for p in s67_report["post_detection"]}
+    assert set(rows) == {R["run5"], S7_RUN7}
+    for p in rows.values():
+        c = p["act_cost"]
+        assert c["status"] == "OK" and c["recovery_t_s"] > c["promotion_t_s"] > c["act_t_s"]
+        assert c["failed_sent_act_to_recovery"] == sum(c["failed_by_code"].values()) > 0
+        assert 0 < c["disruption_s"] < p["disruption_s"]
+        assert p["reactive_end_t_s"] < c["act_t_s"]  # the reactive outage had recovered: no overlap

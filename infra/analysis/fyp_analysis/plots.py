@@ -73,10 +73,13 @@ def _marks(info: RunInfo) -> list[tuple[float, str, str, str]]:
     if pr is not None:
         out.append((pr, "promotion (history row)", MAGENTA, ":"))
     if info.detection_t_s is not None:
-        # On a treat run the first promotion is usually the act's own
-        # switchover: its lock line is D301's rule applied, not a reactive detection.
-        lab = "detection (D301)" if info.arm == "ref" else "first promotion's lock line (D301 rule)"
+        # A treat run's detection is correction 31.2's: D301 on the first
+        # promotion its act did not cause.
+        lab = "detection (D301)" if info.arm == "ref" else "reactive detection (D301, 31.2)"
         out.append((info.detection_t_s, lab, RED, "-."))
+    cp = (info.treat_detection or {}).get("caused_promotion") if info.arm == "treat" else None
+    if cp is not None and cp["t_s"] != pr:
+        out.append((cp["t_s"], "promotion the act caused (31.2)", MAGENTA, (0, (1, 3))))
     return out
 
 

@@ -14,8 +14,18 @@ cell and its replay check only if it comes before the run's own detection
 (D301; outcome.py keeps it as detection_if_read_as_reference). An act after
 detection makes the run "not crossed", and the act goes in the
 post-detection table. An act between the freeze and detection counts as
-crossed, with its action_result beside it. A gate-refused crossing
-(skip_gate) is reported against the replay; it is not an act.
+crossed, with its action_result beside it. A treat run's detection is
+correction 31.2's: D301 on the first promotion its act did not cause
+(outcome.treat_detection); with none, "no reactive detection", and an act
+counts.
+
+A gate-refused crossing (skip_gate, correction 31.3): with no counted act,
+the run is "crossed, refused" for the replay check, timed at its first
+near-placed skip_gate line before detection. It has no MTTR or disruption
+(it is not an act) and is listed under overrides with the refusing gate.
+Decision taken alone: a run whose counted act came after an earlier
+skip_gate keeps the act's time (D335's "first act line") and the earlier
+refusal is listed under overrides.
 
 Replay check (plan 3.3), against the same scenario's counted references at
 the live run's θ: the majority cell (crossed or not). D337: an even split is
@@ -32,7 +42,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from . import replay
+from . import metrics, replay
 from .dataset import RunInfo
 
 WIDEN_S = 5.0  # one evaluation
@@ -86,20 +96,48 @@ def live(r: RunInfo) -> dict[str, Any]:
     det = r.detection_t_s
     first = r.acts[0] if r.acts else None
     gate_refused = [
-        {"seq": x["seq"], "t_s": x.get("t_s"), "gate": x.get("gate"), "score": x.get("score")}
+        {
+            "seq": x["seq"],
+            "t_s": x.get("t_s"),
+            "method": x.get("t_s_method"),
+            "gate": x.get("gate"),
+            "score": x.get("score"),
+        }
         for x in r.run.lines
         if x.get("decision") == "skip_gate"
     ]
+    td = r.treat_detection or {}
     res: dict[str, Any] = {
         "run_id": r.run_id,
         "scenario": r.scenario,
         "theta": r.theta,
         "inj_t_s": inj,
         "detection": r.detection,
+        "detection_note": td.get("detection_note"),
+        "act_cause": td.get("cause"),
+        "caused_promotion": td.get("caused_promotion"),
         "gate_refused": gate_refused,
         "acts": len(r.acts),
+        "kind": None,
     }
+    # 31.3: the first near-placed skip_gate before detection.
+    refused = next(
+        (g for g in gate_refused if g["method"] == "near" and g["t_s"] is not None and (det is None or g["t_s"] < det)),
+        None,
+    )
+    res["first_refused"] = (
+        None if refused is None else {**refused, "dt_inj_s": refused["t_s"] - inj if inj is not None else None}
+    )
     if first is None:
+        if refused is not None:
+            res.update(
+                crossed=True,
+                kind="crossed, refused",
+                act=None,
+                why=f"no act; gate-refused crossing at inj + {res['first_refused']['dt_inj_s']:.3f} s "
+                f"(gate {refused['gate']}): crossed, refused (31.3)",
+            )
+            return res
         res.update(crossed=False, act=None, why="no act line")
         return res
     act_t = first.get("t_s")
@@ -129,10 +167,21 @@ def live(r: RunInfo) -> dict[str, Any]:
         res.update(crossed=None, why="act line placed by the anchor: not judged (rule 6.2)")
         return res
     if det is not None and act_t >= det:
+        if refused is not None:
+            res.update(
+                crossed=True,
+                kind="crossed, refused",
+                post_detection=True,
+                why=f"act {act_t - det:+.3f} s after detection (D335); gate-refused crossing before it at inj + "
+                f"{res['first_refused']['dt_inj_s']:.3f} s (gate {refused['gate']}): crossed, refused (31.3)",
+            )
+            return res
         res.update(crossed=False, post_detection=True, why=f"act {act_t - det:+.3f} s after detection (D335)")
         return res
-    res.update(crossed=True, post_detection=False)
-    if r.freeze_before_t_s is not None and act_t >= r.freeze_before_t_s:
+    res.update(crossed=True, post_detection=False, kind="act")
+    if det is None:
+        res["why"] = "act; no reactive detection (31.2)"
+    elif r.freeze_before_t_s is not None and act_t >= r.freeze_before_t_s:
         res["why"] = "act between the freeze and detection: counts as crossed (D335)"
     else:
         res["why"] = "act before detection"
@@ -189,12 +238,25 @@ def post_detection_row(r: RunInfo, lv: dict[str, Any]) -> dict[str, Any]:
         "history_after_act": after,
         "history_shows": shows,
         "delete_http_status": (cancel or {}).get("http_status") if cancel else None,
+        "act_cost": act_cost(r, act_t, (r.treat_detection or {}).get("caused_promotion")),
+        "reactive_mttr_s": m.get("mttr_s"),
+        "reactive_end_t_s": (m.get("end") or {}).get("done_t_s"),
         "non_acknowledged_transfers": (r.row_ids or {}).get("sent_not_acked"),
         "failed_by_code": r.failed_by_code,
         "disruption_s": m.get("disruption_s"),
         "disruption_start_t_s": (m.get("disruption_start") or {}).get("done_t_s"),
         "disruption_end_t_s": (m.get("end") or {}).get("done_t_s"),
     }
+
+
+def act_cost(r: RunInfo, act_t: float | None, caused: dict[str, Any] | None) -> dict[str, Any]:
+    """Correction 31.4: a post-detection act's own cost, from the act to the
+    recovery after the promotion it caused (31.2)."""
+    if act_t is None:
+        return {"why": "act not placed"}
+    if caused is None:
+        return {"why": "the act caused no promotion (31.2): no recovery to end its cost"}
+    return metrics.act_cost(r.run, act_t, caused["t_s"])
 
 
 def check(lv: dict[str, Any], scenario_refs: list[RunInfo], cells: dict[str, dict[float, dict[str, Any]]]) -> dict:
@@ -214,7 +276,14 @@ def check(lv: dict[str, Any], scenario_refs: list[RunInfo], cells: dict[str, dic
         "crossed": n_c,
         "not_crossed": n_n,
         "live_crossed": lv["crossed"],
-        "live_dt_s": (lv.get("act") or {}).get("dt_inj_s") if lv["crossed"] else None,
+        "live_kind": lv.get("kind"),
+        "live_dt_s": (
+            (lv.get("first_refused") or {}).get("dt_inj_s")
+            if lv.get("kind") == "crossed, refused"
+            else (lv.get("act") or {}).get("dt_inj_s")
+        )
+        if lv["crossed"]
+        else None,
     }
     if not rows:
         res.update(result="no references", majority=None)
@@ -239,10 +308,11 @@ def check(lv: dict[str, Any], scenario_refs: list[RunInfo], cells: dict[str, dic
         hi = max(x["crossing"]["dt_s"] for x in crossed) + WIDEN_S
         res["window_s"] = [lo, hi]
         dt = res["live_dt_s"]
+        what = "gate-refused crossing" if lv.get("kind") == "crossed, refused" else "act"
         if not (lo <= dt <= hi):
-            res.update(result="fail", why=f"live act at inj + {dt:.3f} s, outside [{lo:.3f}, {hi:.3f}]")
+            res.update(result="fail", why=f"live {what} at inj + {dt:.3f} s, outside [{lo:.3f}, {hi:.3f}]")
             return res
-        res.update(result="pass", why=f"live act at inj + {dt:.3f} s, inside [{lo:.3f}, {hi:.3f}]")
+        res.update(result="pass", why=f"live {what} at inj + {dt:.3f} s, inside [{lo:.3f}, {hi:.3f}]")
         return res
     res.update(result="pass", why="live not crossed, majority not crossed")
     return res

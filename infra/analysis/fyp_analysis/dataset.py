@@ -70,8 +70,17 @@ class RunInfo:
 
     @property
     def detection(self) -> dict[str, Any] | None:
+        """A reference's D301 detection. A treat run's is correction 31.2's:
+        D301 on the first promotion its act did not cause, None for "no
+        reactive detection"."""
         o = self.analysis.get("outcome") or {}
+        if "treat_detection" in o:
+            return o["treat_detection"].get("detection")
         return o.get("detection") or o.get("detection_if_read_as_reference")
+
+    @property
+    def treat_detection(self) -> dict[str, Any] | None:
+        return (self.analysis.get("outcome") or {}).get("treat_detection")
 
     @property
     def detection_t_s(self) -> float | None:

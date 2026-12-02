@@ -46,6 +46,7 @@ from .load import Run
 
 WINDOW_S = 83.041  # D254
 DETECTION_AFTER_ROW_S = 5.0  # a lock line more than this after the row is not that promotion's
+CAUSE_WINDOW_S = 15.0  # 31.2: an act causes the first promotion within this after it (the confirm window)
 CANCELLED = "CancelledAtRunEnd"
 
 
@@ -164,32 +165,7 @@ def decide(
             reason=f"history row at t_s {p.t_s:.3f} (injection + {p.t_s - lo:.3f} s) promotes "
             f"{p.new_leader}, not {leader_at_injection}",
         )
-        det = None
-        for lk in sorted(locks, key=lambda x: x.t_s):
-            why = None
-            if lk.t_s < lo:
-                why = "before injection"
-            elif lk.member != p.new_leader:
-                why = "not the promoted member" + (
-                    " (the leader at injection)" if lk.member == leader_at_injection else ""
-                )
-            elif lk.t_s > p.t_s + DETECTION_AFTER_ROW_S:
-                why = f"more than {DETECTION_AFTER_ROW_S} s after the history row"
-            elif not lk.judged:
-                why = "placed by the anchor (rule 6.2)"
-            if why:
-                res["ignored_lock_lines"].append({"t_s": lk.t_s, "member": lk.member, "why": why})
-            elif det is None:
-                det = lk
-        if det is not None:
-            res["detection"] = {"t_s": det.t_s, "source": "lock line (D301)", "member": det.member, "flags": []}
-        else:
-            res["detection"] = {
-                "t_s": p.t_s,
-                "source": "history row (no lock line; D301 fallback)",
-                "member": p.new_leader,
-                "flags": ["no lock line from the promoted member after injection"],
-            }
+        res["detection"] = d301_detection(p, locks, lo, leader_at_injection, res["ignored_lock_lines"])
         return res
     res.update(promoted_member=None, promotion_t_s=None, detection=None)
     if not guard:
@@ -210,6 +186,96 @@ def decide(
             outcome="mis-sized",
             reason=f"no promotion of another member in the window; {failed_in} failed transfers > floor {floor}",
         )
+    return res
+
+
+def d301_detection(
+    p: Row, locks: list[Lock], lo: float, leader_at_injection: str, ignored: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """D301 for one promotion p: the first lock line from p's member at or
+    after lo and not more than DETECTION_AFTER_ROW_S after p's row; else the
+    row itself, flagged. Lock lines passed over go in ignored."""
+    det = None
+    for lk in sorted(locks, key=lambda x: x.t_s):
+        why = None
+        if lk.t_s < lo:
+            why = "before injection"
+        elif lk.member != p.new_leader:
+            why = "not the promoted member" + (" (the leader at injection)" if lk.member == leader_at_injection else "")
+        elif lk.t_s > p.t_s + DETECTION_AFTER_ROW_S:
+            why = f"more than {DETECTION_AFTER_ROW_S} s after the history row"
+        elif not lk.judged:
+            why = "placed by the anchor (rule 6.2)"
+        if why:
+            if ignored is not None:
+                ignored.append({"t_s": lk.t_s, "member": lk.member, "why": why})
+        elif det is None:
+            det = lk
+    if det is not None:
+        return {"t_s": det.t_s, "source": "lock line (D301)", "member": det.member, "flags": []}
+    return {
+        "t_s": p.t_s,
+        "source": "history row (no lock line; D301 fallback)",
+        "member": p.new_leader,
+        "flags": ["no lock line from the promoted member after injection"],
+    }
+
+
+def treat_detection(
+    inj_t_s: float,
+    leader_at_injection: str,
+    rows: list[Row],
+    locks: list[Lock],
+    act_t_s: float | None,
+    freeze_t_s: float | None,
+    window_s: float = WINDOW_S,
+) -> dict[str, Any]:
+    """A treat run's detection (P7 correction 31.2, ruling on p7-d.md item 5).
+
+    The promotions are D301's: history rows in [injection, injection +
+    window] naming a member other than the leader at injection. The act
+    causes the first of them within CAUSE_WINDOW_S after it, unless the act
+    came after the freeze and before the reactive promotion (the first
+    promotion at or after the freeze): a frozen leader can't run a scheduled
+    switchover, so in that gap the act causes nothing. The run's detection is
+    D301 applied to the first promotion the act did not cause; with none,
+    "no reactive detection" (detection None). Pure; the tests call it."""
+    lo, hi = inj_t_s, inj_t_s + window_s
+    promos = sorted((r for r in rows if r.new_leader != leader_at_injection and lo <= r.t_s <= hi), key=lambda r: r.t_s)
+    res: dict[str, Any] = {
+        "promotions": [{"t_s": r.t_s, "new_leader": r.new_leader, "tl": r.tl} for r in promos],
+        "act_t_s": act_t_s,
+        "caused_promotion": None,
+    }
+    caused = None
+    if act_t_s is None:
+        res["cause"] = "no act"
+    elif freeze_t_s is not None and act_t_s >= freeze_t_s and not any(freeze_t_s <= r.t_s < act_t_s for r in promos):
+        res["cause"] = (
+            "act after the freeze and before the reactive promotion: a frozen leader can't run a scheduled "
+            "switchover, so the act causes nothing (31.2)"
+        )
+    else:
+        caused = next((r for r in promos if act_t_s < r.t_s <= act_t_s + CAUSE_WINDOW_S), None)
+        res["cause"] = (
+            f"the act caused the first promotion within {CAUSE_WINDOW_S:.0f} s after it "
+            f"(t_s {caused.t_s:.3f}, act + {caused.t_s - act_t_s:.3f} s) (31.2)"
+            if caused
+            else f"no promotion within {CAUSE_WINDOW_S:.0f} s after the act (31.2)"
+        )
+    if caused is not None:
+        res["caused_promotion"] = {"t_s": caused.t_s, "new_leader": caused.new_leader, "tl": caused.tl}
+    reactive = [r for r in promos if r is not caused]
+    if not reactive:
+        res.update(detection=None, reactive_promotion=None, detection_note="no reactive detection")
+        return res
+    p = reactive[0]
+    # A lock line before the previous promotion belongs to that one, not to p.
+    prev = [r.t_s for r in promos if r.t_s < p.t_s]
+    floor = max(prev) if prev else lo
+    res["reactive_promotion"] = {"t_s": p.t_s, "new_leader": p.new_leader, "tl": p.tl}
+    res["detection"] = d301_detection(p, locks, floor, leader_at_injection)
+    res["detection_note"] = "D301 on the first promotion the act did not cause (31.2)"
     return res
 
 
@@ -295,9 +361,33 @@ def outcome(
         # the disruption window at it); outcome and detection do not.
         # D335 (P7 correction 23.3a): a live act counts only before the run's
         # own detection (D301), so that detection is kept under its own name.
+        # P7 correction 31.2 rules what that detection is: D301 on the
+        # first promotion the act did not cause.
+        acts = [x for x in run.lines if x.get("decision") == "act"]
+        act = acts[0] if acts else None
+        fz = run.freeze.get("freeze_before")
+        if act is not None and act.get("t_s_method") != "near":
+            td: dict[str, Any] = {
+                "detection": None,
+                "act_t_s": act.get("t_s"),
+                "caused_promotion": None,
+                "cause": "act line placed by the anchor: not judged (rule 6.2)",
+                "detection_note": "not judged",
+            }
+        else:
+            td = treat_detection(
+                inj.t_s,
+                leader,
+                rows,
+                locks,
+                act.get("t_s") if act else None,
+                fz.t_s if fz else None,
+                window_s,
+            )
         res.update(
             outcome=None,
             detection=None,
+            treat_detection=td,
             d300_if_read_as_reference=res["outcome"],
             detection_if_read_as_reference=res.get("detection"),
             reason="treatment run: D300's outcome is for reference runs only (plan 3.2); "

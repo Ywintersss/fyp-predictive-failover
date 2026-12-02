@@ -47,6 +47,7 @@ def main() -> None:
             "injection": {k: inj.get(k) for k in ("t_s", "source", "method", "judged", "duration_s", "fault_end_t_s")},
             "outcome": r.outcome,
             "detection": r.detection,
+            "treat_detection": r.treat_detection,
             "promotion_t_s": o.get("promotion_t_s"),
             "freeze_before_t_s": r.freeze_before_t_s,
             "thaw_t_s": r.thaw_t_s,

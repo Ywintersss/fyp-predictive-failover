@@ -1,7 +1,8 @@
 """Stop D's full checks over docs/evidence (P7 correction 23.7).
 
 Runs the whole path (dataset.load_sessions -> report.report) on session 6's
-matrix and checks what p7-s6.md implies. A disagreement is printed as DIFFERS
+matrix and checks what p7-s6.md implies; then, over sessions 6 and 7,
+correction 31's rulings against p7-s6.md and p7-s7.md. A disagreement is printed as DIFFERS
 with both sides; nothing is bent to match. Exit 0 when every check passes or
 is a documented difference (see p7-d.md); 1 otherwise.
 
@@ -31,6 +32,7 @@ R = {
     10: "r-20261201T113604Z-977d",
     11: "r-20261201T114751Z-421c",
 }
+S7_RUN7 = "r-20261201T163649Z-7bab"  # p7-s7.md run 7 (slow-then-crash treat 0.50)
 # Correction 23.7's runs 3 and 9 "FN at every θ": the code gives TP at θ 0.00
 # (D261: score >= θ, and every scored line has score >= 0). Documented in
 # p7-d.md; the check below asserts what the definition gives.
@@ -114,6 +116,61 @@ def main(argv: list[str] | None = None) -> int:
         all(rid in fps and abs(fps[rid]["crossing_minus_fault_end_s"] - 3.3) < 0.1 for rid in (R[4], R[8])),
         ", ".join(f"{rid[-4:]} {fps[rid]['crossing_minus_fault_end_s']:+.3f} s" for rid in (R[4], R[8]) if rid in fps),
     )
+
+    # Correction 31 over sessions 6 and 7, against p7-s6.md and p7-s7.md.
+    if (ev / "matrix" / "p7-s7.jsonl").is_file():
+        runs67 = load_sessions(ev, ["p7-s6", "p7-s7"])
+        rep67 = report(runs67, ev, ["p7-s6", "p7-s7"])
+        td = {t["run_id"]: t for t in rep67["treat_detection"]}
+        t5, t11, t7 = td[R[5]], td[R[11]], td[S7_RUN7]
+        chk(
+            "31.2 s6 run 5: detection the reactive lock line t_s 191.959 (patroni-2); act caused TL 7 -> patroni-0",
+            abs(t5["detection"]["t_s"] - 191.959) < 1e-3
+            and t5["detection"]["member"] == "patroni-2"
+            and (t5["caused_promotion"] or {}).get("tl") == 7
+            and t5["caused_promotion"]["new_leader"] == "patroni-0"
+            and t5["crossed"] is False,
+            f"detection {t5['detection']}; caused {t5['caused_promotion']}; {t5['why']}",
+        )
+        chk(
+            "31.2 s6 run 11: act caused the promotion 3.546 s later; no reactive detection; crossed",
+            t11["detection"] is None
+            and abs(t11["caused_promotion"]["t_s"] - t11["act_t_s"] - 3.546) < 5e-4
+            and t11["crossed"] is True,
+            f"{t11['detection_note']}; {t11['cause']}; {t11['why']}",
+        )
+        chk(
+            "31.2 s7 run 7: detection lock line t_s 198.952 (patroni-0); act caused TL 11 -> patroni-1, act + 3.401 s",
+            abs(t7["detection"]["t_s"] - 198.952) < 5e-4
+            and t7["detection"]["member"] == "patroni-0"
+            and t7["caused_promotion"]["tl"] == 11
+            and abs(t7["caused_promotion"]["t_s"] - t7["act_t_s"] - 3.401) < 5e-4
+            and t7["crossed"] is False,
+            f"detection {t7['detection']['t_s']:.3f}; caused {t7['caused_promotion']}; {t7['why']}",
+        )
+        pd = {p["run_id"]: p for p in rep67["post_detection"]}
+        chk(
+            "31.4 act cost given for s6 run 5 and s7 run 7, recovery after the caused promotion, no overlap",
+            set(pd) == {R[5], S7_RUN7}
+            and all(
+                p["act_cost"].get("status") == "OK" and p["reactive_end_t_s"] < p["act_cost"]["act_t_s"]
+                for p in pd.values()
+            ),
+            "; ".join(
+                f"{rid[-4:]} {p['act_cost'].get('failed_sent_act_to_recovery')} failed, "
+                f"disruption {p['act_cost'].get('disruption_s'):.3f} s"
+                for rid, p in pd.items()
+            ),
+        )
+        refused = [lv for lv in rep67["per_theta"]["0.25"]["live"] if lv.get("kind") == "crossed, refused"]
+        gates = sum(len(lv["gate_refused"]) for pt in rep67["per_theta"].values() for lv in pt["live"])
+        chk("31.3 gate-refused crossings in sessions 6 and 7", True, f"{gates} skip_gate lines; {len(refused)} refused")
+        chk(
+            "31.1 flagged crossings listed",
+            True,
+            f"{len(rep67['flagged_crossings'])}: "
+            + ", ".join(f"{x['run_id'][-4:]} +{x['dt_s']:.3f} s" for x in rep67["flagged_crossings"]),
+        )
 
     fail = 0
     for name, ok, detail in res:

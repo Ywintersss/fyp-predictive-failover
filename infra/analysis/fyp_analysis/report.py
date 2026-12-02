@@ -26,6 +26,22 @@ Rulings applied (correction 24):
   The reference arm is the failed references' own MTTR.
 - D341: a slow-recovers fault ends at injection + the scheduled duration,
   listed once under analysis overrides with its precision.
+
+Rulings applied (correction 31):
+- 31.1: plan 3.3 as written, no upper bound on a survived reference's
+  crossing; a crossing after inj + 83.041 s keeps its flag, and every
+  flagged crossing is listed (one line per reference and crossing, with the
+  θ range it holds over).
+- 31.2: a treat run's detection is D301 on the first promotion its act did
+  not cause (outcome.treat_detection), or "no reactive detection"; a table
+  per treat run shows the promotions, the one the act caused and why.
+- 31.3: a gate-refused crossing is "crossed, refused" for the replay check,
+  with no MTTR or disruption (D340 counts acts only), listed under overrides
+  with the refusing gate.
+- 31.4: the post-detection acts table carries each act's own cost (failed
+  transfers sent from the act to the recovery after the promotion it caused,
+  by status code; that promotion's disruption window) beside the run's
+  reactive MTTR and disruption.
 """
 
 from __future__ import annotations
@@ -121,7 +137,7 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
         live_at = [lv for lv in lives.values() if round(lv["theta"], 2) == th]
         promo_minus_act = []
         for lv in live_at:
-            if lv.get("crossed") and lv.get("act"):
+            if lv.get("crossed") and lv.get("kind") == "act":
                 pr = (by_id[lv["run_id"]].analysis.get("outcome") or {}).get("promotion_t_s")
                 if pr is not None:
                     promo_minus_act.append({"run_id": lv["run_id"], "promotion_minus_act_s": pr - lv["act"]["t_s"]})
@@ -136,6 +152,7 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
                 for lv in live_at
                 if lv["scenario"] == sc
                 and lv.get("crossed")
+                and lv.get("kind") == "act"  # 31.3: a refused crossing has no MTTR
                 and (lv["act"].get("dt_freeze_s") is None or lv["act"]["dt_freeze_s"] < 0)
             ]
             arms[sc] = {
@@ -262,6 +279,8 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
         "per_theta": per_theta,
         "curve": curve,
         "post_detection": ev["post_detection"],
+        "treat_detection": treat_detection_rows(runs, lives),
+        "flagged_crossings": flagged_crossings(cref, cells),
         "validation": ev["validation"],
         "checks": ev["checks"],
         "live_wins": ev["live_wins"],
@@ -273,6 +292,72 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
             {"run_id": r.run_id, "scenario": r.scenario, "arm": r.arm, "why": r.excluded} for r in runs if r.excluded
         ],
     }
+
+
+def treat_detection_rows(runs: list[RunInfo], lives: dict[str, Any]) -> list[dict[str, Any]]:
+    """Correction 31.2, per treat run: the promotions, the one its act caused,
+    and the detection that follows."""
+    out = []
+    for r in runs:
+        if r.arm != "treat" or r.run_id not in lives:
+            continue
+        td = r.treat_detection or {}
+        lv = lives[r.run_id]
+        act = lv.get("act") or {}
+        out.append(
+            {
+                "session": r.session,
+                "run_id": r.run_id,
+                "scenario": r.scenario,
+                "theta": r.theta,
+                "inj_t_s": r.inj_t_s,
+                "freeze_before_t_s": r.freeze_before_t_s,
+                "act_t_s": act.get("t_s"),
+                "promotions": td.get("promotions") or [],
+                "caused_promotion": td.get("caused_promotion"),
+                "cause": td.get("cause"),
+                "detection": td.get("detection"),
+                "detection_note": td.get("detection_note"),
+                "old_detection_if_read_as_reference": (r.analysis.get("outcome") or {}).get(
+                    "detection_if_read_as_reference"
+                ),
+                "crossed": lv.get("crossed"),
+                "kind": lv.get("kind"),
+                "why": lv.get("why"),
+            }
+        )
+    return out
+
+
+def flagged_crossings(cref: list[RunInfo], cells: dict[str, dict[float, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Correction 31.1: every replayed crossing flagged after inj + 83.041 s,
+    one line per reference and crossing, with the θ range it holds over."""
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    for r in cref:
+        for th, c in cells[r.run_id].items():
+            cr = c["crossing"]
+            if not cr or not cr["flags"]:
+                continue
+            k = (r.run_id, cr["seq"])
+            row = out.setdefault(
+                k,
+                {
+                    "run_id": r.run_id,
+                    "scenario": r.scenario,
+                    "outcome": r.outcome,
+                    "cell": c["cell"],
+                    "seq": cr["seq"],
+                    "t_s": cr["t_s"],
+                    "dt_s": cr["dt_s"],
+                    "score": cr["score"],
+                    "thetas": [],
+                    "flags": cr["flags"],
+                },
+            )
+            row["thetas"].append(th)
+    for row in out.values():
+        row["theta_from"], row["theta_to"] = min(row["thetas"]), max(row["thetas"])
+    return sorted(out.values(), key=lambda x: (x["run_id"], x["dt_s"]))
 
 
 def pre_fault_max(refs: list[RunInfo]) -> dict[str, Any] | None:
@@ -365,13 +450,39 @@ def overrides(
             f"act {p['act_minus_detection_s']:+.3f} s after detection at {p['theta']:.2f}: not crossed",
             "D335",
         )
+    for rid, lv in ev["live"].items():
+        if lv.get("detection_note") == "no reactive detection":
+            add(rid, f"treat {lv['theta']:.2f}: no reactive detection; {lv.get('act_cause')}", "correction 31.2")
+        elif lv.get("detection_note") and lv.get("caused_promotion"):
+            add(
+                rid,
+                f"treat {lv['theta']:.2f}: detection on the first promotion the act did not cause; {lv.get('act_cause')}",
+                "correction 31.2",
+            )
+        elif lv.get("act") and lv.get("act_cause") and "frozen leader" in lv["act_cause"]:
+            add(rid, f"treat {lv['theta']:.2f}: {lv['act_cause']}", "correction 31.2")
+        fr = lv.get("first_refused")
+        if fr and lv.get("kind") == "crossed, refused":
+            add(
+                rid,
+                f"gate-refused crossing at {lv['theta']:.2f}, inj + {fr['dt_inj_s']:.3f} s (seq {fr['seq']}, "
+                f"refusing gate {fr['gate']}): crossed, refused; no MTTR or disruption",
+                "correction 31.3",
+            )
+        elif fr:
+            add(
+                rid,
+                f"gate-refused crossing at {lv['theta']:.2f}, inj + {fr['dt_inj_s']:.3f} s (seq {fr['seq']}, "
+                f"refusing gate {fr['gate']}) before the counted act; the check keeps the act's time",
+                "correction 31.3 (decision taken alone)",
+            )
     for th, pt in per_theta.items():
         for fp in pt["fps"]:
             for f in fp["fault_end_flags"]:
                 add(fp["run_id"], f"at {th}: {f}", "D341")
         for x in pt["tps"] + pt["fps"]:
             for f in x["flags"]:
-                add(x["run_id"], f"at {th}: crossing {f}", "replay, no upper bound (decision taken alone)")
+                add(x["run_id"], f"at {th}: crossing {f}", "plan 3.3 as written, no upper bound (correction 31.1)")
     # one line per (run, rule, what)
     seen, uniq = set(), []
     for o in out:
@@ -420,7 +531,7 @@ def markdown(rep: dict[str, Any]) -> str:
             f"| {r['session']} | `{r['run_id']}` | {r['scenario']} | {r['arm']} | {r['theta']:.2f} | {r['status']} | "
             f"{_f(r['outcome'])} | {'PASS' if r['valid'] else 'FAIL' if r['valid'] is False else '–'} | "
             f"{tg.get('pod')} ({tg.get('zone')}) | {(inj.get('source') or '–').split(' (')[0]} | "
-            f"{(d.get('source') or '–').split(' (')[0] if d else '–'} | {_f(r['excluded'])} |"
+            f"{(d.get('source') or '–').split(' (')[0] if d else ('no reactive detection' if r['arm'] == 'treat' else '–')} | {_f(r['excluded'])} |"
         )
     a("")
     a(
@@ -563,7 +674,7 @@ def markdown(rep: dict[str, Any]) -> str:
     else:
         a(
             "| run_id | θ | Act − injection | − freeze | − detection | Score | Norms | Gates; latched | Sent (http) | "
-            "action_result (new leader) | What the history rows show (24.5) | DELETE status | Non-acked transfers | Disruption window |"
+            "action_result (new leader) | What the history rows show (24.5) | DELETE status | Non-acked transfers (run) | Disruption window (run) |"
         )
         a("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for p in rep["post_detection"]:
@@ -580,7 +691,65 @@ def markdown(rep: dict[str, Any]) -> str:
             f"{p['non_acknowledged_transfers']} ({', '.join(f'{k} × {n}' for k, n in p['failed_by_code'].items())}) | "
             f"{_f(p['disruption_s'])} s (t_s {_f(p['disruption_start_t_s'])} to {_f(p['disruption_end_t_s'])}) |"
         )
+    if rep["post_detection"]:
+        a("\n**Each act's own cost (correction 31.4)**, beside the run's reactive MTTR and disruption:\n")
+        a(
+            "| run_id | θ | Act t_s | Promotion it caused (31.2) | Recovery after it (t_s) | Failed transfers sent act → recovery, by code | "
+            "That promotion's disruption window | Reactive MTTR | Reactive disruption (recovery t_s) |"
+        )
+        a("|---|---|---|---|---|---|---|---|---|")
+        for p in rep["post_detection"]:
+            c = p.get("act_cost") or {}
+            cp = c.get("promotion_t_s")
+            ds = (c.get("disruption_start") or {}).get("done_t_s")
+            codes = ", ".join(f"{k} × {n}" for k, n in (c.get("failed_by_code") or {}).items()) or "none"
+            a(
+                f"| `{p['run_id']}` | {p['theta']:.2f} | {_f(c.get('act_t_s'))} | "
+                + (f"t_s {cp:.3f} (act + {cp - c['act_t_s']:.3f} s)" if cp is not None else _f(c.get("why")))
+                + f" | {_f(c.get('recovery_t_s'))} | **{_f(c.get('failed_sent_act_to_recovery'))}** ({codes}) | "
+                f"**{_f(c.get('disruption_s'))} s** (t_s {_f(ds)} to {_f(c.get('recovery_t_s'))}) | "
+                f"{_f(p.get('reactive_mttr_s'))} s | {_f(p['disruption_s'])} s ({_f(p.get('reactive_end_t_s'))}) |"
+            )
     a("")
+
+    a("### Treat runs' detection (correction 31.2)\n")
+    a(
+        "An act causes the first promotion within 15 s after it, unless it came after the freeze and before the "
+        "reactive promotion. Detection is D301 on the first promotion the act did not cause.\n"
+    )
+    a(
+        "| Session | run_id | Scenario | θ | Act (inj +) | Freeze (inj +) | Promotions (t_s, new leader) | Caused by the act | Detection | Live cell |"
+    )
+    a("|---|---|---|---|---|---|---|---|---|---|")
+    for t in rep["treat_detection"]:
+        inj = t["inj_t_s"] or 0.0
+        pr = "; ".join(f"{x['t_s']:.3f} TL {x['tl']} → {x['new_leader']}" for x in t["promotions"]) or "none"
+        cp = t["caused_promotion"]
+        d = t["detection"]
+        a(
+            f"| {t['session']} | `{t['run_id']}` | {t['scenario']} | {t['theta']:.2f} | "
+            f"{_f(None if t['act_t_s'] is None else t['act_t_s'] - inj)} | "
+            f"{_f(None if t['freeze_before_t_s'] is None else t['freeze_before_t_s'] - inj)} | {pr} | "
+            + (f"{cp['t_s']:.3f} → {cp['new_leader']}" if cp else "none")
+            + f" ({t['cause']}) | "
+            + (f"{d['t_s']:.3f} ({d['source'].split(' (')[0]}, {d['member']})" if d else f"**{t['detection_note']}**")
+            + f" | {t['kind'] or ('not crossed' if t['crossed'] is False else _f(t['crossed']))}: {t['why']} |"
+        )
+    a("")
+
+    a("### Crossings after the 83.041 s window (correction 31.1)\n")
+    a("Plan 3.3 as written: no upper bound on a survived reference's crossing. Every flagged crossing:\n")
+    if not rep["flagged_crossings"]:
+        a("None.\n")
+    else:
+        a("| run_id | Scenario | Cell | seq | Crossing (inj +) | Score | θ range |")
+        a("|---|---|---|---|---|---|---|")
+        for x in rep["flagged_crossings"]:
+            a(
+                f"| `{x['run_id']}` | {x['scenario']} | {x['cell']} | {x['seq']} | {x['dt_s']:.3f} s | {x['score']:.4f} | "
+                f"{x['theta_from']:.2f} to {x['theta_to']:.2f} ({len(x['thetas'])}) |"
+            )
+        a("")
 
     a("### Failed transfers by status code (item 140)\n")
     a(
