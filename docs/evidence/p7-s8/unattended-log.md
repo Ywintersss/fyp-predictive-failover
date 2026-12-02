@@ -1,0 +1,168 @@
+# EKS session 8, unattended log (2 Dec 2026; brief P7 corrections 32 to 36)
+
+- **E: 14:13Z** (22:13 MYT). From the user's "e is 4 hours, go", read at 10:13:02Z as 4 h from then (as session 7 read its remaining time). WSL clock checked against S3's Date header at 10:13:07Z (10:13:09 GMT): agrees.
+- **Hard stop (E − 20, 33.1): 13:53Z.**
+- **Safe-state deadline (E − 5, 33.1/34.3): 14:08Z.**
+- **R starting value (33.2): 18.5 min.**
+
+Times are UTC / MYT (UTC+8). Correction 14 applies as amended by 34.
+
+- 03:04Z — Part A started. PART A DONE b7aa878 (corrections 32 to 36 text 481f338; correction 32 code b7aa878).
+- 03:13:59Z — Part B route: two 2 MB range reads of the session 5 to 7 NOAA object (`noaa-goes16`, S3 us-east-1): 206, 2,097,152 B in 2.37 s and 2.51 s = **865 and 816 KB/s** (floor 100). eks-up.sh was already running (pid 60514).
+- 03:26:30Z — cold-start.txt: an eks-up.sh Ready line (apply-to-Ready 837.9 s). Not observed live: the user's next message came at about 10:13Z.
+- 10:00:20Z — cold-start.txt: a second eks-up.sh Ready line today (apply-to-Ready 864.1 s). Not observed live.
+- 10:13Z — User: "e is 4 hours, go". Treated as `EKS READY: NOT SEEN` (the user's earlier message: detect readiness when eks-up.sh is done). **Deviation:** Part B's cluster list (31.6 form) was **not run**. eks-up.sh had already started before ROUTE CHECK, so the list could not show a leftover, and the user gave no ruling on it. Session 7 ended LEFTOVERS: NONE at 17:22:47Z (1 Dec).
+- 10:13:07Z — 34.2 readiness form 2: `pgrep -af '[e]ks-up\.sh'` found no process: eks-up.sh has exited.
+- 10:13:49Z — 34.2 readiness form 3 (lab_guard; account 548075865520, profile fyp-lab, region us-east-1): cluster fyp ACTIVE; node groups db-a, db-b, db-c, instruments, workload all ACTIVE.
+- 10:13:54Z — 34.2 readiness form 4 (`kubectl --kubeconfig ~/.kube/fyp-eks --context fyp-eks get nodes -o wide`): 5 nodes Ready, age 14 min, v1.36.5-eks-9adbfea, kernel 6.18.62-127.179.amzn2023.aarch64. **EKS READY (detected, 34.2) at 10:13:54Z.** Part C starts.
+- 10:14:13Z / 18:14 MYT — Item 10.1 AMI gate **PASS**: releaseVersion 1.36.5-20261119 on db-a, db-b, db-c, instruments and workload (lab_guard form). Kernel 6.18.62-127.179.amzn2023.aarch64 on all 5 nodes (`nodes-wide-20261202T101430Z.txt`). Zones: ip-10-40-30-223 us-east-1b (db), ip-10-40-47-125 us-east-1c (db), ip-10-40-4-33 us-east-1a (db), ip-10-40-15-25 us-east-1a (workload), ip-10-40-7-248 us-east-1a (instruments). EKS GET `/openapi/v3/api/v1`: 1,591,581 B in 3.7 s (≈421 KB/s; session 7 255, session 6 569).
+- 10:14Z / 18:14 MYT — Item 10.2 `bootstrap-eks.sh` started (bare, background, as session 7). Budget 25 min (7.3): tell at 10:40Z, again at 10:50Z.
+- 10:22:11Z / 18:22 MYT — Item 10.2 `bootstrap-eks.sh`: **exit 0 in 432.0 s wall** (430.6 s monotonic), 10:14:53Z to about 10:22:05Z, inside the 25 min budget (`bootstrap-20261202T101453Z.txt`). RELEASES: all 7 deployed. CHECK-EKS-VALUES PASS. Patroni: patroni-2 leader, patroni-0 and patroni-1 streaming (TL 1). freeze-kill `--check` and DRILL PASS on **patroni-0** (a replica), so patroni-0's restartCount 0 -> 1 comes from the drill. Bootstrap link probe: GET 525.0 KB/s, exec 1 stream 12.1 KB/s, 4 streams 46.4 KB/s (session 7: 375.3 / 7.3 / 28.7); RECOMMEND COPY_WORKERS=6, COPY_EXEC_SPDY=0. No rerun.
+- 10:24:20Z / 18:24 MYT — Item 10.3 **PASS**:
+  - node-clock-check pre-runs NODE-CLOCK: PASS (all 5 nodes on 169.254.169.123, offsets within ±2.5 µs; `clock-pre-runs-20261202T102227Z.txt`);
+  - link-probe GET 530.0 KB/s, exec 1 stream 11.9 KB/s, 4 streams 44.0 KB/s, COPY_WORKERS=6, estimate 2.0 min per candidate with setup (`link-probe-20261202T102314Z.txt`). Faster than session 7 (271.7 / 5.8 / 21.1); information only;
+  - patroni-config C3 PASS, every reading agrees (ttl 20, loop_wait 1, retry_timeout 3, maximum_lag_on_failover absent); leader lease patroni-2 (`patroni-config-C3-20261202T102337Z.txt`);
+  - cp-ctl status: mode log, threshold 1.0, armed false, latched false, params_id eks-cal-1, params sha256 (scenario.py status-params) f2250737d777f6ed9187ad111ef0d5a5d3a37ca5631afe3c761ab8691936972b, matching 35.1 (`cp-status-pre-runs-*.json`; eks-run.sh's header lines moved to `-stderr.txt`, as session 7).
+- 10:24:50Z / 18:24 MYT — **Correction 28 placement (read-only):**
+
+  | Pod | Node | Zone | restartCount |
+  |---|---|---|---|
+  | patroni-0 | ip-10-40-47-125 | us-east-1c | 1 (bootstrap drill, 10:20Z) |
+  | patroni-1 | ip-10-40-30-223 | **us-east-1b** | 0 |
+  | patroni-2 (leader) | ip-10-40-4-33 | us-east-1a | 0 |
+  | wallet/transaction-69cb974b4b-x4779 (1 of 1 replicas) | ip-10-40-15-25 (workload) | us-east-1a | 0 |
+
+  Exactly one member is in us-east-1b and every transaction service pod is in us-east-1a, so under 28.2 **the designated leader is patroni-1**. Every run launches with `--designated patroni-1`. The leader is patroni-2, so run 1's gate switches back.
+- 10:25:00Z / 18:25 MYT — Run 1 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-then-crash ref` (background option, bare command). Clock check: now + R (18.5 min) = 10:43:30Z, before the hard stop 13:53Z (208 min left).
+- 10:37:54Z / 18:37 MYT — **Run 1 (slow-then-crash ref, `r-20261202T102915Z-a747`, harness `s20261202T102507Z-6426`): STATUS ok. Outcome failed, as expected. Validity PASS.**
+  - Gate: leader patroni-2 → switchover.sh --candidate patroni-1 in 12.0 s, then 1.1b to 1.3b PASS; quiet waited 0.0 s; 1.5 PASS. Every harness verdict PASS (history_captured 2 rows, timeline 3).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1 (drill), patroni-1=0, patroni-2=0.
+  - Injection (netem-seen) t_s 125.537; Chaos Mesh event t_s 124.551; gap 0.986 s (under 1.5). Freeze t_s 170.540 = injection + 45.003 s, role at freeze primary; kill t_s 200.545. netem 5 ms stayed on patroni-1 after the kill and after it rejoined (15.8 s after the kill) until the delete; `netchaos.sh check` exit 0.
+  - Promotion from the history row: TL 2, **patroni-2**, 10:32:28.240Z, t_s 192.790 (injection + 67.254 s). Lock line (D301) t_s 192.769, patroni-2. One promotion.
+  - Scores (information only): max 0.6728 at t_s 173.591 (inj + 48.054, freeze + 3.051). First ≥ 0.25 at inj + 18.050 (freeze − 26.953); first ≥ 0.50 at inj + 48.054 (freeze + 3.051); never ≥ 0.75. Decisions none 56, skip_stale 5. Rescore mismatches 0.
+  - Cost: MTTR 19.228 s, disruption 23.132 s. 773 non-acknowledged transfers (present but never acknowledged **0**): 769 × 503 UPSTREAM_UNAVAILABLE, 3 × 503 DB_UNAVAILABLE, **1 × 500 INTERNAL_ERROR**, 0 other. The 500: request c64791bf-dc39-42fa-a3e3-ec6ed6c57f76, sent t_s 170.442 (0.098 s before the freeze), done t_s 174.335; no row (db_transfer_rows 9758 = acked_transfers 9758, md5 equal).
+  - Data loss 0; ROWS BY ID PASS.
+  - Steady (36): repl_lag 1.787 ms, write_mean 26.349 ms, client-side 27.480 ms (n 19; 27.271 to 27.888). Inside session 6's ranges; write_mean and client-side above session 7's (24.0 to 26.1, 25.2 to 27.1). Validity PASS.
+  - Time parts: gate 247.6 s (switch 12.0; launch-to-start 99.9), load 304.7 s, C 130 s (fetch 18.5 s, 6 workers, 0 slow chunks), post 81 s, **W 12.7 min**.
+  - **R (33.2) = 12.7 + 1 = 13.7 min.** 195 min to the hard stop.
+- 10:38:58Z / 18:38 MYT — Run 2 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 blip ref` (background, bare). Clock check: now + R (13.7 min) = 10:52:40Z, before 13:53Z.
+- 10:52:07Z / 18:52 MYT — **Run 2 (blip ref, `r-20261202T104255Z-4c40`, harness `s20261202T103906Z-97d7`): STATUS ok. Outcome survived (guard off) with its cost, as expected. Validity PASS.**
+  - Gate: leader patroni-2 (the previous run's promotion) → switchover.sh --candidate patroni-1 in 12.0 s; 1.1b to 1.3b PASS; quiet waited 0.0 s; 1.5 PASS. Every harness verdict PASS (history_captured 3 rows, timeline 4).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1, patroni-1=1 (run 1's kill), patroni-2=0.
+  - Injection (freeze_before) t_s 128.160; thaw t_s 136.164 = freeze + 8.004 s; role at freeze primary. No promotion (no history row in the run).
+  - Cost (D320): **308 failed transfers**: 307 × 503 UPSTREAM_UNAVAILABLE, 1 × 503 DB_UNAVAILABLE, 0 × 500, 0 other; t_s 130.167 to 136.615. Present but never acknowledged **0** (db_transfer_rows 10223 = acked 10223).
+  - Scores (information only): max 0.5042 at inj + 20.666 (thaw + 12.66). First ≥ 0.25 and ≥ 0.50 at inj + 15.668 (thaw + 7.66, score 0.5024); never ≥ 0.75. Decisions none 59, skip_stale 2. Rescore mismatches 0.
+  - Data loss 0; ROWS BY ID PASS.
+  - Steady (36): repl_lag 1.865 ms, write_mean 26.141 ms, client-side 27.178 ms (n 19; 26.911 to 27.387). Inside session 6's ranges; client-side just above session 7's.
+  - Time parts: gate 228.6 s (switch 12.0), load 300.9 s, C 133 s, post 111 s, **W 12.9 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 181 min to the hard stop.
+- 10:52:17Z / 18:52 MYT — Run 3 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-then-crash treat 0.25` (background, bare). Clock check: now + R (13.9 min) = 11:06:11Z, before 13:53Z.
+- 11:04:03Z / 19:04 MYT — **Run 3 (slow-then-crash treat 0.25, `r-20261202T105522Z-b757`, harness `s20261202T105224Z-43d9`): STATUS ok. Acted before the freeze; the failure was prevented. Validity PASS.**
+  - Gate: leader patroni-1 already designated (no switchback); quiet waited 0.0 s (last database change the blip's thaw, 107.6 s earlier). Every harness verdict PASS (history_captured 4 rows, timeline 5).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1, patroni-1=1, patroni-2=0.
+  - Injection (netem-seen) t_s 125.154; event gap 0.211 s.
+  - **18.4 judgement: PASS on every item.** Exactly one `act`: seq 28, t_s 141.044, **inj + 15.889 s, freeze − 29.114 s**, score 0.2713 (repl_lag raw 4.377 ms, norm 0.2382; write_mean raw 79.41 ms, norm 0.3043). Gates armed, cluster_read, leader_present (patroni-1), no_pending, replica_streaming true; latched false. POST /switchover with leader patroni-1 to patroni-0's REST API: **202**. `action_result` t_s 145.067: **switched**, new leader patroni-0, timeline 5. One new history row: TL 4 → **patroni-0** at 10:57:47.609Z, t_s 144.552 = **act + 3.508 s**. No second promotion. Later crossings: 4, all `skip_latched`. `config log 1.0` at 11:00:34.907Z, straight after the run.
+  - **Where the freeze landed:** t_s 170.157 (injection + 45.003 s) on patroni-1, **role at freeze replica**: the failure was prevented. Kill t_s 200.163; patroni-1 back 15.6 s later; netem stayed on it until the delete; `netchaos.sh check` exit 0.
+  - **D344 (31.2):** the act caused the run's only promotion (TL 4, act + 3.508 s): **no reactive detection**. The act counts (D335): crossed at inj + 15.889 s.
+  - Cost: MTTR 3.094 s, disruption 3.274 s. **107 non-acknowledged transfers** (present but never acknowledged **0**): 104 × 503 UPSTREAM_UNAVAILABLE, 3 × 503 DB_UNAVAILABLE, 0 × 500, 0 other. Data loss 0; ROWS BY ID PASS (10424 = 10424).
+  - Scores: max 0.3774 at inj + 30.833; never ≥ 0.50.
+  - Steady (36): repl_lag 1.919 ms, write_mean 25.948 ms, client-side 26.963 ms (n 19; 26.474 to 28.187). Inside sessions 6 and 7's ranges.
+  - Against session 6's run 11 (the same arm): acted at inj + 17.570 s, promotion act + 3.546 s, 76 transfers, MTTR 2.102 s.
+  - Time parts: gate 178.2 s (no switch), load 305.0 s, C 129 s, post 79 s, **W 11.5 min**.
+  - **R = 12.9 (longest W) + 1 = 13.9 min.** 167 min to the hard stop.
+- 11:04:17Z / 19:04 MYT — Run 4 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 crash ref` (background, bare). Clock check: now + R (13.9 min) = 11:18:11Z, before 13:53Z. Leader patroni-0: a switchback is due.
+- 11:16:53Z / 19:16 MYT — **Run 4 (crash ref, `r-20261202T110809Z-e6d3`, harness `s20261202T110425Z-95d3`): STATUS ok. Outcome failed, as expected. Validity PASS.**
+  - Gate: leader patroni-0 (run 3's act) → switchover.sh --candidate patroni-1 in 12.4 s; 1.1b to 1.3b PASS; quiet waited 0.0 s; 1.5 PASS. Every harness verdict PASS (history_captured 6 rows, timeline 7).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1, patroni-1=2, patroni-2=0.
+  - Injection (freeze_before = crash) t_s 136.536; kill t_s 166.541. qdisc on patroni-1 after the kill and after it rejoined (9.7 s): no netem.
+  - Promotion from the history row: TL 6, **patroni-2**, 11:10:48.233Z, t_s 158.179 (injection + 21.643 s). Lock line (D301) t_s 158.153, patroni-2. One promotion.
+  - Cost: MTTR 20.151 s, disruption 22.170 s. **802 non-acknowledged transfers** (present but never acknowledged **0**): 802 × 503 UPSTREAM_UNAVAILABLE, 0 × 503 DB_UNAVAILABLE, 0 × 500, 0 other. Data loss 0; ROWS BY ID PASS (9729 = 9729).
+  - Scores (information only): max 0.0877 in [injection, detection] (inj + 2.446). The first evaluation ≥ 0.25 and ≥ 0.50 (score 0.5) came at inj + 27.446, after detection. Never ≥ 0.75. Decisions none 57, skip_stale 4.
+  - Steady (36): repl_lag **1.737 ms** (just under session 6's and 7's low ends, 1.78 and 1.776), write_mean 26.164 ms, client-side 27.211 ms (n 21; 27.014 to 27.447). All under eks-cal-1's b; validity PASS.
+  - Time parts: gate 224.8 s (switch 12.4), load 302.1 s, C 149 s, post 63 s, **W 12.3 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 156 min to the hard stop.
+- 11:17:03Z / 19:17 MYT — Run 5 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-recovers ref` (background, bare). Clock check: now + R (13.9 min) = 11:30:57Z, before 13:53Z. Leader patroni-2: a switchback is due.
+- 11:29:38Z / 19:29 MYT — **Run 5 (slow-recovers ref, `r-20261202T112103Z-e7c5`, harness `s20261202T111711Z-0a27`): STATUS ok. Outcome survived, as expected. Validity PASS.**
+  - Gate: leader patroni-2 (run 4's promotion) → switchover.sh --candidate patroni-1 in 12.2 s; 1.1b to 1.3b PASS; quiet waited 0.0 s; 1.5 PASS. Every harness verdict PASS (history_captured 7 rows, timeline 8).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1, patroni-1=3, patroni-2=0.
+  - Injection (netem-seen) t_s 125.175; event gap 0.757 s. No promotion. **0 failed transfers** (present but never acknowledged 0). Data loss 0; ROWS BY ID PASS (10531 = 10531).
+  - Scores (information only): max **0.5298** at inj + 40.281. First ≥ 0.25 at inj + 15.280 (score 0.2739); first ≥ 0.50 at inj + 30.283 (0.5275); never ≥ 0.75. Decisions none 61. Sessions 6 and 7's references peaked at 0.49 to 0.50: this one is a little higher, still under 0.75 (run 6's θ).
+  - Steady (36): repl_lag 1.914 ms, write_mean 25.559 ms, client-side 26.621 ms (n 19; 26.524 to 26.836). Inside sessions 6 and 7's ranges.
+  - Time parts: gate 232.0 s (switch 12.2), load 303.4 s, C 130 s, post 79 s, **W 12.4 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 143 min to the hard stop.
+- 11:29:47Z / 19:29 MYT — Run 6 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-recovers treat 0.75` (background, bare). Clock check: now + R (13.9 min) = 11:43:41Z, before 13:53Z. Leader patroni-1: no switchback.
+- 11:41:27Z / 19:41 MYT — **Run 6 (slow-recovers treat 0.75, `r-20261202T113252Z-7121`, harness `s20261202T112955Z-bf0d`): STATUS ok. Did not act, as expected. Validity PASS.**
+  - Gate: leader patroni-1 already designated; quiet waited 0.0 s. Every harness verdict PASS (history_captured 7 rows, timeline 8).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. Injection (netem-seen) t_s 125.152; event gap 0.076 s.
+  - Scores: max 0.4835 at inj + 60.962; first ≥ 0.25 at inj + 15.961 (0.2766); never ≥ 0.50 or 0.75. Decisions none 61: no act, no skip_gate, no action_result. No promotion: no reactive detection (D344), none caused.
+  - **0 failed transfers** (present but never acknowledged 0). Data loss 0; ROWS BY ID PASS (10531 = 10531, the same count as run 5: same seed, no failures).
+  - Steady (36): repl_lag 1.929 ms, write_mean 25.669 ms, client-side 26.814 ms (n 19; 26.529 to 26.949). Inside sessions 6 and 7's ranges.
+  - Time parts: gate 177.2 s (no switch), load 303.9 s, C 129 s, post 79 s, **W 11.5 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 131 min to the hard stop.
+- 11:41:35Z / 19:41 MYT — Run 7 launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-then-crash treat 0.75` (background, bare). Clock check: now + R (13.9 min) = 11:55:29Z, before 13:53Z. Leader patroni-1: no switchback.
+- 11:53:51Z / 19:53 MYT — **Run 7 (slow-then-crash treat 0.75, `r-20261202T114444Z-4332`, harness `s20261202T114144Z-5931`): STATUS ok. FINDING (OQ84): acted during the freeze. Validity PASS.**
+  - Gate: leader patroni-1 already designated; quiet waited 0.0 s. Every harness verdict PASS (history_captured 8 rows, timeline 9).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. Injection (netem-seen) t_s 126.016; event gap 0.407 s. Freeze t_s 171.019 (inj + 45.003), role at freeze **primary**; kill t_s 201.025. netem stayed on patroni-1 after the kill and after it rejoined (15.6 s) until the delete; `netchaos.sh check` exit 0.
+  - **The act (27.4's list):**
+    - act seq 35, t_s 174.711: **act − injection 48.694 s; act − freeze +3.691 s; act − promotion −18.635 s (row t_s 193.346); act − detection −18.617 s.**
+    - Score **0.7517**; repl_lag raw 7.019 ms, norm 0.5034; write_mean raw 245.69 ms, norm **1.0** (capped); neither stale.
+    - Gates: armed true, cluster_read true, leader_present true (leader patroni-1, the frozen member), no_pending true, replica_streaming true; **latched false**.
+    - Request: POST /switchover with leader patroni-1, sent to patroni-0's REST API: **202**, scheduled_at 11:47:41.041Z. Patroni: patroni-0 11:47:39,044 `received switchover request with leader=patroni-1 candidate=None scheduled_at=2026-12-02T11:47:41.041+00:00`. patroni-1 (frozen) logged nothing after 11:47:34,544, so it never ran the switchover.
+    - `action_result` seq 39, t_s 189.850: **cancelled**, new_leader null, timeline 8, confirm_reads 15. Its last /cluster read still showed `scheduled_switchover` (at 11:47:41.041Z, from patroni-1) with patroni-1 as leader. **`DELETE /switchover` was sent** at the end of the 15 s window (confirm ended 11:47:54.241Z) to **patroni-0**: **HTTP 200, "scheduled switchover deleted"** (from the control plane's `action.cancel`; Patroni 4.1.5 does not log the request, and no Patroni log line names it). The key was deleted 3.5 s before the reactive promotion.
+    - Promotion from the history row: TL 8 → **patroni-2** at 11:47:57.737Z, t_s 193.346 (freeze + 22.327). Lock line (D301) 11:47:57,718, t_s 193.327, patroni-2. Final leader patroni-2, timeline 9. **No second promotion.**
+    - **D344 (31.2):** the act came after the freeze and before the reactive promotion, so it **caused nothing**. Detection = D301 on the reactive promotion: lock line t_s 193.327 (patroni-2). D335: the act came between the freeze and detection, so it **counts as crossed** at inj + 48.694 s, with `cancelled` beside it. This is the first act in sessions 6 to 8 inside the frozen gap.
+    - Later crossings: none. The lines after the act are skip_stale (seq 36 to 38, 40), then 0.513 and 0.0; no `skip_latched`.
+  - Cost: MTTR 19.269 s, disruption 22.864 s. 768 non-acknowledged transfers (present but never acknowledged **0**): 764 × 503 UPSTREAM_UNAVAILABLE, 3 × 503 DB_UNAVAILABLE, **1 × 500 INTERNAL_ERROR**, 0 other. The 500: request 73f28de8-b17c-4a9d-9bc3-5cc752b3c298, sent t_s 170.922 (0.098 s before the freeze), done t_s 174.507; no row (db_transfer_rows 9763 = acked 9763). Data loss 0; ROWS BY ID PASS. `config log 1.0` at 11:49:53.495Z.
+  - Against session 7's run 1 (the same arm), whose score never reached 0.75: here the score reached 0.7517 3.7 s into the freeze, on write_mean capped, as session 6's run 7 (reference) crossed 0.75 4.5 s into it.
+  - Steady (36): repl_lag 1.953 ms, write_mean 26.131 ms, client-side 27.275 ms (n 19; 27.126 to 27.733). Inside session 6's ranges.
+  - Time parts: gate 180.2 s (no switch), load 302.1 s, C 132 s, post 83 s, **W 11.6 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 119 min to the hard stop. **All seven committed runs (35.2) have run.** The stretch block (35.3) starts.
+- 11:54:08Z / 19:54 MYT — Run 8 (stretch) launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-recovers ref` (background, bare). Clock check: now + R (13.9 min) = 12:08:02Z, before 13:53Z. Leader patroni-2: a switchback is due.
+- 12:06:48Z / 20:06 MYT — **Run 8 (stretch; slow-recovers ref, `r-20261202T115810Z-4983`, harness `s20261202T115415Z-1dbf`): STATUS ok. Outcome survived, as expected. Validity PASS.**
+  - Gate: leader patroni-2 (run 7's promotion) → switchover.sh --candidate patroni-1 in 11.8 s; 1.1b to 1.3b PASS; quiet waited 0.0 s; 1.5 PASS. Every harness verdict PASS (history_captured 9 rows, timeline 10).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1, patroni-1=4, patroni-2=0. Injection (netem-seen) t_s 127.128; event gap 0.760 s. No promotion.
+  - **0 failed transfers** (present but never acknowledged 0). Data loss 0; ROWS BY ID PASS (10531 = 10531).
+  - Scores (information only): max 0.4925 at inj + 61.285; first ≥ 0.25 at inj + 16.277 (0.2766); never ≥ 0.50 or 0.75. Decisions none 60.
+  - Steady (36): repl_lag **1.688 ms** (under sessions 6 and 7's low ends, 1.78 and 1.776; under b 2.003), write_mean 25.879 ms, client-side 26.966 ms (n 19; 26.782 to 27.212). Validity PASS.
+  - Time parts: gate 234.5 s (switch 11.8), load 303.0 s, C 131 s, post 80 s, **W 12.5 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 106 min to the hard stop.
+- 12:06:56Z / 20:06 MYT — Run 9 (stretch) launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 slow-then-crash treat 0.50` (background, bare). Clock check: now + R (13.9 min) = 12:20:50Z, before 13:53Z. Leader patroni-1: no switchback.
+- 12:18:58Z / 20:18 MYT — **Run 9 (stretch; slow-then-crash treat 0.50, `r-20261202T121014Z-9132`, harness `s20261202T120705Z-9d76`): STATUS ok. Acted before the freeze; the failure was prevented. Validity PASS.**
+  - Gate: leader patroni-1 already designated; quiet waited 0.0 s. Every harness verdict PASS (history_captured 10 rows, timeline 11).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. Injection (netem-seen) t_s 125.468; event gap 0.229 s.
+  - **18.4 judgement: PASS on every item.** Exactly one `act`: seq 32, t_s 159.340, **inj + 33.872 s, freeze − 11.131 s**, score 0.5152 (repl_lag raw 7.465 ms, norm 0.5481; write_mean raw 109.77 ms, norm 0.4823). Gates armed, cluster_read, leader_present (patroni-1), no_pending, replica_streaming true; latched false. POST /switchover with leader patroni-1 to patroni-0's REST API: **202**. `action_result` t_s 163.361: **switched**, new leader patroni-2, timeline 10. One new history row: TL 10 → **patroni-2** at 12:12:57.662Z, t_s 162.900 = **act + 3.561 s**. No second promotion. Later crossings: none (no line reached 0.50 again while latched; decisions none 59, skip_stale 1). `config log 1.0` at 12:15:26.488Z, straight after the run.
+  - **Where the freeze landed:** t_s 170.470 (inj + 45.003) on patroni-1, **role at freeze replica**: the failure was prevented. Kill t_s 200.476; patroni-1 back 16.2 s later; netem stayed on it until the delete; `netchaos.sh check` exit 0.
+  - **D344 (31.2):** the act caused the run's only promotion: **no reactive detection**. The act counts (D335): crossed at inj + 33.872 s.
+  - Cost: MTTR 3.065 s, disruption 3.187 s. **120 non-acknowledged transfers** (present but never acknowledged **0**): 118 × 503 UPSTREAM_UNAVAILABLE, 2 × 503 DB_UNAVAILABLE, 0 × 500, 0 other. Data loss 0; ROWS BY ID PASS (10411 = 10411).
+  - Against the same arm before: session 6's run 5 and session 7's run 7 (treat 0.50) never reached 0.50 before the freeze (0.500 at the promotion; max 0.498) and acted after the reactive promotion. Here 0.50 was reached 11.1 s before the freeze.
+  - Steady (36): repl_lag 1.907 ms, write_mean 25.733 ms, client-side 26.874 ms (n 19; 26.644 to 27.208). Inside sessions 6 and 7's ranges.
+  - Time parts: gate 189.3 s (no switch), load 302.1 s, C 133 s, post 86 s, **W 11.8 min**.
+  - **R = 12.9 + 1 = 13.9 min.** 94 min to the hard stop.
+- 12:19:11Z / 20:19 MYT — Run 10 (stretch) launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 crash ref` (background, bare). Clock check: now + R (13.9 min) = 12:33:05Z, before 13:53Z. Leader patroni-2: a switchback is due.
+- 12:35:27Z / 20:35 MYT — **Run 10 (stretch; crash ref, `r-20261202T122323Z-57ad`, harness `s20261202T121919Z-3b6f`): STATUS ok. Outcome failed, as expected. Validity PASS.**
+  - Gate: leader patroni-2 (run 9's act) → switchover.sh --candidate patroni-1 in 12.9 s; 1.1b to 1.3b PASS; quiet waited 0.0 s; 1.5 PASS. Every harness verdict PASS (history_captured 12 rows, timeline 13).
+  - Target patroni-1, ip-10-40-30-223, **us-east-1b**. restarts-before: patroni-0=1, patroni-1=5, patroni-2=0.
+  - Injection (freeze_before = crash) t_s 137.288; kill t_s 167.294. qdisc on patroni-1 after the kill and after it rejoined (9.9 s): no netem.
+  - Promotion from the history row: TL 12, **patroni-0**, 12:26:02.779Z, t_s 159.070 (injection + 21.782 s). Lock line (D301) t_s 159.000, patroni-0. One promotion.
+  - Cost: MTTR 20.759 s, disruption 22.803 s. **820 non-acknowledged transfers** (present but never acknowledged **0**): 818 × 503 UPSTREAM_UNAVAILABLE, 1 × 503 DB_UNAVAILABLE, **1 × 500 INTERNAL_ERROR**, 0 other. The 500: request 8a99591a-539f-4ef8-9671-9507918b529c, sent t_s 137.261 (0.027 s before the freeze), done t_s 140.841; no row (db_transfer_rows 9711 = acked 9711). Data loss 0; ROWS BY ID PASS.
+  - Scores (information only): max 0.2330 in [injection, detection] (inj + 3.040). The first ≥ 0.25 and ≥ 0.50 (0.5) came at inj + 28.041, after detection. Never ≥ 0.75.
+  - Steady (36): repl_lag 1.829 ms, write_mean 26.012 ms, client-side 27.013 ms (n 22; 26.738 to 27.648). Inside session 6's ranges.
+  - **Copy-out (7.4): passed every integrity check, with 2 retries** (acks.jsonl chunk 655360 to 688128: connection reset by peer after 9.0 s; chunk 819200 to 851968: 15 s timeout) and 3 slow chunks: fetch 54.1 s (17.3 KB/s; earlier runs 18.5 s).
+  - Time parts: gate 243.8 s (switch 12.9), load 301.3 s, **C 248 s**, **post 171 s**, **W 16.1 min** (the longest so far).
+  - **R = 16.1 + 1 = 17.1 min.** 78 min to the hard stop.
+- 12:35:46Z / 20:35 MYT — Run 11 (stretch) launched: `infra/scripts/eks-run.sh experiment/scenario-run.sh --designated patroni-1 blip ref` (background, bare). Clock check: now + R (17.1 min) = 12:52:52Z, before 13:53Z. Leader patroni-0: a switchback is due.
+- 12:39:44Z / 20:39 MYT — **Run 11 (stretch; blip ref, harness `s20261202T123557Z-d412`): ABORTED by the pre-run gate; no load, no fault, no run_id, no matrix line. Exit 127.**
+  - Gate 1.1a to 1.3a PASS (leader patroni-0). 1.4: switchover.sh --candidate patroni-1, done in 19.1 s (the slowest switchback tonight; earlier 11.8 to 12.9 s).
+  - **Gate 1.1b FAIL:** `freeze-kill.sh --check patroni-2` exit 1. Its evidence (`gate-b-fk-check-patroni-2.txt`, 12:39:21.516Z) had already read **`target_frozen=0`**, then the `kubectl exec` stream died: `error reading from error stream: next reader: read tcp 172.30.221.21:38068->52.45.194.171:443: read: connection reset by peer`. So patroni-2 was not frozen: **the link failed**, as with run 10's copy-out (connection reset, 15 s timeout).
+  - **Harness defect (finding, no change made):** the abort path `record_and_exit` (`infra/scripts/experiment/scenario-run.sh:280-284`) calls `write_record`, which is defined only at line 780, so bash exits 127 with `write_record: command not found`. A gate abort therefore leaves no `run-record.json` and no matrix line. The gate evidence is in `docs/evidence/p7-s8/s20261202T123557Z-d412-blip-ref/`.
+  - **Decision (14.1, 14.4):** the brief does not cover a gate abort from a link reset. Under 14.1 I take the action that starts no new run: this is a **14.4 stop**. No run is repeated (17.4) and no later run starts. All seven committed runs (35.2) ran; the stretch block ran runs 8, 9 and 10. Stretch runs 11 (blip ref, aborted), 12 (slow-then-crash treat 0.25), 13 (slow-then-crash ref) and 14 (slow-then-crash treat 0.75) did not run: listed for session 9. 73 min remained to the hard stop.
+  - Next: item 10.15 (exports, post-runs clock check) and item 10.16 (safe state), by 14:08Z (E − 5).
+- 12:47:50Z / 20:47 MYT — Item 10.15 exports: `prom-export.sh p7-s8 2026-12-02T10:29:14Z 2026-12-02T12:28:26Z` (run 1 start to run 10 end): exit 0, 26 queries, 0 failed, 0 with no series, 1 port-forward start, 0 retries. Includes `raw-fyp_cp_*` (4 files: armed, score, signal, threshold), `signal-write_mean.json` and raw `wallet_request_seconds_sum` / `_count`. Panel 5 negative points: 678. Written to `docs/evidence/p7-s8/series/` (stdout `prom-export-stdout.txt`). 12:40:24Z to 12:47:50Z (7.4 min).
+- 12:49:43Z / 20:49 MYT — `node-clock-check.sh post-runs`: NODE-CLOCK PASS, offsets within ±0.8 µs, all on 169.254.169.123 (`clock-post-runs-20261202T124802Z.txt`).
+- 12:51:34Z / 20:51 MYT — **Item 10.16 safe state reached (deadline 14:08Z):**
+  - `netchaos.sh check` exit 0 (networkchaos_count 0);
+  - `freeze-kill.sh --check` PASS on patroni-0, patroni-1 and patroni-2, target_frozen=0 on each: no frozen cgroup;
+  - control plane (`cp-status-safe-state-*.json`): log, 1.0, armed false, latched false, eks-cal-1 (sha256 f2250737…972b); actions switched 2, cancelled 1 (runs 3, 9; run 7);
+  - `/cluster` (`cluster-safe-state.json`): patroni-1 leader TL 14, patroni-0 and patroni-2 streaming lag 0, **no scheduled_switchover**.
+  - The user runs `eks-down.sh` on return (33.1). Hard stop 13:53Z and E 14:13Z were not reached by any run. No docker or kind command until the user's LEFTOVERS: NONE (34.4). Part D starts.
+- 12:54Z / 20:54 MYT — Part D: `docs/checkpoints/p7-s8.md` written. Next: the evidence backup (22.2) to `D:\Projects\FYP\Backup\p7-s8-20261202\`, then the commit of the report with this log. No push, no tag. Teardown times: not observed by Claude Code (34.4).
