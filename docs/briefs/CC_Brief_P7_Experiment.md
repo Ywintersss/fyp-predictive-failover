@@ -747,3 +747,57 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     31.5 p7-s7.md Section 10.3: the hold-off after a new timeline is a rejected alternative (frozen control plane; D335). List it as a limitation, not an open question. Amend and commit.
 
     31.6 Session 8's Part B: run the cluster list under the lab profile as the scripts do (lab_guard; account 548075865520), and before eks-up.sh. Propose the exact command and its allow rule in your reply. Don't run it yet.
+
+### 2 Dec 2026, EKS session 8
+
+32. **Evidence step.** As correction 25: in `infra/scripts/lib/aws-lab.sh` change the default evidence step from `p7-s7` to `p7-s8`, nothing else in the file. Update any test that asserts it and run the whole script suite. Matrix: `docs/evidence/matrix/p7-s8.jsonl`.
+
+33. **Session rules (D348).** Corrections 7, 8, 9 and 11 apply as amended by corrections 17 and 26, with these changes:
+    1. **Hard stop: E minus 20 min** (not E minus 45). I run `eks-down.sh` when I'm back, possibly after E, so no teardown has to start by E minus 25. Items 10.15 and 10.16 (exports, post-runs clock check, safe state) must be logged by **E minus 5 min**. Anything after E is lost, because the lab stops the nodes at E.
+    2. **R.** Until run 1 finishes, R = 18.5 min (session 7's last value). After every run, R = the longest W measured in this session so far, plus 1 min. A run starts only if now + R is at or before the hard stop. Report R after every run. Session 7's W was 14.3 to 17.5 min; session 6's 11.4 to 12.4 min.
+    3. Launches as D333 (correction 26.2): the bare command, with your tool's background option; a clock check before every launch; never two at once. Every run is 300 s.
+    4. **E UPDATE.** If I send `E UPDATE <HH:MM>Z`, that is E from then on. Log it and use it for every later check. Nothing else changes E.
+
+34. **Unattended (correction 14 as written for session 5, with these changes).**
+    1. 14.2: the log is `docs/evidence/p7-s8/unattended-log.md`. First lines: E, the hard stop (E minus 20), the safe-state deadline (E minus 5), and R's starting value.
+    2. 14.3, readiness when I write `NOT SEEN`: use only the read-only forms you propose in Part A step 4 and I allow. Never a bare `aws` call: it reaches another account (session 7, deviation 1). The EKS context is `fyp-eks` in `~/.kube/fyp-eks`, never `kind-fyp`. If a readiness form is refused, that is 14.5: don't retry it in another form; log "EKS NOT READY (check refused)" and stop under 14.4. The 45 min limit stands.
+    3. 14.7 is replaced: the teardown is deferred to my return (33.1). Log the hard stop when it comes. The safe state is logged by E minus 5 at the latest.
+    4. 14.8: Part D runs once 10.15 and 10.16 are done. Write "not observed" for the teardown times; I'll supply them. The Docker rule's end check waits for my `LEFTOVERS: NONE`: no docker or kind command while EKS may still be up.
+    5. Correction 28.3 (placement not as expected) and correction 29's validity stop are 14.4 stops: nobody is there to rule.
+    6. Unchanged: 14.1, 14.4, 14.5, 14.6 (no fallback), 14.9 and 14.10.
+
+35. **Runs, approved in advance, in order.**
+    1. AMI gate, bootstrap and pre-run checks: session 5's items 10.1, 10.2 and 10.3. `cp-ctl.sh status` must show `log`, 1.0, `eks-cal-1` and the hash `f2250737d777f6ed9187ad111ef0d5a5d3a37ca5631afe3c761ab8691936972b`. Then correction 28 (D334).
+    2. **The committed runs** (session 7's runs 8 to 14, which didn't fit):
+
+       | # | Scenario | Arm |
+       |---|---|---|
+       | 1 | slow-then-crash | ref |
+       | 2 | blip | ref |
+       | 3 | slow-then-crash | treat 0.25 |
+       | 4 | crash | ref |
+       | 5 | slow-recovers | ref |
+       | 6 | slow-recovers | treat 0.75 |
+       | 7 | slow-then-crash | treat 0.75 |
+
+    3. **The stretch block** (plan 8.1: a fifth reference per scenario, a third live repeat per threshold on `slow-then-crash`), only after all of 35.2 has run:
+
+       | # | Scenario | Arm |
+       |---|---|---|
+       | 8 | slow-recovers | ref |
+       | 9 | slow-then-crash | treat 0.50 |
+       | 10 | crash | ref |
+       | 11 | blip | ref |
+       | 12 | slow-then-crash | treat 0.25 |
+       | 13 | slow-then-crash | ref |
+       | 14 | slow-then-crash | treat 0.75 |
+
+       Each run starts only if 33.2 allows it. If one doesn't fit, no later run starts. Committed runs that don't fit go to session 9 in this order; stretch runs that don't fit are listed, and session 9's prompt decides.
+    4. **Reporting:** as corrections 27.3 to 27.5, with the status codes and item 140 beside every failed-transfer count, and:
+       - for any `act` after the run's own detection (D335), also its own cost (D346): the failed transfers by status code from the act to the recovery after the promotion it caused, and that promotion's disruption window;
+       - a treat run's detection is the first promotion its act did not cause (D344); report which promotion, if any, the act caused;
+       - run 7 (`slow-then-crash treat 0.75`) is the same arm as session 7's run 1, which never crossed. If it acts during the freeze (OQ84), give everything 27.4 asks, the `DELETE /switchover` and Patroni's status code for it included;
+       - run 6 (`slow-recovers treat 0.75`): expected not to act (session 6 and 7 references peaked at 0.49 to 0.50). If it acts, judge it as 27.5.
+    5. Exports and safe state: session 5's items 10.15 and 10.16, with step `p7-s8`.
+
+36. **Placement and steady levels.** Corrections 28 and 29 apply (D334), with session 7's figures added to 29's comparison: `repl_lag` 1.78 to 1.98 ms, `write_mean` 24.0 to 26.1 ms, client-side 25.2 to 27.1 ms. Under 34.5, their stops are 14.4 stops.
