@@ -72,7 +72,7 @@ export EKS_KUBECONFIG="${HOME}/.kube/fyp-eks"
 # The step's evidence folder and run-file prefix, from one place (P5-S3
 # correction 12). Not exported here: eks-run.sh and bootstrap-eks.sh export
 # them; scripts run without those keep their own defaults.
-: "${FYP_EV_STEP:=p7-s7}"
+: "${FYP_EV_STEP:=p7-s8}"
 [[ "${FYP_EV_STEP}" =~ ^p[0-9]+-s[0-9]+$ ]] || die "FYP_EV_STEP must look like p5-s3, got '${FYP_EV_STEP}'"
 # shellcheck disable=SC2034  # for the scripts that source this
 EV_DIR_NAME="${FYP_EV_STEP}"
