@@ -717,3 +717,17 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     4. After every run, report the target's pod, node and zone.
 
 29. **Steady-level watch.** As correction 20, with the client-side figure added. After every run, give the `repl_lag`, `write_mean` and client-side steady medians over the evaluations before injection, beside session 6's (1.78 to 2.00 ms, 25.0 to 26.5 ms, 26.2 to 27.7 ms) and session 5's (1.8 to 1.9 ms, 26.6 to 27.1 ms, 28.0 to 28.5 ms). If runs 1 and 2 both fail validity, start no further run and tell me.
+
+30. Correction 30 (live, session 7).
+
+    30.1 Part B's cluster list is waived for tonight. Session 6 ended LEFTOVERS: NONE at 12:13:40Z, and eks-up.sh has since created this session's cluster, so a list could no longer show a leftover. Record the refusal (13:55:14Z, exit 254, the AccessDeniedException text) in p7-s7.md as a deviation.
+
+    30.2 Before Part C, read-only, nothing else:
+    1. aws sts get-caller-identity
+    2. aws configure list (keys stay masked)
+    3. The names (not values) of any AWS_* environment variables set in your shell
+    4. For the EKS context in ~/.kube/config: the context name, the user entry's exec command, args and env names. No tokens.
+    5. kubectl get nodes -o wide
+    6. kubectl get pods -A -o wide | head -40
+
+    30.3 If 30.2.5 and 30.2.6 succeed, carry on with Part C under correction 27 as written. If either is refused or unauthorized, stop, report 30.2 in full, and change nothing. Don't try another profile, don't run aws configure, and don't touch IAM or the kubeconfig.
