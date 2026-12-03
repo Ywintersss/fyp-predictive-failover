@@ -56,6 +56,7 @@ Every figure is EKS, n = 1 per run. The counts are small, so quote every rate wi
 | θ 0.50 TPs | `e7b7` (s6), `a747` (s8) | `p7-d.md` θ = 0.50 TP table (483-533) |
 | θ 0.50 FPs | 5 blips; slow-recovers `ee8a` (s6, +65.894 s) and `e7c5` (s8, +30.283 s) | `p7-d.md` θ = 0.50 FP table (483-533) |
 | θ 0.75 TP | `e7b7` (s6) only | `p7-d.md` θ = 0.75 table (536-576) |
+| Blip references' maximum score (inj to inj + 83.041 s; no detection), and both signals' scaled values at that evaluation | `b4f1` (s6) 0.5390: write_mean 1.0000, repl_lag 0.0781; `91f1` (s6) 0.5032: 1.0000, 0.0064; `6198` (s7) 0.5000: 1.0000, 0.0000; `4c40` (s8) 0.5042: 1.0000, 0.0083; `a8cc` (s9) 0.5000: 1.0000, 0.0000. With weights 0.5 and 0.5, write_mean scaled at 1.0 and repl_lag at 0 give a score of exactly 0.5 × 1.0 + 0.5 × 0 = 0.5000; every blip maximum is 0.5000 plus half its repl_lag scaled value. | Maxima: `report.json` `runs[].max_score_to_detection` (score, seq 30; seq 31 for `a8cc`). Scaled values: not in `p7-d.md` or `report.json`; read from the same seq's line in `docs/evidence/runs/<run_id>/control-plane-t_s.jsonl` (`signals.*.norm`; line 30, line 31 for `a8cc`). Weights: `p7-freeze.md:13`. |
 
 ## 4. The curve over the full grid (D303)
 
@@ -105,11 +106,11 @@ Every figure is EKS, n = 1 per run. The counts are small, so quote every rate wi
 |---|---|---|
 | Proactive MTTR at θ 0.25, slow-then-crash | 2.760 s (2.102 to 3.094), n 3 (`421c` s6, `b757` s8, `a87c` s9) | `p7-d.md:466`, `:713-715`; `report.json` `d340_points` |
 | Proactive disruption at θ 0.25, slow-then-crash | 2.915 s (2.269 to 3.274), n 3 | `p7-d.md:466` |
-| Proactive MTTR at θ 0.50, slow-then-crash | 3.065 s, n 1 (`9132` s8) | `p7-d.md:519`, `:716` |
+| Proactive MTTR at θ 0.50, slow-then-crash | 3.065 s, n 1 (`9132` s8); its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701) | `p7-d.md:519`, `:716` |
 | Proactive MTTR at θ 0.75 | not measured, n = 0 | `p7-d.md:561` |
 | Live acts at 0.25, act − injection | 17.570 s, 15.889 s, 14.290 s (−27.433, −29.114, −30.713 s from the freeze) | `p7-d.md:713-715` |
 | Failed transfers in the D340 runs | 76, 107, 124 (0.25); 120 (0.50) | `p7-d.md:713-716` |
-| Promotion − act, live runs at 0.25 | 3.546, 3.452, 3.508, 3.520 s | `p7-d.md:446` |
+| Promotion − act, live runs at 0.25 | 3.546 s (`421c`, s6 run 11); **3.452 s (`90b8`, s7 run 6, slow-recovers: the false positive's act, 44.2)**; 3.508 s (`b757`, s8 run 3); 3.520 s (`a87c`, s9 run 2) | `p7-d.md:446` |
 | False positive's act (44.2): s7 run 6, slow-recovers treat 0.25 | act inj + 21.344 s; 107 failed transfers (103 UPSTREAM_UNAVAILABLE, 4 DB_UNAVAILABLE); disruption 3.188 s; MTTR 3.047 s; TL 8 → patroni-1 | `p7-d.md:724`; `report.json` `fp_act_costs` |
 | Post-detection acts (D335) | 2: `8f44` (s6, 0.50, act − detection +3.632 s) and `7bab` (s7, 0.50, +5.050 s) | `p7-d.md:801-806`; `report.json` `post_detection` |
 | Post-detection acts' own cost | 104 and 98 failed transfers; 3.167 and 3.131 s | `p7-d.md:808-813` |
@@ -130,10 +131,10 @@ Every figure is EKS, n = 1 per run. The counts are small, so quote every rate wi
 
 | Figure | Value | Source |
 |---|---|---|
-| slow-recovers references, median score during the fault | 0.4892 to 0.4948 (n 24 each) | `p7-d.md:785-795`; `report.json` `fe_scores` |
+| slow-recovers references, median score during the fault | 0.4892 to 0.4948 (n 24 each). Of each window's 24 evaluations, 6 fall in the first 30 s after injection (the 30 s window's fill), in all five | `p7-d.md:785-795`; `report.json` `fe_scores`; the fill count: `fe_scores`' own selection, counted read-only on 3 Dec (correction 46.7c), nothing written |
 | slow-recovers references, max score during the fault | 0.4925 to 0.5298 | `p7-d.md:785-795` |
 | slow-then-crash references, max score injection to the freeze | 0.4888 to 0.5033 (n 9 each) | `p7-d.md:785-795` |
-| slow-then-crash references, median score injection to the freeze | 0.3489 to 0.4306 | `p7-d.md:785-795` |
+| slow-then-crash references, median score injection to the freeze | 0.3489 to 0.4306. Of each window's 9 evaluations, 6 fall in the first 30 s after injection (the window's fill), in all five | `p7-d.md:785-795`; the fill count as the row above |
 | Predictions, word for word, and their outcomes | Section 5b's table | `p7-d.md:244-279`; `p7-freeze.md` Section 5 |
 
 ## 10. Steady levels and placement
@@ -159,7 +160,7 @@ Each run plot shows:
 | File | Session | Caption |
 |---|---|---|
 | `plots/rates.png` | 6 to 9 | Replay FP rate and TP rate against θ over the full grid (D303); θ 0.00 and 0.01 shaded (D338). |
-| `plots/tradeoff.png` | 6 to 9 | FP rate against proactive MTTR (D340), slow-then-crash only: θ 0.25 (n 3) and 0.50 (n 1); the reference arm's MTTR as a line. |
+| `plots/tradeoff.png` | 6 to 9 | FP rate against proactive MTTR (D340), slow-then-crash only: θ 0.25 (n 3) and 0.50 (n 1); the reference arm's MTTR as a line. The 0.50 point: its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701). |
 | `plots/r-20261201T094513Z-ee8a-slow-recovers-ref.png` | p7-s6 | slow-recovers ref; target patroni-1 (us-east-1b); survived. |
 | `plots/r-20261201T095708Z-9dc0-slow-then-crash-ref.png` | p7-s6 | slow-then-crash ref; target patroni-1 (us-east-1b); failed. |
 | `plots/r-20261201T100952Z-2b72-crash-ref.png` | p7-s6 | crash ref; target patroni-1 (us-east-1b); failed. |

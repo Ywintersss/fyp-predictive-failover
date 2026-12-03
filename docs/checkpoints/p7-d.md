@@ -247,7 +247,7 @@ Under 31.2, the other three treat runs give:
 - `report.py`: a live run gives a D340 point only when it acted (counted under D335) before its own freeze **in a scenario expected to fail** (`FAILS`: slow-then-crash, crash; plan 6.1). An act in a survived scenario goes to `fp_act_costs`.
 - Session 7's run 6 (`r-20261201T161838Z-90b8`, slow-recovers treat 0.25): act at inj + 21.344 s, `switched`, TL 8 → patroni-1 (the run's only promotion, act + 3.452 s). **107 failed transfers** (103 × 503 UPSTREAM_UNAVAILABLE, 4 × 503 DB_UNAVAILABLE), present but never acknowledged 0, **disruption window 3.188 s** (MTTR 3.047 s).
 - Beside it, the survived references' own cost (D320): the five blips 297 to 323 failed transfers each (all 503; one DB_UNAVAILABLE each), the five slow-recovers 0. So the false positive cost about a third of a blip's survival cost, in a scenario that costs nothing when left alone.
-- D340 at 0.25 on slow-then-crash: 2.760 s (2.102 to 3.094), **n 3** (s6 run 11, s8 run 3, s9 run 2), against the reference arm's 19.460 s (n 5). At 0.50: 3.065 s, n 1 (s8 run 9). At 0.75: not measured, n = 0. slow-recovers has no D340 point at any θ.
+- D340 at 0.25 on slow-then-crash: 2.760 s (2.102 to 3.094), **n 3** (s6 run 11, s8 run 3, s9 run 2), against the reference arm's 19.460 s (n 5). At 0.50: 3.065 s, n 1 (s8 run 9); its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701). At 0.75: not measured, n = 0. slow-recovers has no D340 point at any θ.
 - The trade-off plot (`tradeoff.png`) now has two points, both slow-then-crash.
 
 **44.3: TPs against the freeze, for both failing scenarios.**
@@ -331,7 +331,7 @@ Sessions 6, 7, 8 and 9 together: 32 runs. Interim 4's figures over 28 runs are a
   - FN 8.
   - **FP 7 of 10:** the five blips, plus slow-recovers s6 `ee8a` (+65.9 s) and s8 `e7c5` (+30.3 s).
   - Live checks: s6 run 6 (slow-recovers) passes. slow-then-crash references are now 2 of 5 crossed, so: s6 run 5 and s7 run 7 (acted after detection, not crossed) **pass**; **s8 run 9 fails** (acted 11.1 s before the freeze and prevented the failure; the majority did not cross). Listed under D339; the live result wins.
-  - **Proactive MTTR:** slow-then-crash **3.065 s, n 1** (s8 run 9).
+  - **Proactive MTTR:** slow-then-crash **3.065 s, n 1** (s8 run 9); its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701).
 - **θ 0.75:**
   - TP 1: s6 `e7b7`, lead time 18 s, crossing 4.51 s *after* the freeze.
   - FN 9.
@@ -516,7 +516,7 @@ Live runs at this θ, promotion − act: `r-20261202T121014Z-9132` 3.561 s
 | blip | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
 | crash | 20.632 (20.151 to 21.188), n 5 | 22.664 (22.170 to 23.210), n 5 | not measured, n = 0 | not measured, n = 0 |
 | slow-recovers | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
-| slow-then-crash | 19.460 (19.228 to 20.234), n 5 | 23.071 (22.415 to 23.444), n 5 | 3.065 (3.065 to 3.065), n 1 (`9132`) | 3.187 (3.187 to 3.187), n 1 (`9132`) |
+| slow-then-crash | 19.460 (19.228 to 20.234), n 5 | 23.071 (22.415 to 23.444), n 5 | 3.065 (3.065 to 3.065), n 1 (`9132`); its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701) | 3.187 (3.187 to 3.187), n 1 (`9132`) |
 
 | Live run | Scenario | Acts | First act (inj +) | − freeze | − detection | Score | action_result | Crossed (D335) | Check | Why |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -713,7 +713,7 @@ n is the number of counted references behind each rate: FP + TN for the FP rate,
 | 0.25 | slow-then-crash | 3 | p7-s6 | `r-20261201T114751Z-421c` | 17.570 s | -27.433 | switched | **2.102 s** | 2.269 s | 503 UPSTREAM_UNAVAILABLE × 72, 503 DB_UNAVAILABLE × 3, 500 INTERNAL_ERROR × 1 (76) | 0 | 19.460 (19.228 to 20.234), n 5 |
 | 0.25 | slow-then-crash | 3 | p7-s8 | `r-20261202T105522Z-b757` | 15.889 s | -29.114 | switched | **3.094 s** | 3.274 s | 503 UPSTREAM_UNAVAILABLE × 104, 503 DB_UNAVAILABLE × 3 (107) | 0 | 19.460 (19.228 to 20.234), n 5 |
 | 0.25 | slow-then-crash | 3 | p7-s9 | `r-20261203T032753Z-a87c` | 14.290 s | -30.713 | switched | **3.085 s** | 3.202 s | 503 UPSTREAM_UNAVAILABLE × 120, 503 DB_UNAVAILABLE × 4 (124) | 0 | 19.460 (19.228 to 20.234), n 5 |
-| 0.50 | slow-then-crash | 1 | p7-s8 | `r-20261202T121014Z-9132` | 33.872 s | -11.131 | switched | **3.065 s** | 3.187 s | 503 UPSTREAM_UNAVAILABLE × 118, 503 DB_UNAVAILABLE × 2 (120) | 0 | 19.460 (19.228 to 20.234), n 5 |
+| 0.50 | slow-then-crash | 1 | p7-s8 | `r-20261202T121014Z-9132` | 33.872 s | -11.131 | switched | **3.065 s** (its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701)) | 3.187 s | 503 UPSTREAM_UNAVAILABLE × 118, 503 DB_UNAVAILABLE × 2 (120) | 0 | 19.460 (19.228 to 20.234), n 5 |
 
 ### False positives' acts and the survived references' costs (44.2)
 
