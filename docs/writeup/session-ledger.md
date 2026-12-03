@@ -15,7 +15,7 @@ Two kinds of Ready time appear below:
 | 6 | 1 Dec 2026 | 12:54Z (09:18Z + 3.6 h) | 09:15:34Z (924.6 s) | 09:18Z | 11:58:49Z | about 12:04:21Z to 12:13:23Z (apply 540.3 s) | 12:13:40Z |
 | 7 | 1 Dec 2026 | 17:51Z (about 14:36Z + 3 h 15 min) | 14:23:45Z (929.8 s) | about 14:36Z | 16:54Z | about 17:12:27Z to 17:22:31Z (apply 601.9 s) | 17:22:47Z |
 | 8 | 2 Dec 2026 | 14:13Z ("e is 4 hours" at 10:13:02Z) | 03:26:30Z (837.9 s) and 10:00:20Z (864.1 s), neither observed live; a cluster-gone line at 09:31:57Z (apply 442.9 s) lies between them | 10:13:54Z, detected | 12:51:34Z | first try ended 14:13:17Z, when the lab session ended mid-destroy; second try: cluster not found 17:35:51Z (apply 12.7 s, the one EIP left) | 17:36:17Z |
-| 9 | 3 Dec 2026 | 06:35Z (from "about 3.75 hours remaining" at 02:50:43Z, rounded down) | 02:57:18Z (972.9 s) | 02:58:32Z, self-detected | 04:07:05Z | not observed (the user supplies it) | not yet given |
+| 9 | 3 Dec 2026 | 06:35Z (from "about 3.75 hours remaining" at 02:50:43Z, rounded down) | 02:57:18Z (972.9 s) | 02:58:32Z, self-detected | 04:07:05Z | not observed; supplied by the user: about 11:32:26Z to 11:39:44Z (apply 436.9 s, 13 destroyed) | 11:40:02Z |
 
 ## Route, placement, runs and backups
 
@@ -47,4 +47,4 @@ Two kinds of Ready time appear below:
 - **Session 8:**
   - `docs/checkpoints/p7-s8.md`: Section 1, deviations 2 and 5, line 37 (placement), line 51 (W), line 86 (route), lines 372 to 374 (backup), Section 9 and addendum A.5 (teardown);
   - `destroy.txt` (lines dated 2026-12-02T09:31:57Z and 17:35:51Z).
-- **Session 9:** `docs/checkpoints/p7-s9.md`: Section 1, deviations 2 and 3, line 32 (placement), line 37 (W), lines 70 and 71 (route) and lines 236 to 238 (backup).
+- **Session 9:** `docs/checkpoints/p7-s9.md`: Section 1, deviations 2 and 3, line 32 (placement), line 37 (W), lines 70 and 71 (route) and lines 236 to 238 (backup), the Section 1 teardown rows (as the user supplied them); `destroy.txt` (line dated 2026-12-03T11:39:44Z).
