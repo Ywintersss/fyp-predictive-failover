@@ -549,3 +549,44 @@ def test_31_4_act_cost(s67_report):
         assert c["failed_sent_act_to_recovery"] == sum(c["failed_by_code"].values()) > 0
         assert 0 < c["disruption_s"] < p["disruption_s"]
         assert p["reactive_end_t_s"] < c["act_t_s"]  # the reactive outage had recovered: no overlap
+
+
+# ---------------------------------------------------------------- 6. correction 38.1 (the abort record is not a run)
+def test_38_1_abort_records_are_not_runs(tmp_path: Path):
+    """scenario-run.sh's abort record (run_id null; status gate-abort after two
+    failed gate attempts, or aborted before a start line) feeds no count: it
+    is never loaded, so no runs/ folder is read, and not_runs() lists it."""
+    from fyp_analysis.dataset import is_not_a_run, load_sessions, not_runs
+
+    lines = [
+        {
+            "scenario": "blip",
+            "arm": "ref",
+            "theta": 1.0,
+            "run_id": None,
+            "params_id": "eks-cal-1",
+            "status": "gate-abort: gate item 1.1: a frozen cgroup or a failed check: patroni-2(exit 1)",
+            "reasons": ["attempt 1: gate item 1.1: x", "attempt 2: gate item 1.1: x"],
+            "gate_attempts": 2,
+        },
+        {
+            "scenario": "slow-then-crash",
+            "arm": "treat",
+            "theta": 0.5,
+            "run_id": None,
+            "params_id": "eks-cal-1",
+            "status": "aborted: loadgen-run.sh exited (3) before the run started: ERROR",
+            "gate_attempts": 1,
+        },
+    ]
+    (tmp_path / "matrix").mkdir()
+    (tmp_path / "matrix" / "s-x.jsonl").write_text("".join(json.dumps(m) + "\n" for m in lines), encoding="utf-8")
+    assert all(is_not_a_run(m) for m in lines)
+    assert not is_not_a_run({"run_id": "r-20261202T104255Z-4c40", "status": "ok"})
+    assert not is_not_a_run({"run_id": "r-20261202T104255Z-4c40", "status": "discarded"})
+    assert load_sessions(tmp_path, ["s-x"]) == []  # runs/ does not exist: any load would raise
+    listed = not_runs(tmp_path, ["s-x"])
+    assert [(x["session"], x["scenario"], x["status"].split(":")[0]) for x in listed] == [
+        ("s-x", "blip", "gate-abort"),
+        ("s-x", "slow-then-crash", "aborted"),
+    ]

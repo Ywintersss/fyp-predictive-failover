@@ -55,6 +55,19 @@
 #          state-set and quiet); the history row's age is read on the
 #          cluster's clock;
 #      1.5 pre-run-gate.sh (read-only);
+#      One retry (brief correction 38.2): if a gate item (1.1 to 1.6) fails,
+#      always before the run's start line, the control plane is put back to
+#      log 1.0 if step 3 changed it, attempt 1's files move to attempt-1/ in
+#      the harness folder, and after 30 s the whole gate runs once more (1.1a
+#      to 1.6, and 1.1b to 1.3b after a switchback), with steps 2 and 3. If
+#      attempt 2 fails too: the abort record (below), exit 1, and the session
+#      stops under 14.4. Never a retry once loadgen-run.sh is launched (the
+#      load, a fault or the arm). Other failures in steps 2 and 3 abort at
+#      once, with a record too;
+#      The abort record (correction 38.1): run-record.json in the harness
+#      folder and one matrix line, run_id null, status "gate-abort: <item>"
+#      (or "aborted: <why>" for an abort that is not a gate item), with
+#      gate_attempts. Stop D counts no line without a run_id (not a run);
 #   4. the watcher (netchaos-delay) or the watch-freeze issuer
 #      (freeze-after-netem), --timeout <length + 240> (the launch margin);
 #   5. loadgen-run.sh --cp-arm steady|crash <length> in the background (its own
@@ -106,6 +119,7 @@ START_WAIT_S=400
 RESULT_TRIES=12      # an issuer's result: every 5 s, up to 60 s
 KILL_WAIT_S=120      # after the kill is due, how long to wait for its result
 REJOIN_WAIT_S=150    # after the kill, how long to wait for the target to stream again
+GATE_RETRY_S=30      # correction 38.2: the wait before the gate's one retry
 T=20
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(cd "${HERE}/.." && pwd)"
@@ -277,6 +291,11 @@ REASONS=()
 STATUS=ok
 RUN_ID=""; EV=""; TARGET=""; TNODE=""; TZONE=""; NC_NAME=""; NC_LEADER=""
 KILL_SEEN=""; REJOIN_S=""; QK_NETEM=""; QR_NETEM=""; ROLE_AT_FREEZE=""; FAULT_LEADER=""
+KILL_DELAY=""
+# The gate's attempts (correction 38.2): GATE_FAILED is the failed item's
+# reason in this attempt, empty while it passes; GATE_KV_1 keeps attempt 1's
+# items when there is a retry; CONFIG_SET says step 3 changed the config.
+GATE_ATTEMPT=1; GATE_FAILED=""; GATE_KV_1=""; CONFIG_SET=false
 record_and_exit() { # exit code
   [[ "${DRY}" == true ]] && exit "$1"
   write_record
@@ -287,6 +306,103 @@ abort() { # reason
   REASONS+=("$1")
   echo "ABORTED: $1"
   record_and_exit 1
+}
+# gate_fail reason: a gate item failed in this attempt. The caller returns at
+# once; the retry, or after it the abort, is decided after the attempt.
+gate_fail() { GATE_FAILED="$1"; echo "gate attempt ${GATE_ATTEMPT} failed: $1"; }
+# config_back_idle file: before a retry or a gate abort, put the control plane
+# back to log 1.0 if step 3 changed it (it is idle: nothing has been armed).
+config_back_idle() {
+  [[ "${CONFIG_SET}" == true ]] || return 0
+  if "${SCRIPTS}/cp-ctl.sh" config log 1.0 > "${HDIR}/$1" 2>&1; then
+    CONFIG_SET=false; mark_change config "config log 1.0"
+    echo "control plane back to log 1.0 (idle) at $(wall)"
+  else
+    echo "cp-ctl.sh config log 1.0 FAILED (see $1)"
+  fi
+}
+# gate_abort: attempt 2 failed too. The abort record, exit 1; no run started,
+# and the session stops under 14.4 (correction 38.2).
+gate_abort() {
+  config_back_idle cp-config-gate-abort.json
+  STATUS="gate-abort: ${GATE_FAILED}"
+  REASONS+=("attempt ${GATE_ATTEMPT}: ${GATE_FAILED}")
+  echo "ABORTED: the gate failed in both attempts (${GATE_FAILED}); no run started: stop under 14.4"
+  record_and_exit 1
+}
+
+# The record (step 7). Defined before the gate, so an abort there can write
+# it (correction 38.1: it was defined after the run, and an abort exited 127).
+verdict_line() { grep -m1 "^$1" "${HDIR}/loadgen-run.out" 2>/dev/null || true; }
+check() { # name ok detail
+  HV+="$(jq -cn --arg n "$1" --arg ok "$2" --arg d "$3" '{name: $n, pass: ($ok == "true"), detail: $d}'),"
+  if [[ "$2" != true ]]; then [[ "${STATUS}" != ok ]] || STATUS=discarded; REASONS+=("$1: $3"); fi
+}
+write_record() {
+  local dest="" analysis="null" acted="null" out f
+  HV="${HV:-}"
+  [[ -z "${RUN_ID}" ]] || dest="${EVIDENCE}/runs/${RUN_ID}"
+  if [[ -n "${dest}" && -d "${dest}" ]]; then
+    cp "${HDIR}/scenario.yaml" "${HDIR}/scenario.sha256" "${dest}/"
+    for f in gate.txt fault-apply.txt fault-delete.txt netem-seen.txt issuer.txt qdisc-after-kill.txt qdisc-after-rejoin.txt; do
+      [[ ! -f "${HDIR}/${f}" ]] || cp "${HDIR}/${f}" "${dest}/"
+    done
+    [[ ! -d "${HDIR}/patroni" ]] || cp -r "${HDIR}/patroni" "${dest}/"
+  fi
+  jq -n --arg hid "${HID}" --arg sc "${SC_NAME}" --arg file "${SCEN_FILE#"${REPO_ROOT}"/}" --arg sha "${SC_SHA256}" \
+     --arg arm "${ARM}" --arg mode "${MODE}" --arg theta "${THETA}" --arg des "${DESIGNATED}" --arg env "${ENVIRONMENT}" \
+     --arg pod "${TARGET}" --arg node "${TNODE}" --arg zone "${TZONE}" --arg run "${RUN_ID}" --arg ev "${EV}" \
+     --arg status "${STATUS}" --arg gate "${GATE_KV}" --arg exp "${EXP_PID} ${EXP_SHA}" --arg changes "${CHANGES}" \
+     --arg gate_s "${GATE_S:-}" --arg switch_s "${SWITCH_S:-}" --arg launch_s "${LAUNCH_S:-}" --arg wait_s "${WAIT_S:-}" \
+     --arg nc "${NC_NAME}" --arg wlabel "${WATCH_LABEL}" --arg ilabel "${ISSUER_LABEL}" --arg lgv "${LG_VERDICTS:-}" --arg lgrc "${LG_RC:-}" \
+     --arg lgmode "${LG_MODE}" --arg role "${ROLE_AT_FREEZE}" --arg kill "${KILL_SEEN}" --arg qk "${QK_NETEM}" --arg qr "${QR_NETEM}" \
+     --arg rejoin "${REJOIN_S}" --arg fleader "${FAULT_LEADER}" --arg kdelay "${KILL_DELAY}" \
+     --arg attempts "${GATE_ATTEMPT}" --arg gate1 "${GATE_KV_1}" --arg retry_s "${GATE_RETRY_WAIT_S:-}" \
+     --argjson hv "[${HV%,}]" --argjson reasons "$(printf '%s\n' "${REASONS[@]+"${REASONS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
+    '{harness_id: $hid, scenario: {name: $sc, file: $file, sha256: $sha}, arm: $arm, mode: $mode, theta: ($theta | tonumber),
+      designated: $des, environment: $env, target: {pod: $pod, node: $node, zone: (if $zone == "" then null else $zone end)},
+      run_id: (if $run == "" then null else $run end), ev: (if $ev == "" then null else $ev end), expected_params: $exp,
+      loadgen_mode: $lgmode,
+      gate: ($gate | split("\n") | map(select(. != "")) | map(capture("^gate_(?<item>[^=]+)=(?<result>PASS|FAIL) (?<detail>.*)$"))),
+      gate_attempts: ($attempts | tonumber),
+      gate_attempt_1: (if $gate1 == "" then null else ($gate1 | split("\n") | map(select(. != "")) | map(capture("^gate_(?<item>[^=]+)=(?<result>PASS|FAIL) (?<detail>.*)$"))) end),
+      durations_s: {gate_to_launch: ($gate_s | tonumber? // null), switchover: ($switch_s | tonumber? // null),
+                    gate_retry_wait: ($retry_s | tonumber? // null),
+                    quiet_wait: ($wait_s | tonumber? // null), launch_to_start: ($launch_s | tonumber? // null)},
+      changes: ($changes | split("\n") | map(select(. != ""))),
+      networkchaos: (if $nc == "" then null else $nc end), watcher_label: $wlabel, issuer_label: $ilabel,
+      freeze: {role_at_freeze: (if $role == "" then null else $role end), kill_seen: ($kill == "yes"),
+               kill_delay_s: ($kdelay | tonumber? // null), crash_fault_leader: (if $fleader == "" then null else $fleader end),
+               qdisc_netem_after_kill: (if $qk == "" then null else $qk end),
+               qdisc_netem_after_rejoin: (if $qr == "" then null else $qr end), rejoin_after_kill_s: ($rejoin | tonumber? // null)},
+      loadgen_run_exit: ($lgrc | tonumber? // null), loadgen_verdicts: ($lgv | split("\n") | map(select(. != ""))),
+      harness_verdicts: $hv, status: $status, reasons: $reasons}' > "${HDIR}/run-record.json"
+  if [[ -n "${dest}" && -d "${dest}" ]]; then
+    cp "${HDIR}/run-record.json" "${dest}/"
+    if uv run --project "${REPO_ROOT}/infra/analysis" --frozen --quiet fyp-analysis run "${dest}" > "${dest}/analysis.json" 2> "${HDIR}/analysis.err"; then
+      analysis="$(jq -c '{injection: (.injection | if . then {t_s, source, flags, cross_check} else null end),
+                          outcome: {outcome: .outcome.outcome, reason: .outcome.reason, promoted: .outcome.promoted_member},
+                          metrics: {mttr_s: .metrics.mttr_s, disruption_s: .metrics.disruption_s, method: .metrics.method,
+                                    data_loss: .metrics.data_loss.data_loss},
+                          validity: {pass: .validity.pass, reason: .validity.reason}, missing}' "${dest}/analysis.json")"
+      acted="$(jq -c --argjson inj "$(jq '.injection.t_s // null' "${dest}/analysis.json")" -s \
+        '[.[] | select(.decision == "act")][0] | if . then {seq, t_s, from_injection_s: (if $inj then .t_s - $inj else null end), score} else null end' \
+        "${dest}/control-plane-t_s.jsonl" 2>/dev/null || echo null)"
+    else
+      echo "fyp-analysis run failed: $(tail -n 3 "${HDIR}/analysis.err" | tr '\n' ' ')"
+    fi
+  fi
+  out="$(jq -cn --arg sc "${SC_NAME}" --arg arm "${ARM}" --arg theta "${THETA}" --arg run "${RUN_ID}" --arg pid "${EXP_PID}" \
+          --arg status "${STATUS}" --argjson rec "$(cat "${HDIR}/run-record.json")" --argjson a "${analysis}" --argjson acted "${acted}" \
+          --arg hid "${HID}" --arg at "$(wall)" \
+    '{scenario: $sc, arm: $arm, theta: ($theta | tonumber), run_id: (if $run == "" then null else $run end), params_id: $pid,
+      verdicts: {harness: $rec.harness_verdicts, loadgen: $rec.loadgen_verdicts}, outcome: ($a.outcome // null),
+      metrics: ($a.metrics // null), validity: ($a.validity // null), injection: ($a.injection // null), acted: $acted,
+      freeze: $rec.freeze, durations_s: $rec.durations_s, gate_attempts: $rec.gate_attempts, status: $status, reasons: $rec.reasons, harness_id: $hid, recorded_at: $at}')"
+  echo "${out}" >> "${EVIDENCE}/matrix/${SESSION}.jsonl"
+  echo "matrix: ${out}"
+  echo "record: ${HDIR#"${REPO_ROOT}"/}/run-record.json$([[ -n "${dest}" && -d "${dest}" ]] && echo "; run folder ${dest#"${REPO_ROOT}"/}")"
+  echo "STATUS: ${STATUS}"
 }
 
 cluster_read() { # -> ${WORK}/cluster.json; first member that answers
@@ -312,7 +428,7 @@ gate_items_1_to_3() { # pass label
   fi
   # 1.1
   set +e; "${SCRIPTS}/netchaos.sh" check > "${HDIR}/gate-${pass}-netchaos-check.txt" 2>&1; rc=$?; set -e
-  [[ "${rc}" -eq 0 ]] || { gate "1.1${pass}" FAIL "netchaos.sh check exit ${rc} (a NetworkChaos exists or the read failed)"; abort "gate item 1.1: netchaos.sh check"; }
+  [[ "${rc}" -eq 0 ]] || { gate "1.1${pass}" FAIL "netchaos.sh check exit ${rc} (a NetworkChaos exists or the read failed)"; gate_fail "gate item 1.1: netchaos.sh check"; return 0; }
   local bad="" netem=""
   for m in ${MEMBERS}; do
     set +e; "${SCRIPTS}/freeze-kill.sh" --check "${m}" > "${HDIR}/gate-${pass}-fk-check-${m}.txt" 2>&1; rc=$?; set -e
@@ -320,13 +436,13 @@ gate_items_1_to_3() { # pass label
     set +e; "${SCRIPTS}/netchaos.sh" qdisc "${m}" > "${HDIR}/gate-${pass}-qdisc-${m}.txt" 2>&1; rc=$?; set -e
     grep -qx 'netem=no' "${HDIR}/gate-${pass}-qdisc-${m}.txt" || netem+=" ${m}($(grep -m1 '^netem=' "${HDIR}/gate-${pass}-qdisc-${m}.txt" || echo "read exit ${rc}"))"
   done
-  [[ -z "${bad}" ]] || { gate "1.1${pass}" FAIL "freeze-kill.sh --check:${bad}"; abort "gate item 1.1: a frozen cgroup or a failed check:${bad}"; }
-  [[ -z "${netem}" ]] || { gate "1.1${pass}" FAIL "a netem qdisc or a failed read:${netem}"; abort "gate item 1.1: netem left on a member:${netem}"; }
+  [[ -z "${bad}" ]] || { gate "1.1${pass}" FAIL "freeze-kill.sh --check:${bad}"; gate_fail "gate item 1.1: a frozen cgroup or a failed check:${bad}"; return 0; }
+  [[ -z "${netem}" ]] || { gate "1.1${pass}" FAIL "a netem qdisc or a failed read:${netem}"; gate_fail "gate item 1.1: netem left on a member:${netem}"; return 0; }
   gate "1.1${pass}" PASS "netchaos.sh check 0; freeze-kill.sh --check PASS and netem=no on ${MEMBERS}"
   # 1.2
-  "${SCRIPTS}/cp-ctl.sh" status > "${HDIR}/gate-${pass}-cp-status.json" 2>&1 || { gate "1.2${pass}" FAIL "cp-ctl.sh status failed"; abort "gate item 1.2: cp-ctl.sh status failed"; }
+  "${SCRIPTS}/cp-ctl.sh" status > "${HDIR}/gate-${pass}-cp-status.json" 2>&1 || { gate "1.2${pass}" FAIL "cp-ctl.sh status failed"; gate_fail "gate item 1.2: cp-ctl.sh status failed"; return 0; }
   local st="${HDIR}/gate-${pass}-cp-status.json" got
-  got="$(python3 -I -B "${SCEN_PY}" status-params "${st}")" || { gate "1.2${pass}" FAIL "no params in the status"; abort "gate item 1.2: no params"; }
+  got="$(python3 -I -B "${SCEN_PY}" status-params "${st}")" || { gate "1.2${pass}" FAIL "no params in the status"; gate_fail "gate item 1.2: no params"; return 0; }
   local armed mode thr pid sha
   armed="$(jq -r '.body.armed' "${st}")"; mode="$(jq -r '.body.mode' "${st}")"; thr="$(jq -r '.body.threshold' "${st}")"
   pid="$(sed -n 's/^params_id=//p' <<< "${got}")"; sha="$(sed -n 's/^params_sha256=//p' <<< "${got}")"
@@ -336,26 +452,33 @@ gate_items_1_to_3() { # pass label
   python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) == 1.0 else 1)' "${thr}" 2>/dev/null || why+=" threshold ${thr};"
   [[ "${pid}" == "${EXP_PID}" ]] || why+=" params_id ${pid} (want ${EXP_PID});"
   [[ "${sha}" == "${EXP_SHA}" ]] || why+=" params sha256 ${sha} (want ${EXP_SHA});"
-  [[ -z "${why}" ]] || { gate "1.2${pass}" FAIL "${why}"; abort "gate item 1.2:${why}"; }
+  [[ -z "${why}" ]] || { gate "1.2${pass}" FAIL "${why}"; gate_fail "gate item 1.2:${why}"; return 0; }
   gate "1.2${pass}" PASS "idle, log 1.0, ${pid}, sha256 ${sha}"
   # 1.3
-  cluster_read || { gate "1.3${pass}" FAIL "no member answered /cluster"; abort "gate item 1.3: /cluster unreadable"; }
+  cluster_read || { gate "1.3${pass}" FAIL "no member answered /cluster"; gate_fail "gate item 1.3: /cluster unreadable"; return 0; }
   cp "${WORK}/cluster.json" "${HDIR}/gate-${pass}-cluster.json"
   local n ns sched
   n="$(jq '.members | length' "${WORK}/cluster.json")"
   ns="$(jq '[.members[] | select(.state == "streaming")] | length' "${WORK}/cluster.json")"
   sched="$(jq -c '.scheduled_switchover // null' "${WORK}/cluster.json")"
   [[ "${n}" == 3 && "${ns}" == 2 && "${sched}" == null ]] \
-    || { gate "1.3${pass}" FAIL "members ${n}, streaming ${ns}, scheduled_switchover ${sched}"; abort "gate item 1.3: members ${n}, streaming ${ns}, scheduled_switchover ${sched}"; }
+    || { gate "1.3${pass}" FAIL "members ${n}, streaming ${ns}, scheduled_switchover ${sched}"; gate_fail "gate item 1.3: members ${n}, streaming ${ns}, scheduled_switchover ${sched}"; return 0; }
   LEADER="$(jq -r '[.members[] | select(.role == "leader") | .name] | if length == 1 then .[0] else "" end' "${WORK}/cluster.json")"
   gate "1.3${pass}" PASS "3 members, 2 streaming, no scheduled_switchover; leader ${LEADER:-none}"
 }
 
 # ---------------------------------------------------------------- 1. pre-run gate (D312)
-echo "== 1. pre-run gate"
 TG0="${T0}"
-gate_items_1_to_3 a
 SWITCH_S=""
+# run_gate: one attempt of the whole gate (correction 38.2): items 1.1 to 1.4,
+# steps 2 and 3, then items 1.6 and 1.5. A failed item sets GATE_FAILED and
+# returns 0 (a function called as a condition would run without set -e);
+# any other failure in steps 2 and 3 aborts at once, as before.
+run_gate() {
+echo "== 1. pre-run gate$([[ "${GATE_ATTEMPT}" -gt 1 ]] && echo ", attempt ${GATE_ATTEMPT} (the one retry)")"
+local sw=""
+gate_items_1_to_3 a
+[[ -z "${GATE_FAILED}" ]] || return 0
 if [[ "${DRY}" == true ]]; then
   echo "  (if the leader is not ${DESIGNATED}, D309:)"
   x "${HDIR}/gate-switchover.txt" "${SCRIPTS}/switchover.sh" --candidate "${DESIGNATED}"
@@ -367,14 +490,15 @@ else
     echo "1.4 leader ${LEADER:-none} is not ${DESIGNATED}: switchover.sh --candidate ${DESIGNATED} (the control plane is idle in log, item 1.2)"
     ts="$(mono_ns)"
     set +e; "${SCRIPTS}/switchover.sh" --candidate "${DESIGNATED}" > "${HDIR}/gate-switchover.txt" 2>&1; rc=$?; set -e
-    SWITCH_S="$(since "${ts}")"
+    SWITCH_S="$(since "${ts}")"; sw="${SWITCH_S}"
     mark_change db "switchover to ${DESIGNATED}"
-    [[ "${rc}" -eq 0 ]] || { gate 1.4 FAIL "switchover.sh exit ${rc} after ${SWITCH_S} s"; abort "gate item 1.4: the switchover to ${DESIGNATED} failed"; }
+    [[ "${rc}" -eq 0 ]] || { gate 1.4 FAIL "switchover.sh exit ${rc} after ${SWITCH_S} s"; gate_fail "gate item 1.4: the switchover to ${DESIGNATED} failed"; return 0; }
     echo "   switchover done in ${SWITCH_S} s; items 1.1 to 1.3 again"
     gate_items_1_to_3 b
+    [[ -z "${GATE_FAILED}" ]] || return 0
   fi
-  [[ "${LEADER}" == "${DESIGNATED}" ]] || { gate 1.4 FAIL "leader ${LEADER:-none}, want ${DESIGNATED}"; abort "gate item 1.4: leader ${LEADER:-none}"; }
-  gate 1.4 PASS "leader ${LEADER}$([[ -n "${SWITCH_S}" ]] && echo " after a switchover from the old leader in ${SWITCH_S} s")"
+  [[ "${LEADER}" == "${DESIGNATED}" ]] || { gate 1.4 FAIL "leader ${LEADER:-none}, want ${DESIGNATED}"; gate_fail "gate item 1.4: leader ${LEADER:-none}"; return 0; }
+  gate 1.4 PASS "leader ${LEADER}$([[ -n "${sw}" ]] && echo " after a switchover from the old leader in ${sw} s")"
 fi
 
 # ---------------------------------------------------------------- 2. target
@@ -417,6 +541,7 @@ if [[ "${DRY}" == true ]]; then
   x - "${SCRIPTS}/cp-ctl.sh" status
   mark_change config "config ${MODE} ${THETA}"
 else
+  CONFIG_SET=true
   "${SCRIPTS}/cp-ctl.sh" config "${MODE}" "${THETA}" > "${HDIR}/cp-config.json" 2>&1 || abort "cp-ctl.sh config ${MODE} ${THETA} failed"
   mark_change config "config ${MODE} ${THETA}"
   "${SCRIPTS}/cp-ctl.sh" status > "${HDIR}/cp-status-configured.json" 2>&1 || abort "cp-ctl.sh status after the config failed"
@@ -458,8 +583,30 @@ EOF
   sleep "${WAIT_S}"
   gate 1.6 PASS "waited ${WAIT_S} s: last database change $(kv db_age_s "${HDIR}/quiet.txt") s and last promotion $(kv history_age_s "${HDIR}/quiet.txt") s before; config $(kv config_age_s "${HDIR}/quiet.txt") s before (not counted)"
   set +e; "${SCRIPTS}/pre-run-gate.sh" > "${HDIR}/gate-pre-run-gate.txt" 2>&1; rc=$?; set -e
-  [[ "${rc}" -eq 0 ]] || { gate 1.5 FAIL "pre-run-gate.sh exit ${rc}"; abort "gate item 1.5: pre-run-gate.sh"; }
+  [[ "${rc}" -eq 0 ]] || { gate 1.5 FAIL "pre-run-gate.sh exit ${rc}"; gate_fail "gate item 1.5: pre-run-gate.sh"; return 0; }
   gate 1.5 PASS "$(grep -m1 '^GATE: PASS' "${HDIR}/gate-pre-run-gate.txt")"
+fi
+}
+
+run_gate
+if [[ "${DRY}" == true ]]; then
+  echo "  (if a gate item fails, correction 38.2: config log 1.0 if step 3 changed it; attempt 1's files to attempt-1/;"
+  echo "   sleep ${GATE_RETRY_S}; the whole gate once more; if it fails again: the abort record, exit 1, stop under 14.4)"
+elif [[ -n "${GATE_FAILED}" ]]; then
+  echo "== the gate's one retry (correction 38.2): attempt 1 failed before the start line: ${GATE_FAILED}"
+  GATE_FAILED_1="${GATE_FAILED}"
+  config_back_idle cp-config-gate-retry.json
+  mkdir -p "${HDIR}/attempt-1"
+  for f in "${HDIR}"/*; do
+    case "${f##*/}" in harness.txt|scenario.yaml|scenario.sha256|attempt-1) ;; *) mv "${f}" "${HDIR}/attempt-1/" ;; esac
+  done
+  GATE_KV_1="${GATE_KV}"; GATE_KV=""
+  echo "attempt 1's files are in ${HDIR#"${REPO_ROOT}"/}/attempt-1/; waiting ${GATE_RETRY_S} s"
+  tr0="$(mono_ns)"; sleep "${GATE_RETRY_S}"; GATE_RETRY_WAIT_S="$(since "${tr0}")"
+  GATE_ATTEMPT=2; GATE_FAILED=""
+  run_gate
+  if [[ -n "${GATE_FAILED}" ]]; then REASONS+=("attempt 1: ${GATE_FAILED_1}"); gate_abort; fi
+  echo "the gate passed in attempt 2"
 fi
 GATE_S=0; [[ "${DRY}" == true ]] || GATE_S="$(since "${TG0}")"
 
@@ -771,75 +918,7 @@ HIST_DETAIL="$(sed -n 's/^detail=//p' <<< "${HV_OUT}")"; HIST_DETAIL="${HIST_DET
 echo "patroni: history $(jq 'length' "${PD}/history.json" 2>/dev/null || echo '?') rows (timeline $(sed -n 's/^timeline=//p' <<< "${HV_OUT}")); logs $(for f in "${PD}"/*.log; do printf '%s %s B; ' "${f##*/}" "$(wc -c < "${f}" | tr -d ' ')"; done)"
 
 # ---------------------------------------------------------------- 7. record
-verdict_line() { grep -m1 "^$1" "${HDIR}/loadgen-run.out" 2>/dev/null || true; }
 LG_VERDICTS="$(sed -n '/^== verdicts/,$p' "${HDIR}/loadgen-run.out" | grep -E '^(exit check|STABLE|step 7 check|services|failover|old member|ENVELOPE|crash)' || true)"
-check() { # name ok detail
-  HV+="$(jq -cn --arg n "$1" --arg ok "$2" --arg d "$3" '{name: $n, pass: ($ok == "true"), detail: $d}'),"
-  if [[ "$2" != true ]]; then [[ "${STATUS}" != ok ]] || STATUS=discarded; REASONS+=("$1: $3"); fi
-}
-write_record() {
-  local dest="" analysis="null" acted="null" out f
-  HV="${HV:-}"
-  [[ -z "${RUN_ID}" ]] || dest="${EVIDENCE}/runs/${RUN_ID}"
-  if [[ -n "${dest}" && -d "${dest}" ]]; then
-    cp "${HDIR}/scenario.yaml" "${HDIR}/scenario.sha256" "${dest}/"
-    for f in gate.txt fault-apply.txt fault-delete.txt netem-seen.txt issuer.txt qdisc-after-kill.txt qdisc-after-rejoin.txt; do
-      [[ ! -f "${HDIR}/${f}" ]] || cp "${HDIR}/${f}" "${dest}/"
-    done
-    [[ ! -d "${HDIR}/patroni" ]] || cp -r "${HDIR}/patroni" "${dest}/"
-  fi
-  jq -n --arg hid "${HID}" --arg sc "${SC_NAME}" --arg file "${SCEN_FILE#"${REPO_ROOT}"/}" --arg sha "${SC_SHA256}" \
-     --arg arm "${ARM}" --arg mode "${MODE}" --arg theta "${THETA}" --arg des "${DESIGNATED}" --arg env "${ENVIRONMENT}" \
-     --arg pod "${TARGET}" --arg node "${TNODE}" --arg zone "${TZONE}" --arg run "${RUN_ID}" --arg ev "${EV}" \
-     --arg status "${STATUS}" --arg gate "${GATE_KV}" --arg exp "${EXP_PID} ${EXP_SHA}" --arg changes "${CHANGES}" \
-     --arg gate_s "${GATE_S:-}" --arg switch_s "${SWITCH_S:-}" --arg launch_s "${LAUNCH_S:-}" --arg wait_s "${WAIT_S:-}" \
-     --arg nc "${NC_NAME}" --arg wlabel "${WATCH_LABEL}" --arg ilabel "${ISSUER_LABEL}" --arg lgv "${LG_VERDICTS:-}" --arg lgrc "${LG_RC:-}" \
-     --arg lgmode "${LG_MODE}" --arg role "${ROLE_AT_FREEZE}" --arg kill "${KILL_SEEN}" --arg qk "${QK_NETEM}" --arg qr "${QR_NETEM}" \
-     --arg rejoin "${REJOIN_S}" --arg fleader "${FAULT_LEADER}" --arg kdelay "${KILL_DELAY}" \
-     --argjson hv "[${HV%,}]" --argjson reasons "$(printf '%s\n' "${REASONS[@]+"${REASONS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
-    '{harness_id: $hid, scenario: {name: $sc, file: $file, sha256: $sha}, arm: $arm, mode: $mode, theta: ($theta | tonumber),
-      designated: $des, environment: $env, target: {pod: $pod, node: $node, zone: (if $zone == "" then null else $zone end)},
-      run_id: (if $run == "" then null else $run end), ev: (if $ev == "" then null else $ev end), expected_params: $exp,
-      loadgen_mode: $lgmode,
-      gate: ($gate | split("\n") | map(select(. != "")) | map(capture("^gate_(?<item>[^=]+)=(?<result>PASS|FAIL) (?<detail>.*)$"))),
-      durations_s: {gate_to_launch: ($gate_s | tonumber? // null), switchover: ($switch_s | tonumber? // null),
-                    quiet_wait: ($wait_s | tonumber? // null), launch_to_start: ($launch_s | tonumber? // null)},
-      changes: ($changes | split("\n") | map(select(. != ""))),
-      networkchaos: (if $nc == "" then null else $nc end), watcher_label: $wlabel, issuer_label: $ilabel,
-      freeze: {role_at_freeze: (if $role == "" then null else $role end), kill_seen: ($kill == "yes"),
-               kill_delay_s: ($kdelay | tonumber? // null), crash_fault_leader: (if $fleader == "" then null else $fleader end),
-               qdisc_netem_after_kill: (if $qk == "" then null else $qk end),
-               qdisc_netem_after_rejoin: (if $qr == "" then null else $qr end), rejoin_after_kill_s: ($rejoin | tonumber? // null)},
-      loadgen_run_exit: ($lgrc | tonumber? // null), loadgen_verdicts: ($lgv | split("\n") | map(select(. != ""))),
-      harness_verdicts: $hv, status: $status, reasons: $reasons}' > "${HDIR}/run-record.json"
-  if [[ -n "${dest}" && -d "${dest}" ]]; then
-    cp "${HDIR}/run-record.json" "${dest}/"
-    if uv run --project "${REPO_ROOT}/infra/analysis" --frozen --quiet fyp-analysis run "${dest}" > "${dest}/analysis.json" 2> "${HDIR}/analysis.err"; then
-      analysis="$(jq -c '{injection: (.injection | if . then {t_s, source, flags, cross_check} else null end),
-                          outcome: {outcome: .outcome.outcome, reason: .outcome.reason, promoted: .outcome.promoted_member},
-                          metrics: {mttr_s: .metrics.mttr_s, disruption_s: .metrics.disruption_s, method: .metrics.method,
-                                    data_loss: .metrics.data_loss.data_loss},
-                          validity: {pass: .validity.pass, reason: .validity.reason}, missing}' "${dest}/analysis.json")"
-      acted="$(jq -c --argjson inj "$(jq '.injection.t_s // null' "${dest}/analysis.json")" -s \
-        '[.[] | select(.decision == "act")][0] | if . then {seq, t_s, from_injection_s: (if $inj then .t_s - $inj else null end), score} else null end' \
-        "${dest}/control-plane-t_s.jsonl" 2>/dev/null || echo null)"
-    else
-      echo "fyp-analysis run failed: $(tail -n 3 "${HDIR}/analysis.err" | tr '\n' ' ')"
-    fi
-  fi
-  out="$(jq -cn --arg sc "${SC_NAME}" --arg arm "${ARM}" --arg theta "${THETA}" --arg run "${RUN_ID}" --arg pid "${EXP_PID}" \
-          --arg status "${STATUS}" --argjson rec "$(cat "${HDIR}/run-record.json")" --argjson a "${analysis}" --argjson acted "${acted}" \
-          --arg hid "${HID}" --arg at "$(wall)" \
-    '{scenario: $sc, arm: $arm, theta: ($theta | tonumber), run_id: (if $run == "" then null else $run end), params_id: $pid,
-      verdicts: {harness: $rec.harness_verdicts, loadgen: $rec.loadgen_verdicts}, outcome: ($a.outcome // null),
-      metrics: ($a.metrics // null), validity: ($a.validity // null), injection: ($a.injection // null), acted: $acted,
-      freeze: $rec.freeze, durations_s: $rec.durations_s, status: $status, reasons: $rec.reasons, harness_id: $hid, recorded_at: $at}')"
-  echo "${out}" >> "${EVIDENCE}/matrix/${SESSION}.jsonl"
-  echo "matrix: ${out}"
-  echo "record: ${HDIR#"${REPO_ROOT}"/}/run-record.json$([[ -n "${dest}" && -d "${dest}" ]] && echo "; run folder ${dest#"${REPO_ROOT}"/}")"
-  echo "STATUS: ${STATUS}"
-}
-
 HV=""
 DEST="${EVIDENCE}/runs/${RUN_ID}"
 if [[ "${HAS_NC}" == true ]]; then

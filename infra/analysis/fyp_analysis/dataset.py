@@ -213,11 +213,24 @@ def load_info(evidence: Path, session: str, m: dict[str, Any]) -> RunInfo:
     return info
 
 
+def is_not_a_run(m: dict[str, Any]) -> bool:
+    """A matrix line that is not a run (brief correction 38.1): scenario-run.sh's
+    abort record, written before a run started. It has no run_id, and a gate
+    that failed twice gives the status "gate-abort: <item>". Stop D counts it
+    nowhere; not_runs() lists it."""
+    return not m.get("run_id") or str(m.get("status", "")).startswith("gate-abort")
+
+
+def not_runs(evidence: Path, sessions: list[str]) -> list[dict[str, Any]]:
+    """The abort records in the sessions' matrix files, as (session, line)."""
+    return [{"session": s, **m} for s in sessions for m in _matrix(evidence, s) if is_not_a_run(m)]
+
+
 def load_sessions(evidence: Path, sessions: list[str]) -> list[RunInfo]:
     out = []
     for s in sessions:
         for m in _matrix(evidence, s):
-            if m.get("scenario") in EVAL_SCENARIOS:
+            if m.get("scenario") in EVAL_SCENARIOS and not is_not_a_run(m):
                 out.append(load_info(evidence, s, m))
     return out
 

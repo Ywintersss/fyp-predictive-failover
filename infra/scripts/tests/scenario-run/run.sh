@@ -24,8 +24,20 @@
 #      51, two faults); the parameter hash of values-local.yaml equals the
 #      hash of a status answer carrying the same set, and differs when one
 #      number differs.
+#   G. The gate abort and the one retry (brief correction 38), not dry: the
+#      script in a scratch repo with fake sibling scripts and fake kubectl,
+#      sleep, uv, kind. G1 item 1.1a fails in both attempts: exit 1 (not
+#      127), run-record.json and one matrix line with run_id null, status
+#      gate-abort, gate_attempts 2, attempt 1's files in attempt-1/, one
+#      30 s wait, no load. G2 session 8's run 11 (designated patroni-1, 1.1b
+#      fails after the switchback): the retry passes with no second
+#      switchback, loadgen-run.sh exits before a start line, and no gate
+#      command follows the launch. G3 item 1.5 fails twice in a treat run:
+#      the config goes back to log 1.0 before the retry and before the abort.
+#      G4 write_record is defined before the gate runs.
 # Exit: 0 all pass; 1 a case failed. Usage: infra/scripts/tests/scenario-run/run.sh
-# shellcheck disable=SC2015
+# Section G's fake bodies and bash -c checks expand later, in their own shells (SC2016).
+# shellcheck disable=SC2015,SC2016
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(cd "${HERE}/../.." && pwd)"
@@ -213,6 +225,121 @@ json.dump({"body": {"params": p}}, open(sys.argv[3], "w"))' "${REPO}/infra/chart
 got="$(python3 -I -B "${PY}" status-params "${TMP}/st.json")"; got2="$(python3 -I -B "${PY}" status-params "${TMP}/st2.json")"
 [[ "${exp}" == "${got}" && "${exp}" != "${got2}" ]] && ok "C parameter hash: values-local.yaml == the status answer ($(sed -n 's/^params_id=//p' <<< "${exp}")), and differs on a changed number" \
   || bad "C parameter hash: ${exp} / ${got} / ${got2}"
+
+# ---------------------------------------------------------------- G. the gate abort and the one retry (correction 38)
+# Not dry runs: scenario-run.sh is copied into a scratch repo whose sibling
+# scripts (netchaos.sh, freeze-kill.sh, cp-ctl.sh, switchover.sh,
+# pre-run-gate.sh, loadgen-run.sh) and kubectl, sleep, uv and kind are fakes
+# that log every call. No run starts: loadgen-run.sh's fake exits before a
+# start line.
+G="${TMP}/g"; GR="${G}/repo"; GS="${G}/st"
+mkdir -p "${GR}/infra/scripts/experiment/lib" "${GR}/infra/charts/control-plane" "${GR}/docs/evidence" "${G}/bin" "${GS}"
+cp "${SR}" "${GR}/infra/scripts/experiment/"
+cp "${PY}" "${GR}/infra/scripts/experiment/lib/"
+cp -r "${SCRIPTS}/experiment/scenarios" "${GR}/infra/scripts/experiment/"
+cp "${REPO}/infra/charts/control-plane/values-local.yaml" "${GR}/infra/charts/control-plane/"
+python3 -I -c '
+import json, re, sys
+t = open(sys.argv[1]).read().split("\nparams:\n", 1)[1]
+p = {"params_id": re.search(r"params_id: (\S+)", t).group(1), "window_s": 30}
+for n in ("repl_lag", "write_mean"):
+    m = re.search(n + r": \{b: (\S+), c: (\S+), w: (\S+)\}", t)
+    p[n] = {"b": float(m.group(1)), "c": float(m.group(2)), "w": float(m.group(3))}
+json.dump(p, open(sys.argv[2], "w"))' "${REPO}/infra/charts/control-plane/values-local.yaml" "${GS}/params.json"
+fake() { # path body: a logging fake
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "${FAKE_ST}/calls.log"\n%s\n' "${1##*/}" "$2" > "$1"; chmod +x "$1"
+}
+GSB="${GR}/infra/scripts"
+fake "${GSB}/netchaos.sh" 'case "$1" in check) echo "CHECK: CLEAN";; qdisc) echo "qdisc noqueue 0: root"; echo "netem=no";; *) exit 9;; esac'
+fake "${GSB}/freeze-kill.sh" '[[ "$1" == --check ]] || exit 9
+n=$(( $(cat "${FAKE_ST}/fk-$2" 2>/dev/null || echo 0) + 1 )); echo "${n}" > "${FAKE_ST}/fk-$2"
+if [[ "$2" == "${FK_FAIL_MEMBER:-}" && " ${FK_FAIL_CALLS:-} " == *" ${n} "* ]]; then echo "error: read: connection reset by peer" >&2; exit 1; fi
+echo "CHECK: PASS"'
+fake "${GSB}/cp-ctl.sh" 'case "$1" in
+  status) jq -n --slurpfile p "${FAKE_ST}/params.json" --arg m "$(cat "${FAKE_ST}/mode" 2>/dev/null || echo log)" --arg t "$(cat "${FAKE_ST}/theta" 2>/dev/null || echo 1.0)" "{http_status: 200, body: {armed: false, mode: \$m, threshold: (\$t | tonumber), params: \$p[0]}}";;
+  config) echo "$2" > "${FAKE_ST}/mode"; echo "$3" > "${FAKE_ST}/theta"; echo "{\"http_status\": 200}";;
+  *) exit 9;; esac'
+fake "${GSB}/switchover.sh" '[[ "$1" == --candidate ]] && echo "$2" > "${FAKE_ST}/leader" && echo "SWITCHOVER: DONE"'
+fake "${GSB}/pre-run-gate.sh" 'if [[ -n "${PRG_FAIL:-}" ]]; then echo "GATE: FAIL replay lag"; exit 1; fi; echo "GATE: PASS (fake)"'
+fake "${GSB}/loadgen-run.sh" 'echo "ERROR: the fake loadgen-run.sh starts no run"; exit 3'
+fake "${G}/bin/kubectl" 'case "$*" in
+  "config view --minify"*) echo "https://127.0.0.1:6443";;
+  *proxy/cluster) jq -n --arg l "$(cat "${FAKE_ST}/leader")" "{members: [(\"patroni-0\",\"patroni-1\",\"patroni-2\") | {name: ., role: (if . == \$l then \"leader\" else \"replica\" end), state: (if . == \$l then \"running\" else \"streaming\" end), timeline: 1}]}";;
+  *proxy/config) echo "{\"ttl\": 20}";;
+  *"get pod "*"-o json") echo "{\"spec\": {\"nodeName\": \"node-a\"}}";;
+  *restartCount*) echo 0;;
+  "get node "*) echo "";;
+  *" exec "*) date +%s%N; echo "[]";;
+  *) exit 98;; esac'
+fake "${G}/bin/sleep" 'exit 0'
+for t in uv kind; do fake "${G}/bin/${t}" 'exit 99'; done
+: > "${G}/kubeconfig"
+greal() { # case-name env... -- args...: reset the fakes' state, run, keep exit and output
+  local name="$1" envs=(); shift
+  while [[ "$1" != -- ]]; do envs+=("$1"); shift; done; shift
+  rm -rf "${GS:?}"/fk-* "${GS}/mode" "${GS}/theta" "${GS}/calls.log" "${GR}/docs/evidence/p7test" "${GR}/docs/evidence/matrix"
+  echo patroni-0 > "${GS}/leader"
+  env -u FYP_TARGET -u DESIGNATED_LEADER -u EXPECTED_PARAMS_ID -u EXPECTED_PARAMS_SHA256 PATH="${G}/bin:${PATH}" FAKE_ST="${GS}" \
+    KUBECONFIG="${G}/kubeconfig" EV_TAG=p7test EV_DIR_NAME=p7test SESSION=p7test "${envs[@]}" \
+    "${GR}/infra/scripts/experiment/scenario-run.sh" "$@" > "${G}/${name}.out" 2>&1
+  echo $? > "${G}/${name}.rc"
+  GH="$(find "${GR}/docs/evidence/p7test" -mindepth 1 -maxdepth 1 -type d -name 's*' | head -n 1)"
+  cp "${GS}/calls.log" "${G}/${name}.calls" 2>/dev/null || : > "${G}/${name}.calls"
+}
+gcheck() { # name condition-description test...
+  local name="$1" what="$2"; shift 2
+  if "$@" > /dev/null; then ok "G ${name}: ${what}"; else bad "G ${name}: ${what}"; sed 's/^/    /' "${G}/${name}.out" | tail -n 25; fi
+}
+
+# G1: both attempts fail item 1.1a (a check on patroni-2 fails): the abort
+# record under gate-abort, exit 1 (not 127), no load, one 30 s wait.
+greal g1 FK_FAIL_MEMBER=patroni-2 FK_FAIL_CALLS="1 2" -- blip ref
+R="${GH}/run-record.json"; M="${GR}/docs/evidence/matrix/p7test.jsonl"
+gcheck g1 "exit 1 (the abort's own code), not 127, and no 'command not found'" \
+  bash -c '[[ "$(cat "$1")" == 1 ]] && ! grep -q "command not found" "$2"' _ "${G}/g1.rc" "${G}/g1.out"
+gcheck g1 "run-record.json: status gate-abort on item 1.1, run_id null, gate_attempts 2, both attempts in the reasons" \
+  jq -e '(.status | startswith("gate-abort: gate item 1.1: a frozen cgroup or a failed check: patroni-2(exit 1)")) and .run_id == null
+         and .gate_attempts == 2 and (.reasons | length == 2) and (.reasons[0] | startswith("attempt 1: gate item 1.1"))
+         and (.reasons[1] | startswith("attempt 2: gate item 1.1")) and .gate_attempt_1[0].item == "1.1a" and .gate_attempt_1[0].result == "FAIL"
+         and .gate[0].item == "1.1a" and .gate[0].result == "FAIL" and .durations_s.gate_retry_wait != null' "${R}"
+gcheck g1 "one matrix line: run_id null, status gate-abort, gate_attempts 2" \
+  jq -e -s 'length == 1 and .[0].run_id == null and (.[0].status | startswith("gate-abort: ")) and .[0].gate_attempts == 2' "${M}"
+gcheck g1 "attempt 1's evidence kept in attempt-1/, attempt 2's beside it" \
+  bash -c 'grep -q "^gate_1.1a=FAIL" "$1/attempt-1/gate.txt" && [[ -f "$1/attempt-1/gate-a-fk-check-patroni-2.txt" && -f "$1/gate-a-fk-check-patroni-2.txt" ]] && grep -q "^gate_1.1a=FAIL" "$1/gate.txt"' _ "${GH}"
+gcheck g1 "one sleep ${GATE_RETRY_S:-30}, no loadgen-run.sh, no config change, no switchover; 'stop under 14.4' printed" \
+  bash -c '[[ "$(grep -c "^sleep 30$" "$1")" == 1 ]] && ! grep -qE "^(loadgen-run.sh|switchover.sh)|^cp-ctl.sh config" "$1" && grep -q "stop under 14.4" "$2"' _ "${G}/g1.calls" "${G}/g1.out"
+
+# G2: session 8's run 11: designated patroni-1, leader patroni-0; the
+# switchback passes, then the check on patroni-2 fails at 1.1b. The retry
+# passes (no second switchback); loadgen-run.sh then exits before a start
+# line: an abort, and no third gate (never a retry once the load started).
+greal g2 FK_FAIL_MEMBER=patroni-2 FK_FAIL_CALLS="2" -- --designated patroni-1 blip ref
+R="${GH}/run-record.json"
+gcheck g2 "exit 1, no 'command not found'" bash -c '[[ "$(cat "$1")" == 1 ]] && ! grep -q "command not found" "$2"' _ "${G}/g2.rc" "${G}/g2.out"
+gcheck g2 "attempt 1 holds 1.1a to 1.3a PASS, the switchover and 1.1b FAIL; attempt 2 passes 1.1a to 1.5 with no 1.1b" \
+  bash -c 'grep -q "^gate_1.1b=FAIL freeze-kill.sh --check: patroni-2(exit 1)" "$1/attempt-1/gate.txt" && [[ -f "$1/attempt-1/gate-switchover.txt" ]] \
+    && [[ "$(cut -d= -f1 "$1/gate.txt" | tr "\n" " ")" == "gate_1.1a gate_1.2a gate_1.3a gate_1.4 gate_1.6 gate_1.5 " ]] && ! grep -q "=FAIL" "$1/gate.txt"' _ "${GH}"
+gcheck g2 "one switchover, one sleep 30, then loadgen-run.sh once with no gate command after it" \
+  bash -c '[[ "$(grep -c "^switchover.sh" "$1")" == 1 && "$(grep -c "^sleep 30$" "$1")" == 1 && "$(grep -c "^loadgen-run.sh" "$1")" == 1 ]] \
+    && ! sed -n "/^loadgen-run.sh/,\$p" "$1" | tail -n +2 | grep -qE "^(netchaos.sh|freeze-kill.sh|switchover.sh|pre-run-gate.sh|sleep 30)"' _ "${G}/g2.calls"
+gcheck g2 "the record: gate_attempts 2, attempt 1's items, status aborted (loadgen-run.sh before the start), run_id null, no attempt-1 reason" \
+  jq -e '.gate_attempts == 2 and ([.gate_attempt_1[] | .item + "=" + .result] == ["1.1a=PASS","1.2a=PASS","1.3a=PASS","1.1b=FAIL"])
+         and (.status | startswith("aborted: loadgen-run.sh exited (3) before the run started")) and .run_id == null
+         and (.reasons | length == 1) and .target.pod == "patroni-1"' "${R}"
+
+# G3: item 1.5 fails in both attempts of a treat run: the config (act 0.5) is
+# put back to log 1.0 before the retry and again before the abort.
+greal g3 PRG_FAIL=1 -- blip treat 0.5
+gcheck g3 "exit 1; config act 0.5, log 1.0, act 0.5, log 1.0 in that order; the control plane left in log 1.0" \
+  bash -c '[[ "$(cat "$1")" == 1 && "$(grep "^cp-ctl.sh config" "$2" | tr "\n" ";")" == "cp-ctl.sh config act 0.5;cp-ctl.sh config log 1.0;cp-ctl.sh config act 0.5;cp-ctl.sh config log 1.0;" && "$(cat "$3/mode") $(cat "$3/theta")" == "log 1.0" ]]' \
+  _ "${G}/g3.rc" "${G}/g3.calls" "${GS}"
+gcheck g3 "status gate-abort on item 1.5; cp-config-gate-retry.json in attempt-1/, cp-config-gate-abort.json beside the record" \
+  bash -c 'jq -e "(.status | startswith(\"gate-abort: gate item 1.5\")) and .gate_attempts == 2" "$1/run-record.json" >/dev/null \
+    && [[ -f "$1/attempt-1/cp-config-gate-retry.json" && -f "$1/cp-config-gate-abort.json" ]] && ! grep -q "^loadgen-run.sh" "$2"' _ "${GH}" "${G}/g3.calls"
+
+# G4: write_record and check are defined before the gate runs (the 127 path).
+wr="$(grep -n '^write_record() {' "${SR}" | cut -d: -f1)"; rg="$(grep -n '^run_gate$' "${SR}" | head -n 1 | cut -d: -f1)"
+[[ -n "${wr}" && -n "${rg}" && "${wr}" -lt "${rg}" ]] && ok "G4 write_record (line ${wr}) is defined before the gate runs (line ${rg})" || bad "G4 write_record ${wr:-absent}, run_gate ${rg:-absent}"
 
 if [[ "${fail}" -eq 0 ]]; then echo "SCENARIO-RUN TESTS: ALL PASS"; else echo "SCENARIO-RUN TESTS: FAIL"; fi
 exit "${fail}"
