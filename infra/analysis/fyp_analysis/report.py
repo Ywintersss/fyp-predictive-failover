@@ -160,10 +160,13 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
             failed = [r for r in cref if r.scenario == sc and r.outcome == "failed"]
             # A live run that acted (counted under D335) before its own freeze
             # (a scenario with no freeze: any counted act).
+            # 44.2: only in a failing scenario (FAILS); an act in a survived
+            # scenario prevented nothing and goes to fp_act_costs instead.
             pro = [
                 by_id[lv["run_id"]]
                 for lv in live_at
                 if lv["scenario"] == sc
+                and sc in FAILS
                 and lv.get("crossed")
                 and lv.get("kind") == "act"  # 31.3: a refused crossing has no MTTR
                 and (lv["act"].get("dt_freeze_s") is None or lv["act"]["dt_freeze_s"] < 0)
@@ -285,6 +288,10 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
         "replay_checks": replay_checks(cref, cells, ev["checks"], by_id),
         "d340_points": d340_points(per_theta, lives, by_id),
         "tp_vs_freeze": tp_vs_freeze(per_theta),
+        "tp_vs_freeze_grid": tp_vs_freeze_grid(cref, cells),
+        "fp_act_costs": fp_act_costs(lives, by_id),
+        "survival_costs": survival_costs(cref),
+        "fe_scores": fe_scores(cref),
         "runs": [
             {
                 "session": r.session,
@@ -426,6 +433,144 @@ def tp_vs_freeze(per_theta: dict[str, Any]) -> list[dict[str, Any]]:
                 "n": len(xs),
                 "after_freeze": sum(1 for x in xs if x["crossing_minus_freeze_s"] > 0),
                 "before_freeze": sum(1 for x in xs if x["crossing_minus_freeze_s"] < 0),
+                "by_scenario": {sc: _before_after([x for x in xs if x["scenario"] == sc]) for sc in FAILS},
+            }
+        )
+    return out
+
+
+def _before_after(xs: list[dict[str, Any]]) -> dict[str, int]:
+    """44.3: TPs by crossing − freeze_before: before (< 0), at (= 0), after (> 0)."""
+    d = [x["crossing_minus_freeze_s"] for x in xs]
+    return {
+        "n": len(d),
+        "before": sum(1 for v in d if v < 0),
+        "at": sum(1 for v in d if v == 0),
+        "after": sum(1 for v in d if v > 0),
+    }
+
+
+def tp_vs_freeze_grid(
+    cref: list[RunInfo], cells: dict[str, dict[float, dict[str, Any]]], grid: tuple[float, ...] = replay.GRID
+) -> dict[str, Any]:
+    """44.3 over the whole grid, for both failing scenarios: per θ and
+    scenario, the TPs before and after the freeze (crossing − freeze_before,
+    D336's crossing as replayed). Also, per failed reference, the highest
+    judged score before its freeze and before its detection: at a θ up to the
+    first the TP comes before the freeze; above it and up to the second,
+    after; above both, an FN. A crash reference's freeze is its injection
+    (D254), so every crash TP is at or after it."""
+    failed = [r for r in cref if r.scenario in FAILS and r.outcome == "failed"]
+    rows = []
+    for th in grid:
+        row: dict[str, Any] = {"theta": th}
+        for sc in FAILS:
+            xs = []
+            for r in failed:
+                if r.scenario != sc:
+                    continue
+                c = cells[r.run_id][th]
+                if c["cell"] == "TP":
+                    xs.append(
+                        {"crossing_minus_freeze_s": crossing_minus_freeze(c["crossing"]["t_s"], r.freeze_before_t_s)}
+                    )
+            row[sc] = _before_after([x for x in xs if x["crossing_minus_freeze_s"] is not None])
+        rows.append(row)
+    refs = []
+    for r in failed:
+        tr = r.trace
+        fz = r.freeze_before_t_s
+        refs.append(
+            {
+                "session": r.session,
+                "run_id": r.run_id,
+                "scenario": r.scenario,
+                "freeze_minus_inj_s": None if fz is None or r.inj_t_s is None else fz - r.inj_t_s,
+                "max_before_freeze": replay.max_score(tr, fz) if tr and fz is not None else None,
+                "max_before_detection": replay.max_score(tr, r.detection_t_s) if tr else None,
+            }
+        )
+    return {"grid": rows, "references": refs}
+
+
+def fp_act_costs(lives: dict[str, Any], by_id: dict) -> list[dict[str, Any]]:
+    """44.2: a live act counted under D335 in a scenario not expected to fail
+    (a false positive) is not a D340 point. Its cost: the run's failed
+    transfers by status code and the disruption window of the promotion it
+    caused (the run's only promotion)."""
+    out = []
+    for rid, lv in lives.items():
+        if lv["scenario"] in FAILS or not lv.get("crossed") or lv.get("kind") != "act":
+            continue
+        r = by_id[rid]
+        m = r.analysis.get("metrics") or {}
+        out.append(
+            {
+                "session": r.session,
+                "run_id": rid,
+                "scenario": r.scenario,
+                "theta": lv["theta"],
+                "act_dt_inj_s": lv["act"]["dt_inj_s"],
+                "action_result": lv["act"]["action_result"],
+                "caused_promotion": lv.get("caused_promotion"),
+                "failed_by_code": r.failed_by_code,
+                "failed_total": sum(r.failed_by_code.values()),
+                "present_not_acked": (r.row_ids or {}).get("present_not_acked"),
+                "disruption_s": m.get("disruption_s"),
+                "mttr_s": m.get("mttr_s"),
+            }
+        )
+    return sorted(out, key=lambda x: (x["theta"], x["run_id"]))
+
+
+def survival_costs(cref: list[RunInfo]) -> list[dict[str, Any]]:
+    """44.2: each survived reference's own cost (D320), beside the FP acts'."""
+    out = []
+    for r in cref:
+        if r.outcome != "survived":
+            continue
+        fc = (r.analysis.get("outcome") or {}).get("fault_cost") or {}
+        out.append(
+            {
+                "session": r.session,
+                "run_id": r.run_id,
+                "scenario": r.scenario,
+                "failed_by_code": r.failed_by_code,
+                "failed_total": sum(r.failed_by_code.values()),
+                "fault_cost_count": fc.get("count"),
+                "fault_cost_t_s": [fc.get("first_t_s"), fc.get("last_t_s")] if fc else None,
+                "present_not_acked": (r.row_ids or {}).get("present_not_acked"),
+            }
+        )
+    return out
+
+
+def fe_scores(cref: list[RunInfo]) -> list[dict[str, Any]]:
+    """44.4: each slow reference's judged scores under Fe alone, from
+    injection to the freeze (slow-then-crash) or to the fault end
+    (slow-recovers, D341): n, median and max. Stale lines are left out."""
+    out = []
+    for r in cref:
+        if r.scenario not in ("slow-then-crash", "slow-recovers") or r.trace is None:
+            continue
+        if r.scenario == "slow-then-crash":
+            end, src = r.freeze_before_t_s, "freeze_before"
+        else:
+            end, _ = fault_end(r.scenario, r.analysis["injection"], r.thaw_t_s)
+            src = "fault end (D341)"
+        xs = [e for e in r.trace.evals if e.judged and e.score is not None and (end is None or e.t_s < end)]
+        sc = [e.score for e in xs]
+        out.append(
+            {
+                "session": r.session,
+                "run_id": r.run_id,
+                "scenario": r.scenario,
+                "outcome": r.outcome,
+                "end": src,
+                "window_s": None if end is None else end - r.inj_t_s,
+                "n": len(sc),
+                "median": statistics.median(sc) if sc else None,
+                "max": max(sc) if sc else None,
             }
         )
     return out
@@ -864,12 +1009,23 @@ def markdown(rep: dict[str, Any]) -> str:
             )
         a("")
 
-    a("### TP crossings against the freeze (D336, 37.4.3)\n")
-    a("| θ | TPs (failing scenarios) | After the freeze | Before the freeze | Crossing − freeze_before, per TP |")
-    a("|---|---|---|---|---|")
+    _fp_costs_md(a, rep)
+
+    a("### TP crossings against the freeze (D336, 37.4.3, 44.3)\n")
+    a("Live thresholds, every TP of both failing scenarios. A crash reference's freeze is its injection (D254).\n")
+    a(
+        "| θ | TPs (failing scenarios) | After the freeze | Before the freeze | slow-then-crash: n, before, after | "
+        "crash: n, before, after | Crossing − freeze_before, per TP |"
+    )
+    a("|---|---|---|---|---|---|---|")
     for t in rep.get("tp_vs_freeze", []):
+        bs = t.get("by_scenario") or {}
+        cols = " | ".join(
+            f"{bs[sc]['n']}, {bs[sc]['before']}, {bs[sc]['after']}" if sc in bs else "–"
+            for sc in ("slow-then-crash", "crash")
+        )
         a(
-            f"| {t['theta']} | {t['n']} | {t['after_freeze']} | {t['before_freeze']} | "
+            f"| {t['theta']} | {t['n']} | {t['after_freeze']} | {t['before_freeze']} | {cols} | "
             + (
                 "; ".join(
                     f"`{x['run_id'][-4:]}` ({x['scenario']}) {x['crossing_minus_freeze_s']:+.3f} s" for x in t["tps"]
@@ -879,6 +1035,8 @@ def markdown(rep: dict[str, Any]) -> str:
             + " |"
         )
     a("")
+    _tp_grid_md(a, rep)
+    _fe_md(a, rep)
 
     v = rep["validation"]
     a(
@@ -1021,3 +1179,107 @@ def markdown(rep: dict[str, Any]) -> str:
     for x in rep["excluded"]:
         a(f"- `{x['run_id']}` ({x['scenario']} {x['arm']}): {x['why']}")
     return "\n".join(L) + "\n"
+
+
+def _fp_costs_md(a, rep: dict[str, Any]) -> None:
+    """44.2's tables: FP acts' costs, then the survived references' own costs."""
+    a("### False positives' acts and the survived references' costs (44.2)\n")
+    a(
+        "A live act in a scenario not expected to fail prevented no failure, so it is not a D340 point. "
+        "Its cost is the run's failed transfers and the disruption window of the promotion it caused.\n"
+    )
+    fpa = rep.get("fp_act_costs") or []
+    if not fpa:
+        a("No live act in a survived scenario.\n")
+    else:
+        a(
+            "| θ | Scenario | Session | run_id | Act (inj +) | action_result | Promotion caused | "
+            "Failed transfers by status code (total) | Present, never acked | Disruption window | MTTR |"
+        )
+        a("|---|---|---|---|---|---|---|---|---|---|---|")
+        for p in fpa:
+            cp = p["caused_promotion"]
+            cps = f"TL {cp['tl']} → {cp['new_leader']}" if cp else "none"
+            codes = ", ".join(f"{k} × {n}" for k, n in p["failed_by_code"].items()) or "none"
+            a(
+                f"| {p['theta']:.2f} | {p['scenario']} | {p['session']} | `{p['run_id']}` | {_f(p['act_dt_inj_s'])} s | "
+                f"{p['action_result']} | {cps} | {codes} ({p['failed_total']}) | {_f(p['present_not_acked'])} | "
+                f"**{_f(p['disruption_s'])} s** | {_f(p['mttr_s'])} s |"
+            )
+        a("")
+    sc_ = rep.get("survival_costs") or []
+    if sc_:
+        a("Survived references' own cost (D320), for comparison:\n")
+        a(
+            "| Scenario | Session | run_id | Failed transfers by status code (total) | Fault cost t_s range | Present, never acked |"
+        )
+        a("|---|---|---|---|---|---|")
+        for x in sc_:
+            codes = ", ".join(f"{k} × {n}" for k, n in x["failed_by_code"].items()) or "none"
+            rng = x["fault_cost_t_s"]
+            rs = f"{_f(rng[0])} to {_f(rng[1])}" if rng and rng[0] is not None else "–"
+            a(
+                f"| {x['scenario']} | {x['session']} | `{x['run_id']}` | {codes} ({x['failed_total']}) | {rs} | "
+                f"{_f(x['present_not_acked'])} |"
+            )
+        a("")
+
+
+def _tp_grid_md(a, rep: dict[str, Any]) -> None:
+    """44.3 over the whole grid, ranges with equal counts merged."""
+    g = rep.get("tp_vs_freeze_grid") or {}
+    if not g.get("grid"):
+        return
+    a(
+        "Over the whole grid (44.3): TPs per scenario before and after the freeze; θ ranges with the same counts merged.\n"
+    )
+    a("| θ | slow-then-crash TPs | before | after | crash TPs | before | after |")
+    a("|---|---|---|---|---|---|---|")
+    groups: list[list[Any]] = []
+    for row in g["grid"]:
+        key = tuple((row[sc]["n"], row[sc]["before"], row[sc]["after"]) for sc in ("slow-then-crash", "crash"))
+        if groups and groups[-1][2] == key:
+            groups[-1][1] = row["theta"]
+        else:
+            groups.append([row["theta"], row["theta"], key])
+    for s0, s1, k in groups:
+        th = f"{s0:.2f}" if s0 == s1 else f"{s0:.2f} to {s1:.2f}"
+        a(f"| {th} | {k[0][0]} | {k[0][1]} | {k[0][2]} | {k[1][0]} | {k[1][1]} | {k[1][2]} |")
+    a("")
+    a(
+        "Per failed reference: at a θ up to the highest score before the freeze the TP comes before it; above that "
+        "and up to the highest score before detection, after it; above both, an FN.\n"
+    )
+    a(
+        "| Scenario | Session | run_id | Freeze − injection | Highest score before the freeze (inj +) | Highest score before detection (inj +) |"
+    )
+    a("|---|---|---|---|---|---|")
+    for x in g["references"]:
+        mf, md = x["max_before_freeze"], x["max_before_detection"]
+        a(
+            f"| {x['scenario']} | {x['session']} | `{x['run_id']}` | {_f(x['freeze_minus_inj_s'])} s | "
+            + (f"{mf['score']:.4f} (+{mf['dt_s']:.3f} s)" if mf else "none")
+            + " | "
+            + (f"{md['score']:.4f} (+{md['dt_s']:.3f} s)" if md else "none")
+            + " |"
+        )
+    a("")
+
+
+def _fe_md(a, rep: dict[str, Any]) -> None:
+    """44.4's data: each slow reference's scores under Fe alone."""
+    fe = rep.get("fe_scores") or []
+    if not fe:
+        return
+    a("### Scores under Fe alone (44.4)\n")
+    a(
+        "Judged, non-stale evaluations from injection to the freeze (slow-then-crash) or the fault end (slow-recovers, D341).\n"
+    )
+    a("| Scenario | Session | run_id | Outcome | Window end | Window (s) | n | Median | Max |")
+    a("|---|---|---|---|---|---|---|---|---|")
+    for x in fe:
+        a(
+            f"| {x['scenario']} | {x['session']} | `{x['run_id']}` | {x['outcome']} | {x['end']} | {_f(x['window_s'])} | "
+            f"{x['n']} | {_f(x['median'], 4)} | {_f(x['max'], 4)} |"
+        )
+    a("")

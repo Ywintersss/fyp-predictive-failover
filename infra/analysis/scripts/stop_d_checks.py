@@ -3,7 +3,8 @@
 Runs the whole path (dataset.load_sessions -> report.report) on session 6's
 matrix and checks what p7-s6.md implies; then, over sessions 6 and 7,
 correction 31's rulings against p7-s6.md and p7-s7.md; then interim 4
-(correction 37) over sessions 6 to 8 against p7-s8.md. A disagreement is printed as DIFFERS
+(correction 37) over sessions 6 to 8 against p7-s8.md; and the final report
+(correction 44) over sessions 6 to 9 against p7-s9.md. A disagreement is printed as DIFFERS
 with both sides; nothing is bent to match. Exit 0 when every check passes or
 is a documented difference (see p7-d.md); 1 otherwise.
 
@@ -34,6 +35,13 @@ R = {
     11: "r-20261201T114751Z-421c",
 }
 S7_RUN7 = "r-20261201T163649Z-7bab"  # p7-s7.md run 7 (slow-then-crash treat 0.50)
+S7_RUN6 = "r-20261201T161838Z-90b8"  # p7-s7.md run 6 (slow-recovers treat 0.25), a live false positive
+S9 = {  # p7-s9.md's runs (stretch 11 to 14)
+    1: "r-20261203T031526Z-a8cc",
+    2: "r-20261203T032753Z-a87c",
+    3: "r-20261203T034136Z-e840",
+    4: "r-20261203T035515Z-473a",
+}
 S8 = {  # p7-s8.md's runs (committed 1 to 7, stretch 8 to 10)
     3: "r-20261202T105522Z-b757",
     7: "r-20261202T114444Z-4332",
@@ -244,6 +252,83 @@ def main(argv: list[str] | None = None) -> int:
             {p["run_id"] for p in rep8["post_detection"]} == {R[5], S7_RUN7} and not rep8["flagged_crossings"],
             f"post-detection {[p['run_id'][-4:] for p in rep8['post_detection']]}; "
             f"flagged {len(rep8['flagged_crossings'])}",
+        )
+
+    # Final (correction 44) over sessions 6 to 9, against p7-s9.md.
+    if (ev / "matrix" / "p7-s9.jsonl").is_file():
+        ss = ["p7-s6", "p7-s7", "p7-s8", "p7-s9"]
+        runs9 = load_sessions(ev, ss)
+        rep9 = report(runs9, ev, ss)
+        n = {k: c["n"] for k, c in rep9["counts"].items()}
+        chk(
+            "44.5: 32 runs (11 + 7 + 10 + 4), none excluded, no not-a-run line; 5 references per scenario",
+            len(runs9) == 32
+            and not rep9["excluded"]
+            and not rep9["not_runs"]
+            and all(n.get(f"{sc} ref") == 5 for sc in ("blip", "crash", "slow-recovers", "slow-then-crash")),
+            f"{len(runs9)} runs; {n}",
+        )
+        out9 = {r["run_id"]: r for r in rep9["runs"]}
+        chk(
+            "p7-s9.md: s9 blip ref survived, s9 slow-then-crash ref failed "
+            "(lock line t_s 204.471 patroni-1), all valid",
+            out9[S9[1]]["outcome"] == "survived"
+            and out9[S9[3]]["outcome"] == "failed"
+            and abs(out9[S9[3]]["detection"]["t_s"] - 204.471) < 5e-4
+            and out9[S9[3]]["detection"]["member"] == "patroni-1"
+            and all(out9[S9[k]]["valid"] for k in S9),
+            f"{out9[S9[1]]['outcome']}, {out9[S9[3]]['outcome']} {out9[S9[3]]['detection']}",
+        )
+        g50 = next(g for g in rep9["replay_checks"] if g["theta"] == 0.5 and g["scenario"] == "slow-then-crash")
+        g75 = next(g for g in rep9["replay_checks"] if g["theta"] == 0.75 and g["scenario"] == "slow-then-crash")
+        chk(
+            "p7-s9.md 10.2: the fifth slow-then-crash reference crosses 0.25 only; "
+            "references 2 of 5 at 0.50, 1 of 5 at 0.75",
+            g50["crossed"] == 2 and g50["n"] == 5 and g75["crossed"] == 1 and g75["n"] == 5,
+            f"0.50 {g50['crossed']} of {g50['n']}; 0.75 {g75['crossed']} of {g75['n']}",
+        )
+        pts = {(p["theta"], p["run_id"]): p for p in rep9["d340_points"]}
+        p2 = pts.get(("0.25", S9[2]))
+        chk(
+            "p7-s9.md 10.3: s9 run 2 is a D340 point at 0.25 (MTTR 3.085 s, 124 failed); 0.25 has n = 3",
+            p2 is not None and abs(p2["mttr_s"] - 3.085) < 5e-4 and p2["failed_total"] == 124 and p2["n"] == 3,
+            "; ".join(f"{k[0]} {k[1][-4:]} n {p['n']}" for k, p in pts.items()),
+        )
+        lv = {x["run_id"]: x for pt in rep9["per_theta"].values() for x in pt["live"]}
+        chk(
+            "p7-s9.md 10.4: s9 run 4 (treat 0.75) did not cross; s9 run 2 crossed at inj + 14.290 s",
+            lv[S9[4]]["crossed"] is False
+            and lv[S9[2]]["crossed"] is True
+            and abs(lv[S9[2]]["act"]["dt_inj_s"] - 14.290) < 5e-4,
+            f"run 4 {lv[S9[4]].get('why')}; run 2 {lv[S9[2]]['act']['dt_inj_s']:.3f}",
+        )
+        fpa = rep9["fp_act_costs"]
+        chk(
+            "44.2: s7 run 6 is out of D340 and in the FP costs (107 failed, disruption 3.188 s)",
+            all(p["scenario"] in ("slow-then-crash", "crash") for p in rep9["d340_points"])
+            and [p["run_id"] for p in fpa] == [S7_RUN6]
+            and fpa[0]["failed_total"] == 107
+            and abs(fpa[0]["disruption_s"] - 3.188) < 5e-4,
+            "; ".join(f"{p['run_id'][-4:]} {p['failed_total']} {p['disruption_s']:.3f}" for p in fpa),
+        )
+        tv = {t["theta"]: t for t in rep9["tp_vs_freeze"]}
+        chk(
+            "44.3: TPs before the freeze 5 of 5 at 0.25, 1 of 2 at 0.50, 0 of 1 at 0.75; no crash TP at a live θ",
+            [(tv[t]["before_freeze"], tv[t]["n"]) for t in ("0.25", "0.50", "0.75")] == [(5, 5), (1, 2), (0, 1)]
+            and all(tv[t]["by_scenario"]["crash"]["n"] == 0 for t in tv),
+            "; ".join(f"{t} {x['before_freeze']} of {x['n']} {x['by_scenario']}" for t, x in tv.items()),
+        )
+        blip = [x for x in rep9["survival_costs"] if x["scenario"] == "blip"]
+        chk(
+            "p7-s9.md 10.5: five blip references, each crossing 0.25 and 0.50 (FP); s9's cost 297",
+            len(blip) == 5
+            and next(x for x in blip if x["run_id"] == S9[1])["failed_total"] == 297
+            and all(
+                any(f["run_id"] == x["run_id"] for f in rep9["per_theta"][t]["fps"])
+                for x in blip
+                for t in ("0.25", "0.50")
+            ),
+            f"{[(x['run_id'][-4:], x['failed_total']) for x in blip]}",
         )
 
     fail = 0

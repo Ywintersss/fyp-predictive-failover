@@ -1,8 +1,15 @@
-# P7 Stop D: replay, classification, reports and plots (interim 4, 28 runs; paused for session 9)
+# P7 Stop D: replay, classification, reports and plots (final, 32 runs, sessions 6 to 9)
 
-Date: 1 Dec 2026 (UTC); interim 3 on 2 Dec 2026; interim 4 on 3 Dec 2026 (correction 37, `fd6e0e2`). Brief `docs/briefs/CC_Brief_P7_Experiment.md` Section 5 and corrections 22 and 23 (`c2848d3`), with rulings D335 to D337; interim 2 applies correction 24 (`860a4e2`), rulings D338 to D341. Offline: no EKS session was running. `git worktree list` at the start: one worktree, `/home/shawn/projects/fyp-predictive-failover c2848d3 [main]`.
+Date: 1 Dec 2026 (UTC); interim 3 on 2 Dec 2026; interim 4 on 3 Dec 2026 (correction 37, `fd6e0e2`); **final on 3 Dec 2026 (correction 44, `dc91acf`)**, after EKS session 9. Brief `docs/briefs/CC_Brief_P7_Experiment.md` Section 5 and corrections 22 and 23 (`c2848d3`), with rulings D335 to D337; interim 2 applies correction 24 (`860a4e2`), rulings D338 to D341. Offline: no EKS session was running. `git worktree list` at the start: one worktree, `/home/shawn/projects/fyp-predictive-failover c2848d3 [main]`.
 
-**Interim status.** This covers EKS sessions 6, 7 and 8: **28 runs** (11 + 7 + 10), the committed 25 plus session 8's stretch runs 8 to 10, which count because their order was fixed before session 8 (37.3). Session 8's run 11 is not a run (no start line, no load, no fault): it is in no count, and it stays first in the stretch list for session 9. Every figure is EKS, n = 1 per run. The counts are small: 9 failed and 9 survived references, and 10 live runs. Read every rate with its n. **Stop D now pauses for session 9** (37.5); its final report comes after it.
+**Final status.** This covers EKS sessions 6, 7, 8 and 9: **32 runs** (11 + 7 + 10 + 4): the committed 25, session 8's stretch runs 8 to 10 and session 9's stretch runs 11 to 14. Session 8's run 11 is not a run (no start line, no load, no fault; it has no matrix line) and is in no count. Every figure is EKS, n = 1 per run. The counts are small: **10 failed and 10 survived references (5 per scenario), and 12 live runs**. Read every rate with its n. Nothing is excluded, and validity passes in all 32 runs.
+
+**Final (correction 44).** The interim 4 outputs were backed up first (44.1, Section 8). Then:
+- **44.2:** D340's points come only from live acts before the freeze in a scenario expected to fail. Session 7's run 6 (`slow-recovers treat 0.25`) is out of D340 and in a new FP-costs table beside the survived references' own costs. D340 at 0.25 on slow-then-crash: **n = 3** with session 9's run 2 (n = 2 over sessions 6 to 8).
+- **44.3:** the TPs against the freeze are given for both failing scenarios, per live θ and over the whole grid. Crash has no TP at a live θ; its TPs at θ 0.00 to 0.23 all come after the freeze, which is its injection.
+- **44.4:** Section 5b quotes `p7-freeze.md` Section 5's predictions word for word and sets them against sessions 6 to 9.
+- **44.5:** Section 9 is regenerated over the 32 runs. Section 6 lists every decision taken alone across Stop D (1 to 30). `stop_d_checks.py` adds 8 checks over sessions 6 to 9, all pass.
+- **Session 9 changes two replay checks.** Its slow-then-crash reference (`e840`) crossed 0.25 only. At 0.50 the references are now 2 of 5 crossed, so the three live 0.50 checks are judged against a majority: s6 run 5 and s7 run 7 pass; **s8 run 9 fails** (it crossed before the freeze, the majority did not) and is listed under D339. At 0.75, 1 of 5: s8 run 7 still fails, session 9's run 4 (no act) passes.
 
 **Interim 4 (correction 37).** Two rulings are coded and the report is re-run over sessions 6 to 8 (new Section 5a):
 - **37.1:** D344's frozen gap ends at the earlier of the thaw and the reactive promotion. It changes nothing in the 28 runs (no blip treat run).
@@ -234,6 +241,42 @@ Under 31.2, the other three treat runs give:
 
 **37.4.5:** there are no late crossings (D343; none flagged after inj + 83.041 s). The post-detection acts are still session 6's run 5 and session 7's run 7, with their own costs (D346: 104 transfers and 3.167 s; 98 transfers and 3.131 s). Session 8 adds none: run 7's act came before its detection, and runs 3 and 9 had no reactive detection. The overrides list is in Section 9.
 
+## 5b. Final report (correction 44): FP acts, TPs against the freeze, predictions
+
+**44.2: a false positive's act is not an MTTR point.**
+- `report.py`: a live run gives a D340 point only when it acted (counted under D335) before its own freeze **in a scenario expected to fail** (`FAILS`: slow-then-crash, crash; plan 6.1). An act in a survived scenario goes to `fp_act_costs`.
+- Session 7's run 6 (`r-20261201T161838Z-90b8`, slow-recovers treat 0.25): act at inj + 21.344 s, `switched`, TL 8 → patroni-1 (the run's only promotion, act + 3.452 s). **107 failed transfers** (103 × 503 UPSTREAM_UNAVAILABLE, 4 × 503 DB_UNAVAILABLE), present but never acknowledged 0, **disruption window 3.188 s** (MTTR 3.047 s).
+- Beside it, the survived references' own cost (D320): the five blips 297 to 323 failed transfers each (all 503; one DB_UNAVAILABLE each), the five slow-recovers 0. So the false positive cost about a third of a blip's survival cost, in a scenario that costs nothing when left alone.
+- D340 at 0.25 on slow-then-crash: 2.760 s (2.102 to 3.094), **n 3** (s6 run 11, s8 run 3, s9 run 2), against the reference arm's 19.460 s (n 5). At 0.50: 3.065 s, n 1 (s8 run 9). At 0.75: not measured, n = 0. slow-recovers has no D340 point at any θ.
+- The trade-off plot (`tradeoff.png`) now has two points, both slow-then-crash.
+
+**44.3: TPs against the freeze, for both failing scenarios.**
+- At the live thresholds (crossing − freeze_before; before < 0, after > 0; none exactly at it):
+
+| θ | slow-then-crash TPs: before, after | crash TPs | TPs before the freeze, all |
+|---|---|---|---|
+| 0.25 | 5: **5 before** (−29.141, −25.495, −25.462, −26.953, −28.237 s), 0 after | 0 | **5 of 5** |
+| 0.50 | 2: **1 before** (`e7b7` −0.488 s), 1 after (`a747` +3.051 s) | 0 | **1 of 2** |
+| 0.75 | 1: 0 before, 1 after (`e7b7` +4.511 s) | 0 | **0 of 1** |
+
+- Over the whole grid (Section 9, "TP crossings against the freeze"): slow-then-crash has 5 TPs, all before the freeze, from 0.00 to 0.48; at 0.49, 4 before and 1 after (`a747`, whose highest score before the freeze is 0.4888); at 0.50, 1 before and 1 after; from 0.51 to 0.76 every TP is after the freeze; none from 0.77. **Crash's TPs all come after the freeze**: 5 at 0.00 (D261: any scored line), 2 from 0.01 to 0.08, 1 from 0.09 to 0.23 (session 8's `e6d3` at 0.0877 and `57ad` at 0.2330), none from 0.24.
+- The per-reference table in Section 9 gives each failed reference's highest score before its freeze and before its detection, so every TP's side of the freeze at every θ can be read off it.
+
+**44.4: predictions against outcomes.** `p7-freeze.md` Section 5 ("Predictions recorded before session 6"), quoted word for word:
+
+> - Fe scores about 0.49 (36.3), so θ 0.50 is expected to split across runs:
+>   some cross, some don't (item 138). The grid is not moved.
+> - At θ 0.25 both slow scenarios are expected to cross under Fe. At θ 0.75,
+>   neither is expected to cross before detection.
+
+| Prediction | What sessions 6 to 9 show | Source |
+|---|---|---|
+| "Fe scores about 0.49 (36.3)" | Under Fe alone (injection to the freeze or the fault end), the five slow-recovers references' medians are 0.4892 to 0.4948 (24 evaluations each) and their maxima 0.4925 to 0.5298. The five slow-then-crash references' maxima before the freeze are 0.4888 to 0.5033; their medians (0.3489 to 0.4306) are lower because their 45 s windows hold the rise after injection. | Section 9, "Scores under Fe alone" |
+| "θ 0.50 is expected to split across runs: some cross, some don't (item 138)" | **It split.** References: slow-recovers 2 of 5 crossed (+30.283, +65.894 s), slow-then-crash 2 of 5 before detection (`e7b7` 0.488 s before the freeze, `a747` 3.051 s after it). Live: slow-then-crash 1 of 3 crossed (s8 run 9, 11.1 s before the freeze); s6 run 5 and s7 run 7 acted only after detection; slow-recovers 0 of 1. Not under Fe: all five blips also reached 0.50 (0.5000 to 0.5056, 3.3 to 7.7 s after the thaw), with write_mean capped while its 30 s window held the 8 s freeze. | Section 9, θ = 0.50; replay checks |
+| "The grid is not moved." | **Held.** `eks-cal-1` (sha256 `f2250737…972b`) and the grid 0.00 to 1.00 by 0.01 were used unchanged in every run; `p7-score-freeze` still points at `d8bbfe0`. | `p7-freeze.md` Sections 1 and 2; every run's cp-status |
+| "At θ 0.25 both slow scenarios are expected to cross under Fe." | **Held.** All 10 slow references crossed 0.25: slow-then-crash 5 of 5 at inj + 15.863 to 19.541 s, each 25.5 to 29.1 s before the freeze; slow-recovers 5 of 5 at inj + 13.455 to 23.151 s, during the fault. Live: slow-then-crash 3 of 3 acted before the freeze (inj + 14.290 to 17.570 s); slow-recovers 1 of 1 acted (inj + 21.344 s, a false positive). | Section 9, θ = 0.25 |
+| "At θ 0.75, neither is expected to cross before detection." | **Held for slow-recovers; not for slow-then-crash in 2 of 8 runs.** slow-recovers: 0 of 5 references, 0 of 1 live. slow-then-crash: 1 of 5 references crossed before detection (`e7b7`, 0.7646, 4.511 s after the freeze) and 1 of 3 live runs acted before detection (s8 run 7, 0.7517, 3.691 s after the freeze, `cancelled`). Both came after the freeze, with write_mean capped. Before the freeze no slow run reached 0.75 (highest 0.5033). | Section 9, θ = 0.75; Section 5a |
+
 ## 6. Decisions taken alone
 
 1. **One loader (`dataset.py`).** classify, report and plots read the same `cli.analyse()` results, so a figure can't differ between tables.
@@ -246,7 +289,7 @@ Under 31.2, the other three treat runs give:
 8. **The trade-off plot** follows D340: proactive MTTR (not a change) against the FP rate, at θ 0.25 only in session 6 (2.102 s, n 1). The reference arm's MTTR for the same fault class (19.766 s, n 2) is drawn as a line for comparison. Interim 1's "MTTR change" with an imputed treatment arm is withdrawn.
 9. **Per-run plots** overlay each replica's replay lag from the session's `prom-export.sh` series (`raw-fyp_pg_replication_replay_lag_seconds.json`), placed on t_s with the same Placer. Only near-placed points are drawn.
 10. **D338's pre-fault maximum leaves out anchor-placed lines.** Their t_s can't place them before or after injection (rule 6.2). None before injection was anchor-placed in session 6.
-11. **D340's "acted before the freeze"** means a live act that counts under D335 and whose time is before the run's own freeze_before. For a scenario with no freeze, any counted act qualifies: session 7's run 6 (slow-recovers 0.25, 3.047 s, n 1).
+11. **Superseded by correction 44.2** (D340 counts only scenarios expected to fail). As first decided: **D340's "acted before the freeze"** means a live act that counts under D335 and whose time is before the run's own freeze_before. For a scenario with no freeze, any counted act qualifies: session 7's run 6 (slow-recovers 0.25, 3.047 s, n 1).
 12. **31.2's lock line for a later promotion** must come after the previous promotion's row. Otherwise a member promoted twice in one run would get its first promotion's lock line. No run in sessions 6 and 7 has that case; a pure test covers it.
 13. **31.2 with an anchor-placed act line:** the cause is not judged and there is no detection (rule 6.2), and classify already leaves such a run "not judged". There are none.
 14. **Superseded by correction 37.1** (the gap now ends at the earlier of the thaw and the reactive promotion). As first decided: **31.2's frozen gap has no end at the thaw.** The ruling says "after the freeze and before the reactive promotion". A `blip` treat run acting after its thaw would, read literally, cause nothing even though the leader is no longer frozen. No blip treat run is in the 25, so the code follows the ruling's words, and the case is noted here.
@@ -255,84 +298,68 @@ Under 31.2, the other three treat runs give:
 17. **Interim 3 runs on sessions 6 and 7 together** (`--session p7-s6 --session p7-s7`). Session 7's three references per class give majorities where session 6 had ties.
 18. **37.1's thaw** is the blip issuer's `thaw_before` stamp. It is the same stamp as `RunInfo.thaw_t_s` and D341's blip fault end. `thaw_confirmed` comes a few ms later; a leader may still be frozen in between, but no act in the 28 runs falls near a thaw.
 19. **37.2 and D340.** A run whose refused crossing comes before a later act is "crossed, refused". Its later act gives no D340 point (D340 counts acts, and 31.3 gives a refused crossing no MTTR); the act is reported beside it with its time and result. There are none in sessions 6 to 8. A `skip_gate` after the run's first act is not its first crossing, so the act keeps its time.
-20. **37.4.2's D340 points** are one row per live run that acted before its freeze (or, in a scenario with no freeze, any counted act), at its θ. n is the number of such rows for that θ and scenario. The failed transfers are the whole run's, by status code, as in the per-run transfer table.
+20. **37.4.2's D340 points** are one row per live run that acted before its freeze (as amended by 44.2: in a scenario expected to fail), at its θ. n is the number of such rows for that θ and scenario. The failed transfers are the whole run's, by status code, as in the per-run transfer table.
 21. **Section 9 is regenerated over the 28 runs** (`--session p7-s6 --session p7-s7 --session p7-s8`), with the interim 4 tables added. Interim 3's 18-run tables are at `12540d4`.
 22. **37.4.3 counts a TP as "after the freeze"** when crossing − freeze_before > 0, for the failing scenarios only. For `crash` the freeze is the injection, so every crash TP is after it. At the live θ there is no crash TP.
+23. **44.2's "a `failed` scenario"** is read as a scenario expected to fail (`FAILS`: slow-then-crash, crash; plan 6.1), not as the live run's own outcome: a treat run has no D300 outcome, and a prevented failure has none either. No definition changes.
+24. **44.2's FP cost** is the whole run's failed transfers by status code and the metrics' disruption window, which in a slow-recovers treat run is that of the act's promotion: the run's only promotion, and slow-recovers references cost 0 on their own. The table also gives MTTR and the promotion caused (D344).
+25. **The survived references' costs** are listed for every survived reference, slow-recovers (all 0) as well as blip, so the comparison shows both.
+26. **44.3's "every θ"**: the per-TP crossing − freeze listing stays at the live thresholds (it would repeat each reference up to 77 times over the grid); the whole grid is given as per-scenario counts before and after the freeze, θ ranges with equal counts merged, plus each failed reference's highest score before its freeze and before its detection, which fixes the side of the freeze for every TP at every θ.
+27. **44.3 counts a crossing exactly at the freeze separately** ("at", crossing − freeze_before = 0). There is none.
+28. **44.4's "Fe scores"** are each slow reference's judged, non-stale scores from injection to the freeze (slow-then-crash) or the fault end (slow-recovers, D341): n, median and max. Live runs are judged by their counted acts (D335). Where a prediction has several parts, each part is set against its own figures; a verdict is "held" or "not held" in how many runs, with no further reading.
+29. **The final run covers sessions 6 to 9** (`--session p7-s6 --session p7-s7 --session p7-s8 --session p7-s9`). Interim 4's 28-run outputs are at `bc9279c` and in `D:\Projects\FYP\Backup\stop-d-interim4-20261203\`.
+30. **Session 8's run 11** has no matrix line (it predates correction 38.1), so the "not a run" list in Section 9 is empty; it is named in the final status above instead.
 
-## 7. What the interim numbers say (n small; indicative only)
 
-Sessions 6, 7 and 8 together: 28 runs (interim 4). Interim 3's figures for sessions 6 and 7 are at `12540d4`.
+## 7. What the final numbers say (n small; indicative only)
 
-- **References:**
-  - 9 failed: slow-then-crash ×4, crash ×5.
-  - 9 survived: slow-recovers ×5, blip ×4.
-  - Validity passes in all 28 runs, and nothing is excluded.
-- **D338** is unchanged by session 8: the highest steady score is 0.0109 (session 6's run 7), so θ 0.00 and 0.01 are shaded.
+Sessions 6, 7, 8 and 9 together: 32 runs. Interim 4's figures over 28 runs are at `bc9279c`.
+
+- **References (20):**
+  - 10 failed: slow-then-crash ×5, crash ×5. Reference MTTR: slow-then-crash 19.460 s (19.228 to 20.234), crash 20.632 s (20.151 to 21.188); disruption 23.071 s and 22.664 s.
+  - 10 survived: slow-recovers ×5 (cost 0), blip ×5 (cost 297 to 323).
+  - Validity passes in all 32 runs, and nothing is excluded.
+- **D338** is unchanged: the highest steady score is 0.0109 (session 6's run 7), so θ 0.00 and 0.01 are shaded.
 - **θ 0.25:**
-  - **TP 4**, all slow-then-crash. Lead times 51, 48, 47 and 49 s. Each crossing comes 25.5 to 29.1 s before the freeze.
+  - **TP 5**, all slow-then-crash. Lead times 51, 48, 47, 49 and 50 s. Every crossing comes 25.5 to 29.1 s before the freeze.
   - FN 5: crash.
-  - **FP 9 of 9.** The blip crossings come 3.3 to 7.7 s after the thaw. The slow-recovers crossings come 13.5 to 23.2 s after injection, during the fault.
-  - All three live checks pass: s6 run 11, s7 run 6 (a live false positive) and s8 run 3.
-  - **Proactive MTTR (D340):**
-    - slow-then-crash **2.598 s (2.102 to 3.094), n 2** (s6 run 11, s8 run 3), against the reference arm's 19.509 s (n 4);
-    - slow-recovers 3.047 s, n 1: a false positive's cost, with no reference MTTR.
+  - **FP 10 of 10.** The blip crossings come 3.3 to 7.7 s after the thaw; the slow-recovers crossings 13.5 to 23.2 s after injection, during the fault.
+  - All four live checks pass: s6 run 11, s7 run 6 (a live false positive), s8 run 3, s9 run 2.
+  - **Proactive MTTR (D340):** slow-then-crash **2.760 s (2.102 to 3.094), n 3**, disruption 2.915 s, against the reference arm's 19.460 s (n 5). The false positive's cost is in Section 5b (107 transfers, 3.188 s).
 - **θ 0.50:**
-  - **TP 2:**
-    - s6 run 7: lead time 23 s, crossing 0.49 s before the freeze;
-    - s8 run 1 (`a747`): lead time 19 s, crossing **3.05 s after** the freeze.
-  - FN 7.
-  - **FP 6 of 9:** the four blips, plus slow-recovers s6 run 1 (+65.9 s) and s8 run 5 (`e7c5`, +30.3 s).
-  - The slow-recovers live check (s6 run 6) passes.
-  - All three slow-then-crash live checks are **no majority**, because the references split 2 and 2 (D337). The three runs:
-    - s6 run 5 and s7 run 7 acted after detection, so they are not crossed;
-    - s8 run 9 acted 11.1 s before the freeze and prevented the failure.
+  - **TP 2:** s6 `e7b7` (lead time 23 s, 0.49 s before the freeze); s8 `a747` (lead time 19 s, **3.05 s after** the freeze).
+  - FN 8.
+  - **FP 7 of 10:** the five blips, plus slow-recovers s6 `ee8a` (+65.9 s) and s8 `e7c5` (+30.3 s).
+  - Live checks: s6 run 6 (slow-recovers) passes. slow-then-crash references are now 2 of 5 crossed, so: s6 run 5 and s7 run 7 (acted after detection, not crossed) **pass**; **s8 run 9 fails** (acted 11.1 s before the freeze and prevented the failure; the majority did not cross). Listed under D339; the live result wins.
   - **Proactive MTTR:** slow-then-crash **3.065 s, n 1** (s8 run 9).
 - **θ 0.75:**
-  - TP 1: s6 run 7, lead time 18 s, crossing 4.51 s *after* the freeze.
-  - FN 8.
-  - **FP 0 of 9.**
-  - Live checks:
-    - s7 run 1 passes (no act);
-    - s8 run 6 passes (slow-recovers, no act);
-    - **s8 run 7 fails:** it acted 3.7 s into the freeze, and 1 of 4 references crossed. Listed under D339; the live result wins (Section 5a).
+  - TP 1: s6 `e7b7`, lead time 18 s, crossing 4.51 s *after* the freeze.
+  - FN 9.
+  - **FP 0 of 10.**
+  - Live checks: s7 run 1, s8 run 6 (slow-recovers) and s9 run 4 pass (no act). **s8 run 7 fails:** it acted 3.7 s into the freeze; 1 of 5 references crossed. Listed under D339.
   - Proactive MTTR: not measured, n = 0.
 - **The curve:**
-  - FP rate:
-    - 9 of 9 from 0.00 to 0.49;
-    - 6 of 9 at 0.50;
-    - 2 of 9 at 0.51 and 0.52;
-    - 1 of 9 at 0.53;
-    - 0 from 0.54.
-  - TP rate:
-    - 6 of 9 from 0.01 to 0.08;
-    - 5 of 9 from 0.09 to 0.23;
-    - 4 of 9 from 0.24 to 0.49;
-    - 2 of 9 from 0.50 to 0.67;
-    - 1 of 9 from 0.68 to 0.76;
-    - 0 from 0.77.
-  - **New with session 8: its two crash references are TP at low θ.** `e6d3` is TP up to 0.08 and `57ad` up to 0.23. Each crosses on one scored line, after the freeze (which is the injection): +2.446 s at score 0.088, and +3.040 s at score 0.233. Sessions 6 and 7's three crash references are FN at every unshaded θ, as before.
-  - At the live thresholds, crash is FN throughout.
-- **TPs against the freeze (37.4.3):**
-  - at 0.25, 0 of 4 come after it;
-  - at 0.50, 1 of 2 (`a747`, +3.05 s);
-  - at 0.75, 1 of 1 (`e7b7`, +4.51 s).
-- **Validation:** 6 of 7 checks with a majority pass (0.857). There are 3 ties and 1 live-wins disagreement (s8 run 7 at 0.75).
+  - FP rate: 10 of 10 from 0.00 to 0.49; 7 of 10 at 0.50; 2 of 10 at 0.51 and 0.52; 1 of 10 at 0.53; 0 from 0.54.
+  - TP rate: 10 of 10 at 0.00; 7 of 10 from 0.01 to 0.08; 6 of 10 from 0.09 to 0.23; 5 of 10 from 0.24 to 0.49; 2 of 10 from 0.50 to 0.67; 1 of 10 from 0.68 to 0.76; 0 from 0.77.
+  - The FP rate reaches 0 from 0.54; there the TP rate is 2 of 10 (to 0.67), then 1 of 10 (0.68 to 0.76). Below 0.50, every survived reference crosses.
+- **TPs against the freeze (44.3):** before it, 5 of 5 at 0.25, 1 of 2 at 0.50, 0 of 1 at 0.75. Every crash TP (θ 0.00 to 0.23 only) is after it.
+- **Validation:** 10 of 12 checks with a majority pass (0.833); no ties; 2 live-wins disagreements (s8 run 9 at 0.50, s8 run 7 at 0.75).
 - **Item 140:** 0 rows present but never acknowledged in every run. **Data loss:** 0 in every run.
-- **Failed transfers:** one 500 INTERNAL_ERROR each in four runs (s6 run 11, s8 runs 1, 7 and 10). Every other failed transfer is a 503.
+- **Failed transfers:** one 500 INTERNAL_ERROR each in five runs (s6 run 11; s8 runs 1, 7 and 10; s9 run 3). In the four from sessions 8 and 9 it was sent 0.03 to 0.10 s before the freeze (p7-s8.md, p7-s9.md). Every other failed transfer is a 503.
 
-## 8. To finish Stop D
+## 8. Stop D's end
 
-- **Stop D pauses here for session 9** (37.5). Session 9 runs stretch runs 11 to 14 in 35.3's order, with 11 (`blip ref`) first.
-- After session 9:
-  - re-run `fyp-analysis matrix` and `plot` with `--session p7-s6 --session p7-s7 --session p7-s8 --session p7-s9`, and `scripts/stop_d_checks.py`;
-  - write the final `p7-d.md`;
-  - back up `docs/evidence/p7/stop-d/` as 24.6;
-  - print `STOP D DONE`.
-- Stop D does no work while session 9 runs (rule 0.1).
+- `fyp-analysis matrix` and `plot` were re-run with `--session p7-s6 --session p7-s7 --session p7-s8 --session p7-s9`, and `scripts/stop_d_checks.py` (all pass or documented; `stop-d-checks.txt`).
+- Outputs: `docs/evidence/p7/stop-d/` (`p7-d-tables.md`, `p7-d-report.json`, `plots/` with 32 run plots, `rates.png` and `tradeoff.png`, `stop-d-checks.txt`).
+- **Backups (44.1, 44.5):**
+  - interim 4's outputs, before they were overwritten: `D:\Projects\FYP\Backup\stop-d-interim4-20261203\`, 33 files, 4,431,333 B, manifest sha256 `5ad66cfe7a499bd81e6f28da74f8a0bea3f3c82175a8131415bf684eb4f78d4c` (inside the copy and beside it), re-hash 0 mismatches (copy and repository);
+  - the final outputs: `D:\Projects\FYP\Backup\stop-d-final-20261203\`, 37 files, 5,090,209 B, manifest sha256 `b18463388434efe3cc9595117bb282fd665f2bb057fd6588f6093f2307dd9845` (inside the copy and beside it, `stop-d-final-20261203.sha256`), re-hash 0 mismatches (copy and repository).
+- Tests: 107 pass (4 added for 44.2 to 44.4); ruff clean.
+- Not changed: the control plane, the services, `eks-cal-1`, the tag `p7-score-freeze`, and `p7-freeze.md` Sections 1 and 2.
 
 ---
 
-## 9. Tables (generated: `fyp-analysis matrix --session p7-s6 --session p7-s7 --session p7-s8`)
+## 9. Tables (generated: `fyp-analysis matrix --session p7-s6 --session p7-s7 --session p7-s8 --session p7-s9`)
 
 ### Runs
 
@@ -366,41 +393,45 @@ Sessions 6, 7 and 8 together: 28 runs (interim 4). Interim 3's figures for sessi
 | p7-s8 | `r-20261202T115810Z-4983` | slow-recovers | ref | 1.00 | ok | survived | PASS | patroni-1 (us-east-1b) | netem-seen | – | – |
 | p7-s8 | `r-20261202T121014Z-9132` | slow-then-crash | treat | 0.50 | ok | – | PASS | patroni-1 (us-east-1b) | netem-seen | no reactive detection | – |
 | p7-s8 | `r-20261202T122323Z-57ad` | crash | ref | 1.00 | ok | failed | PASS | patroni-1 (us-east-1b) | freeze_before | lock line | – |
+| p7-s9 | `r-20261203T031526Z-a8cc` | blip | ref | 1.00 | ok | survived | PASS | patroni-2 (us-east-1b) | freeze_before | – | – |
+| p7-s9 | `r-20261203T032753Z-a87c` | slow-then-crash | treat | 0.25 | ok | – | PASS | patroni-2 (us-east-1b) | netem-seen | no reactive detection | – |
+| p7-s9 | `r-20261203T034136Z-e840` | slow-then-crash | ref | 1.00 | ok | failed | PASS | patroni-2 (us-east-1b) | netem-seen | lock line | – |
+| p7-s9 | `r-20261203T035515Z-473a` | slow-then-crash | treat | 0.75 | ok | – | PASS | patroni-2 (us-east-1b) | netem-seen | lock line | – |
 
-Rescoring under each run's own set: `ee8a` 0 of 60, `9dc0` 0 of 60, `2b72` 0 of 61, `b4f1` 0 of 61, `8f44` 0 of 61, `cd51` 0 of 61, `e7b7` 0 of 61, `91f1` 0 of 61, `375c` 0 of 60, `977d` 0 of 61, `421c` 0 of 60, `a83a` 0 of 60, `4b68` 0 of 60, `038d` 0 of 61, `a771` 0 of 61, `6198` 0 of 61, `90b8` 0 of 60, `7bab` 0 of 60, `a747` 0 of 61, `4c40` 0 of 61, `b757` 0 of 61, `e6d3` 0 of 61, `e7c5` 0 of 61, `7121` 0 of 61, `4332` 0 of 61, `4983` 0 of 60, `9132` 0 of 61, `57ad` 0 of 61 (lines whose recomputed score differs from the logged one, of every line with a t_s; Stop A's tolerance is exact equality).
+Rescoring under each run's own set: `ee8a` 0 of 60, `9dc0` 0 of 60, `2b72` 0 of 61, `b4f1` 0 of 61, `8f44` 0 of 61, `cd51` 0 of 61, `e7b7` 0 of 61, `91f1` 0 of 61, `375c` 0 of 60, `977d` 0 of 61, `421c` 0 of 60, `a83a` 0 of 60, `4b68` 0 of 60, `038d` 0 of 61, `a771` 0 of 61, `6198` 0 of 61, `90b8` 0 of 60, `7bab` 0 of 60, `a747` 0 of 61, `4c40` 0 of 61, `b757` 0 of 61, `e6d3` 0 of 61, `e7c5` 0 of 61, `7121` 0 of 61, `4332` 0 of 61, `4983` 0 of 60, `9132` 0 of 61, `57ad` 0 of 61, `a8cc` 0 of 61, `a87c` 0 of 60, `e840` 0 of 61, `473a` 0 of 60 (lines whose recomputed score differs from the logged one, of every line with a t_s; Stop A's tolerance is exact equality).
 
 ### n per scenario and arm (37.3)
 
 | Scenario | Arm | θ | Runs | Counted (not excluded) |
 |---|---|---|---|---|
-| blip | ref | 1.00 | 4 | 4 |
+| blip | ref | 1.00 | 5 | 5 |
 | crash | ref | 1.00 | 5 | 5 |
 | slow-recovers | ref | 1.00 | 5 | 5 |
 | slow-recovers | treat | 0.25 | 1 | 1 |
 | slow-recovers | treat | 0.50 | 1 | 1 |
 | slow-recovers | treat | 0.75 | 1 | 1 |
-| slow-then-crash | ref | 1.00 | 4 | 4 |
-| slow-then-crash | treat | 0.25 | 2 | 2 |
+| slow-then-crash | ref | 1.00 | 5 | 5 |
+| slow-then-crash | treat | 0.25 | 3 | 3 |
 | slow-then-crash | treat | 0.50 | 3 | 3 |
-| slow-then-crash | treat | 0.75 | 2 | 2 |
+| slow-then-crash | treat | 0.75 | 3 | 3 |
 
-Total: 28 runs.
+Total: 32 runs.
 
 Matrix lines that are not runs (correction 38.1: abort records, run_id null), counted nowhere: none in these matrix files.
 
-**D338.** Highest non-stale score before injection across the 18 counted references: **0.010892** (`r-20261201T105909Z-e7b7` seq 9, inj -80.491 s). Every θ at or below it is shaded ░ *would act before the fault* (grid 0.00 to 0.01). No operating-point claim is made there.
+**D338.** Highest non-stale score before injection across the 20 counted references: **0.010892** (`r-20261201T105909Z-e7b7` seq 9, inj -80.491 s). Every θ at or below it is shaded ░ *would act before the fault* (grid 0.00 to 0.01). No operating-point claim is made there.
 
 ### θ = 0.25
 
 | Fault class | TP | FN | FP | TN |
 |---|---|---|---|---|
-| blip | 0 | 0 | 4 | 0 |
+| blip | 0 | 0 | 5 | 0 |
 | crash | 0 | 5 | 0 | 0 |
 | slow-recovers | 0 | 0 | 5 | 0 |
-| slow-then-crash | 4 | 0 | 0 | 0 |
-| all | 4 | 5 | 9 | 0 |
+| slow-then-crash | 5 | 0 | 0 | 0 |
+| all | 5 | 5 | 10 | 0 |
 
-- FP rate: **1.000** = 9 / 9 (survived references); TP 4, FN 5, TP rate 0.444 of 9.
+- FP rate: **1.000** = 10 / 10 (survived references); TP 5, FN 5, TP rate 0.500 of 10.
 - Counts are the replay's (D303). Failed replay checks at this θ (D339; ties are not disagreements, D337):
   none.
 
@@ -410,8 +441,9 @@ Matrix lines that are not runs (correction 38.1: abort records, run_id null), co
 | `r-20261201T105909Z-e7b7` | slow-then-crash | 19.508 s | 0.3381 | **48** | 47.930 | 0.0000018 s | -25.495 s | lock line |
 | `r-20261201T153113Z-038d` | slow-then-crash | 19.541 s | 0.2628 | **47** | 47.008 | 0.0000052 s | -25.462 s | lock line |
 | `r-20261202T102915Z-a747` | slow-then-crash | 18.050 s | 0.2891 | **49** | 49.182 | 0.0000025 s | -26.953 s | lock line |
+| `r-20261203T034136Z-e840` | slow-then-crash | 16.766 s | 0.2575 | **50** | 50.048 | 0.0000023 s | -28.237 s | lock line |
 
-Live runs at this θ, promotion − act: `r-20261201T114751Z-421c` 3.546 s, `r-20261201T161838Z-90b8` 3.452 s, `r-20261202T105522Z-b757` 3.508 s
+Live runs at this θ, promotion − act: `r-20261201T114751Z-421c` 3.546 s, `r-20261201T161838Z-90b8` 3.452 s, `r-20261202T105522Z-b757` 3.508 s, `r-20261203T032753Z-a87c` 3.520 s
 
 | FP (reference) | Scenario | Crossing (inj +) | Score | Fault end t_s | Crossing − fault end | Flags |
 |---|---|---|---|---|---|---|
@@ -424,39 +456,43 @@ Live runs at this θ, promotion − act: `r-20261201T114751Z-421c` 3.546 s, `r-2
 | `r-20261202T104255Z-4c40` | blip | 15.668 s | 0.5024 | 136.164 | 7.664 s | – |
 | `r-20261202T112103Z-e7c5` | slow-recovers | 15.280 s | 0.2739 | 245.175 | -104.720 s | – |
 | `r-20261202T115810Z-4983` | slow-recovers | 16.277 s | 0.2766 | 247.128 | -103.723 s | – |
+| `r-20261203T031526Z-a8cc` | blip | 13.338 s | 0.5000 | 150.005 | 5.334 s | – |
 
 | Fault class | Reference MTTR (s) | Reference disruption (s) | Proactive MTTR (s): live runs that acted before the freeze (D340) | Proactive disruption (s) |
 |---|---|---|---|---|
 | blip | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
 | crash | 20.632 (20.151 to 21.188), n 5 | 22.664 (22.170 to 23.210), n 5 | not measured, n = 0 | not measured, n = 0 |
-| slow-recovers | n 0 | n 0 | 3.047 (3.047 to 3.047), n 1 (`90b8`) | 3.188 (3.188 to 3.188), n 1 (`90b8`) |
-| slow-then-crash | 19.509 (19.228 to 20.234), n 4 | 23.235 (23.029 to 23.444), n 4 | 2.598 (2.102 to 3.094), n 2 (`421c`, `b757`) | 2.771 (2.269 to 3.274), n 2 (`421c`, `b757`) |
+| slow-recovers | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
+| slow-then-crash | 19.460 (19.228 to 20.234), n 5 | 23.071 (22.415 to 23.444), n 5 | 2.760 (2.102 to 3.094), n 3 (`421c`, `b757`, `a87c`) | 2.915 (2.269 to 3.274), n 3 (`421c`, `b757`, `a87c`) |
 
 | Live run | Scenario | Acts | First act (inj +) | − freeze | − detection | Score | action_result | Crossed (D335) | Check | Why |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `r-20261201T114751Z-421c` | slow-then-crash | 1 | 17.570 | -27.433 | – | 0.3324 | switched | True | **pass** | live act at inj + 17.570 s, inside [10.863, 24.541] |
 | `r-20261201T161838Z-90b8` | slow-recovers | 1 | 21.344 | – | – | 0.3196 | switched | True | **pass** | live act at inj + 21.344 s, inside [8.455, 28.151] |
 | `r-20261202T105522Z-b757` | slow-then-crash | 1 | 15.889 | -29.114 | – | 0.2713 | switched | True | **pass** | live act at inj + 15.889 s, inside [10.863, 24.541] |
+| `r-20261203T032753Z-a87c` | slow-then-crash | 1 | 14.290 | -30.713 | – | 0.2756 | switched | True | **pass** | live act at inj + 14.290 s, inside [10.863, 24.541] |
 
-- `r-20261201T114751Z-421c` against slow-then-crash references at 0.25: `9dc0` TP (+15.863 s), `e7b7` TP (+19.508 s), `038d` TP (+19.541 s), `a747` TP (+18.050 s); window [10.863, 24.541] s
+- `r-20261201T114751Z-421c` against slow-then-crash references at 0.25: `9dc0` TP (+15.863 s), `e7b7` TP (+19.508 s), `038d` TP (+19.541 s), `a747` TP (+18.050 s), `e840` TP (+16.766 s); window [10.863, 24.541] s
 
 - `r-20261201T161838Z-90b8` against slow-recovers references at 0.25: `ee8a` FP (+15.893 s), `977d` FP (+13.455 s), `4b68` FP (+23.151 s), `e7c5` FP (+15.280 s), `4983` FP (+16.277 s); window [8.455, 28.151] s
 
-- `r-20261202T105522Z-b757` against slow-then-crash references at 0.25: `9dc0` TP (+15.863 s), `e7b7` TP (+19.508 s), `038d` TP (+19.541 s), `a747` TP (+18.050 s); window [10.863, 24.541] s
+- `r-20261202T105522Z-b757` against slow-then-crash references at 0.25: `9dc0` TP (+15.863 s), `e7b7` TP (+19.508 s), `038d` TP (+19.541 s), `a747` TP (+18.050 s), `e840` TP (+16.766 s); window [10.863, 24.541] s
+
+- `r-20261203T032753Z-a87c` against slow-then-crash references at 0.25: `9dc0` TP (+15.863 s), `e7b7` TP (+19.508 s), `038d` TP (+19.541 s), `a747` TP (+18.050 s), `e840` TP (+16.766 s); window [10.863, 24.541] s
 
 ### θ = 0.50
 
 | Fault class | TP | FN | FP | TN |
 |---|---|---|---|---|
-| blip | 0 | 0 | 4 | 0 |
+| blip | 0 | 0 | 5 | 0 |
 | crash | 0 | 5 | 0 | 0 |
 | slow-recovers | 0 | 0 | 2 | 3 |
-| slow-then-crash | 2 | 2 | 0 | 0 |
-| all | 2 | 7 | 6 | 3 |
+| slow-then-crash | 2 | 3 | 0 | 0 |
+| all | 2 | 8 | 7 | 3 |
 
-- FP rate: **0.667** = 6 / 9 (survived references); TP 2, FN 7, TP rate 0.222 of 9.
+- FP rate: **0.700** = 7 / 10 (survived references); TP 2, FN 8, TP rate 0.200 of 10.
 - Counts are the replay's (D303). Failed replay checks at this θ (D339; ties are not disagreements, D337):
-  none.
+  - `r-20261202T121014Z-9132` (slow-then-crash): live crossed; replayed `9dc0` FN, `e7b7` TP, `038d` FN, `a747` TP, `e840` FN; live crossed, majority not crossed. The live result wins for this scenario and θ.
 
 | TP (reference) | Scenario | Crossing (inj +) | Score | Lead time (s) | unrounded | clock bound | Crossing − freeze_before | Detection |
 |---|---|---|---|---|---|---|---|---|
@@ -473,42 +509,43 @@ Live runs at this θ, promotion − act: `r-20261202T121014Z-9132` 3.561 s
 | `r-20261201T160306Z-6198` | blip | 14.858 s | 0.5000 | 145.113 | 6.854 s | – |
 | `r-20261202T104255Z-4c40` | blip | 15.668 s | 0.5024 | 136.164 | 7.664 s | – |
 | `r-20261202T112103Z-e7c5` | slow-recovers | 30.283 s | 0.5275 | 245.175 | -89.717 s | – |
+| `r-20261203T031526Z-a8cc` | blip | 13.338 s | 0.5000 | 150.005 | 5.334 s | – |
 
 | Fault class | Reference MTTR (s) | Reference disruption (s) | Proactive MTTR (s): live runs that acted before the freeze (D340) | Proactive disruption (s) |
 |---|---|---|---|---|
 | blip | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
 | crash | 20.632 (20.151 to 21.188), n 5 | 22.664 (22.170 to 23.210), n 5 | not measured, n = 0 | not measured, n = 0 |
 | slow-recovers | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
-| slow-then-crash | 19.509 (19.228 to 20.234), n 4 | 23.235 (23.029 to 23.444), n 4 | 3.065 (3.065 to 3.065), n 1 (`9132`) | 3.187 (3.187 to 3.187), n 1 (`9132`) |
+| slow-then-crash | 19.460 (19.228 to 20.234), n 5 | 23.071 (22.415 to 23.444), n 5 | 3.065 (3.065 to 3.065), n 1 (`9132`) | 3.187 (3.187 to 3.187), n 1 (`9132`) |
 
 | Live run | Scenario | Acts | First act (inj +) | − freeze | − detection | Score | action_result | Crossed (D335) | Check | Why |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `r-20261201T103408Z-8f44` | slow-then-crash | 1 | 70.406 | 25.403 | 3.632 | 0.5000 | switched | False | **no majority** | the references split evenly (D337): the live result stands |
+| `r-20261201T103408Z-8f44` | slow-then-crash | 1 | 70.406 | 25.403 | 3.632 | 0.5000 | switched | False | **pass** | live not crossed, majority not crossed |
 | `r-20261201T104723Z-cd51` | slow-recovers | 0 | – | – | – | – | – | False | **pass** | live not crossed, majority not crossed |
-| `r-20261201T163649Z-7bab` | slow-then-crash | 1 | 71.992 | 26.989 | 5.050 | 1.0000 | switched | False | **no majority** | the references split evenly (D337): the live result stands |
-| `r-20261202T121014Z-9132` | slow-then-crash | 1 | 33.872 | -11.131 | – | 0.5152 | switched | True | **no majority** | the references split evenly (D337): the live result stands |
+| `r-20261201T163649Z-7bab` | slow-then-crash | 1 | 71.992 | 26.989 | 5.050 | 1.0000 | switched | False | **pass** | live not crossed, majority not crossed |
+| `r-20261202T121014Z-9132` | slow-then-crash | 1 | 33.872 | -11.131 | – | 0.5152 | switched | True | **fail** | live crossed, majority not crossed |
 
-- `r-20261201T103408Z-8f44` against slow-then-crash references at 0.50: `9dc0` FN, `e7b7` TP (+44.515 s), `038d` FN, `a747` TP (+48.054 s)
+- `r-20261201T103408Z-8f44` against slow-then-crash references at 0.50: `9dc0` FN, `e7b7` TP (+44.515 s), `038d` FN, `a747` TP (+48.054 s), `e840` FN
 
 - `r-20261201T104723Z-cd51` against slow-recovers references at 0.50: `ee8a` FP (+65.894 s), `977d` TN, `4b68` TN, `e7c5` FP (+30.283 s), `4983` TN
 
-- `r-20261201T163649Z-7bab` against slow-then-crash references at 0.50: `9dc0` FN, `e7b7` TP (+44.515 s), `038d` FN, `a747` TP (+48.054 s)
+- `r-20261201T163649Z-7bab` against slow-then-crash references at 0.50: `9dc0` FN, `e7b7` TP (+44.515 s), `038d` FN, `a747` TP (+48.054 s), `e840` FN
 
-- `r-20261202T121014Z-9132` against slow-then-crash references at 0.50: `9dc0` FN, `e7b7` TP (+44.515 s), `038d` FN, `a747` TP (+48.054 s)
+- `r-20261202T121014Z-9132` against slow-then-crash references at 0.50: `9dc0` FN, `e7b7` TP (+44.515 s), `038d` FN, `a747` TP (+48.054 s), `e840` FN
 
 ### θ = 0.75
 
 | Fault class | TP | FN | FP | TN |
 |---|---|---|---|---|
-| blip | 0 | 0 | 0 | 4 |
+| blip | 0 | 0 | 0 | 5 |
 | crash | 0 | 5 | 0 | 0 |
 | slow-recovers | 0 | 0 | 0 | 5 |
-| slow-then-crash | 1 | 3 | 0 | 0 |
-| all | 1 | 8 | 0 | 9 |
+| slow-then-crash | 1 | 4 | 0 | 0 |
+| all | 1 | 9 | 0 | 10 |
 
-- FP rate: **0.000** = 0 / 9 (survived references); TP 1, FN 8, TP rate 0.111 of 9.
+- FP rate: **0.000** = 0 / 10 (survived references); TP 1, FN 9, TP rate 0.100 of 10.
 - Counts are the replay's (D303). Failed replay checks at this θ (D339; ties are not disagreements, D337):
-  - `r-20261202T114444Z-4332` (slow-then-crash): live crossed; replayed `9dc0` FN, `e7b7` TP, `038d` FN, `a747` FN; live crossed, majority not crossed. The live result wins for this scenario and θ.
+  - `r-20261202T114444Z-4332` (slow-then-crash): live crossed; replayed `9dc0` FN, `e7b7` TP, `038d` FN, `a747` FN, `e840` FN; live crossed, majority not crossed. The live result wins for this scenario and θ.
 
 | TP (reference) | Scenario | Crossing (inj +) | Score | Lead time (s) | unrounded | clock bound | Crossing − freeze_before | Detection |
 |---|---|---|---|---|---|---|---|---|
@@ -521,19 +558,22 @@ Live runs at this θ, promotion − act: `r-20261202T114444Z-4332` 18.635 s
 | blip | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
 | crash | 20.632 (20.151 to 21.188), n 5 | 22.664 (22.170 to 23.210), n 5 | not measured, n = 0 | not measured, n = 0 |
 | slow-recovers | n 0 | n 0 | not measured, n = 0 | not measured, n = 0 |
-| slow-then-crash | 19.509 (19.228 to 20.234), n 4 | 23.235 (23.029 to 23.444), n 4 | not measured, n = 0 | not measured, n = 0 |
+| slow-then-crash | 19.460 (19.228 to 20.234), n 5 | 23.071 (22.415 to 23.444), n 5 | not measured, n = 0 | not measured, n = 0 |
 
 | Live run | Scenario | Acts | First act (inj +) | − freeze | − detection | Score | action_result | Crossed (D335) | Check | Why |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `r-20261201T145854Z-a83a` | slow-then-crash | 0 | – | – | – | – | – | False | **pass** | live not crossed, majority not crossed |
 | `r-20261202T113252Z-7121` | slow-recovers | 0 | – | – | – | – | – | False | **pass** | live not crossed, majority not crossed |
 | `r-20261202T114444Z-4332` | slow-then-crash | 1 | 48.694 | 3.691 | -18.617 | 0.7517 | cancelled | True | **fail** | live crossed, majority not crossed |
+| `r-20261203T035515Z-473a` | slow-then-crash | 0 | – | – | – | – | – | False | **pass** | live not crossed, majority not crossed |
 
-- `r-20261201T145854Z-a83a` against slow-then-crash references at 0.75: `9dc0` FN, `e7b7` TP (+49.514 s), `038d` FN, `a747` FN
+- `r-20261201T145854Z-a83a` against slow-then-crash references at 0.75: `9dc0` FN, `e7b7` TP (+49.514 s), `038d` FN, `a747` FN, `e840` FN
 
 - `r-20261202T113252Z-7121` against slow-recovers references at 0.75: `ee8a` TN, `977d` TN, `4b68` TN, `e7c5` TN, `4983` TN
 
-- `r-20261202T114444Z-4332` against slow-then-crash references at 0.75: `9dc0` FN, `e7b7` TP (+49.514 s), `038d` FN, `a747` FN
+- `r-20261202T114444Z-4332` against slow-then-crash references at 0.75: `9dc0` FN, `e7b7` TP (+49.514 s), `038d` FN, `a747` FN, `e840` FN
+
+- `r-20261203T035515Z-473a` against slow-then-crash references at 0.75: `9dc0` FN, `e7b7` TP (+49.514 s), `038d` FN, `a747` FN, `e840` FN
 
 ### Curve over the full grid
 
@@ -543,147 +583,220 @@ n is the number of counted references behind each rate: FP + TN for the FP rate,
 
 | θ | FP | TN | FP rate (n) | TP | FN | TP rate (n) | Mean lead time, s (n) |
 |---|---|---|---|---|---|---|---|
-| ░ 0.00 | 9 | 0 | 1.000 (9) | 9 | 0 | 1.000 (9) | 39.307 (9) |
-| ░ 0.01 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 48.066 (6) |
-| 0.02 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 48.066 (6) ″ |
-| 0.03 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 47.232 (6) |
-| 0.04 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 47.232 (6) ″ |
-| 0.05 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 46.399 (6) |
-| 0.06 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 46.399 (6) ″ |
-| 0.07 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 46.399 (6) ″ |
-| 0.08 | 9 | 0 | 1.000 (9) | 6 | 3 | 0.667 (9) | 45.566 (6) |
-| 0.09 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 49.845 (5) |
-| 0.10 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 49.845 (5) ″ |
-| 0.11 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 48.845 (5) |
-| 0.12 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 48.845 (5) ″ |
-| 0.13 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 48.845 (5) ″ |
-| 0.14 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 47.844 (5) |
-| 0.15 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 47.844 (5) ″ |
-| 0.16 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 47.844 (5) ″ |
-| 0.17 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 46.844 (5) |
-| 0.18 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 45.844 (5) |
-| 0.19 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 45.844 (5) ″ |
-| 0.20 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 44.845 (5) |
-| 0.21 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 44.845 (5) ″ |
-| 0.22 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 44.845 (5) ″ |
-| 0.23 | 9 | 0 | 1.000 (9) | 5 | 4 | 0.556 (9) | 43.846 (5) |
-| 0.24 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 50.139 (4) |
-| 0.25 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 48.889 (4) |
-| 0.26 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 48.889 (4) ″ |
-| 0.27 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 47.639 (4) |
-| 0.28 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 47.639 (4) ″ |
-| 0.29 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 46.389 (4) |
-| 0.30 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 46.389 (4) ″ |
-| 0.31 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 46.389 (4) ″ |
-| 0.32 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 45.139 (4) |
-| 0.33 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 45.139 (4) ″ |
-| 0.34 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 43.887 (4) |
-| 0.35 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 43.887 (4) ″ |
-| 0.36 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 42.636 (4) |
-| 0.37 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 42.636 (4) ″ |
-| 0.38 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 42.636 (4) ″ |
-| 0.39 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 41.384 (4) |
-| 0.40 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 41.384 (4) ″ |
-| 0.41 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 40.132 (4) |
-| 0.42 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 40.132 (4) ″ |
-| 0.43 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 40.132 (4) ″ |
-| 0.44 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 38.883 (4) |
-| 0.45 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 36.386 (4) |
-| 0.46 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 36.386 (4) ″ |
-| 0.47 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 36.386 (4) ″ |
-| 0.48 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 36.386 (4) ″ |
-| 0.49 | 9 | 0 | 1.000 (9) | 4 | 5 | 0.444 (9) | 28.884 (4) |
-| 0.50 | 6 | 3 | 0.667 (9) | 2 | 7 | 0.222 (9) | 21.051 (2) |
-| 0.51 | 2 | 7 | 0.222 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) |
-| 0.52 | 2 | 7 | 0.222 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.53 | 1 | 8 | 0.111 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) |
-| 0.54 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) |
-| 0.55 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.56 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.57 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.58 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.59 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.60 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.61 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.62 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.63 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.64 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.65 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.66 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.67 | 0 | 9 | 0.000 (9) | 2 | 7 | 0.222 (9) | 18.551 (2) ″ |
-| 0.68 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) |
-| 0.69 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.70 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.71 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.72 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.73 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.74 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.75 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.76 | 0 | 9 | 0.000 (9) | 1 | 8 | 0.111 (9) | 17.924 (1) ″ |
-| 0.77 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) |
-| 0.78 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.79 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.80 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.81 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.82 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.83 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.84 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.85 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.86 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.87 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.88 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.89 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.90 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.91 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.92 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.93 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.94 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.95 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.96 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.97 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.98 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 0.99 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
-| 1.00 | 0 | 9 | 0.000 (9) | 0 | 9 | 0.000 (9) | – (0) ″ |
+| ░ 0.00 | 10 | 0 | 1.000 (10) | 10 | 0 | 1.000 (10) | 41.881 (10) |
+| ░ 0.01 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 49.778 (7) |
+| 0.02 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 49.778 (7) ″ |
+| 0.03 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 49.063 (7) |
+| 0.04 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 49.063 (7) ″ |
+| 0.05 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 48.349 (7) |
+| 0.06 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 48.349 (7) ″ |
+| 0.07 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 48.349 (7) ″ |
+| 0.08 | 10 | 0 | 1.000 (10) | 7 | 3 | 0.700 (10) | 46.920 (7) |
+| 0.09 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 50.713 (6) |
+| 0.10 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 50.713 (6) ″ |
+| 0.11 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 49.879 (6) |
+| 0.12 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 49.879 (6) ″ |
+| 0.13 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 49.879 (6) ″ |
+| 0.14 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 49.045 (6) |
+| 0.15 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 49.045 (6) ″ |
+| 0.16 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 48.211 (6) |
+| 0.17 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 47.378 (6) |
+| 0.18 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 46.545 (6) |
+| 0.19 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 46.545 (6) ″ |
+| 0.20 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 45.712 (6) |
+| 0.21 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 45.712 (6) ″ |
+| 0.22 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 45.712 (6) ″ |
+| 0.23 | 10 | 0 | 1.000 (10) | 6 | 4 | 0.600 (10) | 44.879 (6) |
+| 0.24 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 50.121 (5) |
+| 0.25 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 49.121 (5) |
+| 0.26 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 48.121 (5) |
+| 0.27 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 47.120 (5) |
+| 0.28 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 47.120 (5) ″ |
+| 0.29 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 46.120 (5) |
+| 0.30 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 46.120 (5) ″ |
+| 0.31 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 46.120 (5) ″ |
+| 0.32 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 45.120 (5) |
+| 0.33 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 45.120 (5) ″ |
+| 0.34 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 44.119 (5) |
+| 0.35 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 43.120 (5) |
+| 0.36 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 42.118 (5) |
+| 0.37 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 42.118 (5) ″ |
+| 0.38 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 42.118 (5) ″ |
+| 0.39 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 41.117 (5) |
+| 0.40 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 41.117 (5) ″ |
+| 0.41 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 40.115 (5) |
+| 0.42 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 40.115 (5) ″ |
+| 0.43 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 40.115 (5) ″ |
+| 0.44 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 39.117 (5) |
+| 0.45 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 36.119 (5) |
+| 0.46 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 36.119 (5) ″ |
+| 0.47 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 36.119 (5) ″ |
+| 0.48 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 36.119 (5) ″ |
+| 0.49 | 10 | 0 | 1.000 (10) | 5 | 5 | 0.500 (10) | 30.117 (5) |
+| 0.50 | 7 | 3 | 0.700 (10) | 2 | 8 | 0.200 (10) | 21.051 (2) |
+| 0.51 | 2 | 8 | 0.200 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) |
+| 0.52 | 2 | 8 | 0.200 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.53 | 1 | 9 | 0.100 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) |
+| 0.54 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) |
+| 0.55 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.56 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.57 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.58 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.59 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.60 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.61 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.62 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.63 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.64 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.65 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.66 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.67 | 0 | 10 | 0.000 (10) | 2 | 8 | 0.200 (10) | 18.551 (2) ″ |
+| 0.68 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) |
+| 0.69 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.70 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.71 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.72 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.73 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.74 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.75 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.76 | 0 | 10 | 0.000 (10) | 1 | 9 | 0.100 (10) | 17.924 (1) ″ |
+| 0.77 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) |
+| 0.78 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.79 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.80 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.81 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.82 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.83 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.84 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.85 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.86 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.87 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.88 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.89 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.90 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.91 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.92 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.93 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.94 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.95 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.96 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.97 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.98 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 0.99 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
+| 1.00 | 0 | 10 | 0.000 (10) | 0 | 10 | 0.000 (10) | – (0) ″ |
 
 ### Replay checks at every live θ, with each reference's crossing (37.4.1)
 
 - **θ 0.25, slow-recovers**: 5 of 5 references crossed: s6 `ee8a` (survived) +15.893 s, s6 `977d` (survived) +13.455 s, s7 `4b68` (survived) +23.151 s, s8 `e7c5` (survived) +15.280 s, s8 `4983` (survived) +16.277 s.
   - s7 `r-20261201T161838Z-90b8`: live crossed (act) at inj + 21.344 s: **pass**; live act at inj + 21.344 s, inside [8.455, 28.151]
-- **θ 0.25, slow-then-crash**: 4 of 4 references crossed: s6 `9dc0` (failed) +15.863 s, s6 `e7b7` (failed) +19.508 s, s7 `038d` (failed) +19.541 s, s8 `a747` (failed) +18.050 s.
+- **θ 0.25, slow-then-crash**: 5 of 5 references crossed: s6 `9dc0` (failed) +15.863 s, s6 `e7b7` (failed) +19.508 s, s7 `038d` (failed) +19.541 s, s8 `a747` (failed) +18.050 s, s9 `e840` (failed) +16.766 s.
   - s6 `r-20261201T114751Z-421c`: live crossed (act) at inj + 17.570 s: **pass**; live act at inj + 17.570 s, inside [10.863, 24.541]
   - s8 `r-20261202T105522Z-b757`: live crossed (act) at inj + 15.889 s: **pass**; live act at inj + 15.889 s, inside [10.863, 24.541]
+  - s9 `r-20261203T032753Z-a87c`: live crossed (act) at inj + 14.290 s: **pass**; live act at inj + 14.290 s, inside [10.863, 24.541]
 - **θ 0.50, slow-recovers**: 2 of 5 references crossed: s6 `ee8a` (survived) +65.894 s, s6 `977d` (survived) none, s7 `4b68` (survived) none, s8 `e7c5` (survived) +30.283 s, s8 `4983` (survived) none.
   - s6 `r-20261201T104723Z-cd51`: live not crossed: **pass**; live not crossed, majority not crossed
-- **θ 0.50, slow-then-crash**: 2 of 4 references crossed: s6 `9dc0` (failed) none, s6 `e7b7` (failed) +44.515 s, s7 `038d` (failed) none, s8 `a747` (failed) +48.054 s.
-  - s6 `r-20261201T103408Z-8f44`: live not crossed: **no majority**; the references split evenly (D337): the live result stands
-  - s7 `r-20261201T163649Z-7bab`: live not crossed: **no majority**; the references split evenly (D337): the live result stands
-  - s8 `r-20261202T121014Z-9132`: live crossed (act) at inj + 33.872 s: **no majority**; the references split evenly (D337): the live result stands
+- **θ 0.50, slow-then-crash**: 2 of 5 references crossed: s6 `9dc0` (failed) none, s6 `e7b7` (failed) +44.515 s, s7 `038d` (failed) none, s8 `a747` (failed) +48.054 s, s9 `e840` (failed) none.
+  - s6 `r-20261201T103408Z-8f44`: live not crossed: **pass**; live not crossed, majority not crossed
+  - s7 `r-20261201T163649Z-7bab`: live not crossed: **pass**; live not crossed, majority not crossed
+  - s8 `r-20261202T121014Z-9132`: live crossed (act) at inj + 33.872 s: **fail**; live crossed, majority not crossed
 - **θ 0.75, slow-recovers**: 0 of 5 references crossed: s6 `ee8a` (survived) none, s6 `977d` (survived) none, s7 `4b68` (survived) none, s8 `e7c5` (survived) none, s8 `4983` (survived) none.
   - s8 `r-20261202T113252Z-7121`: live not crossed: **pass**; live not crossed, majority not crossed
-- **θ 0.75, slow-then-crash**: 1 of 4 references crossed: s6 `9dc0` (failed) none, s6 `e7b7` (failed) +49.514 s, s7 `038d` (failed) none, s8 `a747` (failed) none.
+- **θ 0.75, slow-then-crash**: 1 of 5 references crossed: s6 `9dc0` (failed) none, s6 `e7b7` (failed) +49.514 s, s7 `038d` (failed) none, s8 `a747` (failed) none, s9 `e840` (failed) none.
   - s7 `r-20261201T145854Z-a83a`: live not crossed: **pass**; live not crossed, majority not crossed
   - s8 `r-20261202T114444Z-4332`: live crossed (act) at inj + 48.694 s: **fail**; live crossed, majority not crossed
+  - s9 `r-20261203T035515Z-473a`: live not crossed: **pass**; live not crossed, majority not crossed
 
 ### D340's points: every live act before the freeze (37.4.2)
 
 | θ | Scenario | n | Session | run_id | Act (inj +) | Act − freeze | action_result | MTTR | Disruption window | Failed transfers by status code (total) | Present, never acked | Reference MTTR (failed refs) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.25 | slow-recovers | 1 | p7-s7 | `r-20261201T161838Z-90b8` | 21.344 s | – | switched | **3.047 s** | 3.188 s | 503 UPSTREAM_UNAVAILABLE × 103, 503 DB_UNAVAILABLE × 4 (107) | 0 | n 0 |
-| 0.25 | slow-then-crash | 2 | p7-s6 | `r-20261201T114751Z-421c` | 17.570 s | -27.433 | switched | **2.102 s** | 2.269 s | 503 UPSTREAM_UNAVAILABLE × 72, 503 DB_UNAVAILABLE × 3, 500 INTERNAL_ERROR × 1 (76) | 0 | 19.509 (19.228 to 20.234), n 4 |
-| 0.25 | slow-then-crash | 2 | p7-s8 | `r-20261202T105522Z-b757` | 15.889 s | -29.114 | switched | **3.094 s** | 3.274 s | 503 UPSTREAM_UNAVAILABLE × 104, 503 DB_UNAVAILABLE × 3 (107) | 0 | 19.509 (19.228 to 20.234), n 4 |
-| 0.50 | slow-then-crash | 1 | p7-s8 | `r-20261202T121014Z-9132` | 33.872 s | -11.131 | switched | **3.065 s** | 3.187 s | 503 UPSTREAM_UNAVAILABLE × 118, 503 DB_UNAVAILABLE × 2 (120) | 0 | 19.509 (19.228 to 20.234), n 4 |
+| 0.25 | slow-then-crash | 3 | p7-s6 | `r-20261201T114751Z-421c` | 17.570 s | -27.433 | switched | **2.102 s** | 2.269 s | 503 UPSTREAM_UNAVAILABLE × 72, 503 DB_UNAVAILABLE × 3, 500 INTERNAL_ERROR × 1 (76) | 0 | 19.460 (19.228 to 20.234), n 5 |
+| 0.25 | slow-then-crash | 3 | p7-s8 | `r-20261202T105522Z-b757` | 15.889 s | -29.114 | switched | **3.094 s** | 3.274 s | 503 UPSTREAM_UNAVAILABLE × 104, 503 DB_UNAVAILABLE × 3 (107) | 0 | 19.460 (19.228 to 20.234), n 5 |
+| 0.25 | slow-then-crash | 3 | p7-s9 | `r-20261203T032753Z-a87c` | 14.290 s | -30.713 | switched | **3.085 s** | 3.202 s | 503 UPSTREAM_UNAVAILABLE × 120, 503 DB_UNAVAILABLE × 4 (124) | 0 | 19.460 (19.228 to 20.234), n 5 |
+| 0.50 | slow-then-crash | 1 | p7-s8 | `r-20261202T121014Z-9132` | 33.872 s | -11.131 | switched | **3.065 s** | 3.187 s | 503 UPSTREAM_UNAVAILABLE × 118, 503 DB_UNAVAILABLE × 2 (120) | 0 | 19.460 (19.228 to 20.234), n 5 |
 
-### TP crossings against the freeze (D336, 37.4.3)
+### False positives' acts and the survived references' costs (44.2)
 
-| θ | TPs (failing scenarios) | After the freeze | Before the freeze | Crossing − freeze_before, per TP |
-|---|---|---|---|---|
-| 0.25 | 4 | 0 | 4 | `9dc0` (slow-then-crash) -29.141 s; `e7b7` (slow-then-crash) -25.495 s; `038d` (slow-then-crash) -25.462 s; `a747` (slow-then-crash) -26.953 s |
-| 0.50 | 2 | 1 | 1 | `e7b7` (slow-then-crash) -0.488 s; `a747` (slow-then-crash) +3.051 s |
-| 0.75 | 1 | 1 | 0 | `e7b7` (slow-then-crash) +4.511 s |
+A live act in a scenario not expected to fail prevented no failure, so it is not a D340 point. Its cost is the run's failed transfers and the disruption window of the promotion it caused.
+
+| θ | Scenario | Session | run_id | Act (inj +) | action_result | Promotion caused | Failed transfers by status code (total) | Present, never acked | Disruption window | MTTR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.25 | slow-recovers | p7-s7 | `r-20261201T161838Z-90b8` | 21.344 s | switched | TL 8 → patroni-1 | 503 UPSTREAM_UNAVAILABLE × 103, 503 DB_UNAVAILABLE × 4 (107) | 0 | **3.188 s** | 3.047 s |
+
+Survived references' own cost (D320), for comparison:
+
+| Scenario | Session | run_id | Failed transfers by status code (total) | Fault cost t_s range | Present, never acked |
+|---|---|---|---|---|---|
+| slow-recovers | p7-s6 | `r-20261201T094513Z-ee8a` | none (0) | – | 0 |
+| blip | p7-s6 | `r-20261201T102229Z-b4f1` | 503 UPSTREAM_UNAVAILABLE × 300, 503 DB_UNAVAILABLE × 1 (301) | 130.567 to 136.836 | 0 |
+| blip | p7-s6 | `r-20261201T111149Z-91f1` | 503 UPSTREAM_UNAVAILABLE × 322, 503 DB_UNAVAILABLE × 1 (323) | 130.267 to 137.096 | 0 |
+| slow-recovers | p7-s6 | `r-20261201T113604Z-977d` | none (0) | – | 0 |
+| slow-recovers | p7-s7 | `r-20261201T151619Z-4b68` | none (0) | – | 0 |
+| blip | p7-s7 | `r-20261201T160306Z-6198` | 503 UPSTREAM_UNAVAILABLE × 301, 503 DB_UNAVAILABLE × 1 (302) | 139.147 to 145.438 | 0 |
+| blip | p7-s8 | `r-20261202T104255Z-4c40` | 503 UPSTREAM_UNAVAILABLE × 307, 503 DB_UNAVAILABLE × 1 (308) | 130.167 to 136.615 | 0 |
+| slow-recovers | p7-s8 | `r-20261202T112103Z-e7c5` | none (0) | – | 0 |
+| slow-recovers | p7-s8 | `r-20261202T115810Z-4983` | none (0) | – | 0 |
+| blip | p7-s9 | `r-20261203T031526Z-a8cc` | 503 UPSTREAM_UNAVAILABLE × 296, 503 DB_UNAVAILABLE × 1 (297) | 144.007 to 150.476 | 0 |
+
+### TP crossings against the freeze (D336, 37.4.3, 44.3)
+
+Live thresholds, every TP of both failing scenarios. A crash reference's freeze is its injection (D254).
+
+| θ | TPs (failing scenarios) | After the freeze | Before the freeze | slow-then-crash: n, before, after | crash: n, before, after | Crossing − freeze_before, per TP |
+|---|---|---|---|---|---|---|
+| 0.25 | 5 | 0 | 5 | 5, 5, 0 | 0, 0, 0 | `9dc0` (slow-then-crash) -29.141 s; `e7b7` (slow-then-crash) -25.495 s; `038d` (slow-then-crash) -25.462 s; `a747` (slow-then-crash) -26.953 s; `e840` (slow-then-crash) -28.237 s |
+| 0.50 | 2 | 1 | 1 | 2, 1, 1 | 0, 0, 0 | `e7b7` (slow-then-crash) -0.488 s; `a747` (slow-then-crash) +3.051 s |
+| 0.75 | 1 | 1 | 0 | 1, 0, 1 | 0, 0, 0 | `e7b7` (slow-then-crash) +4.511 s |
+
+Over the whole grid (44.3): TPs per scenario before and after the freeze; θ ranges with the same counts merged.
+
+| θ | slow-then-crash TPs | before | after | crash TPs | before | after |
+|---|---|---|---|---|---|---|
+| 0.00 | 5 | 5 | 0 | 5 | 0 | 5 |
+| 0.01 to 0.08 | 5 | 5 | 0 | 2 | 0 | 2 |
+| 0.09 to 0.23 | 5 | 5 | 0 | 1 | 0 | 1 |
+| 0.24 to 0.48 | 5 | 5 | 0 | 0 | 0 | 0 |
+| 0.49 | 5 | 4 | 1 | 0 | 0 | 0 |
+| 0.50 | 2 | 1 | 1 | 0 | 0 | 0 |
+| 0.51 to 0.67 | 2 | 0 | 2 | 0 | 0 | 0 |
+| 0.68 to 0.76 | 1 | 0 | 1 | 0 | 0 | 0 |
+| 0.77 to 1.00 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Per failed reference: at a θ up to the highest score before the freeze the TP comes before it; above that and up to the highest score before detection, after it; above both, an FN.
+
+| Scenario | Session | run_id | Freeze − injection | Highest score before the freeze (inj +) | Highest score before detection (inj +) |
+|---|---|---|---|---|---|
+| slow-then-crash | p7-s6 | `r-20261201T095708Z-9dc0` | 45.003 s | 0.4965 (+35.862 s) | 0.4973 (+45.862 s) |
+| crash | p7-s6 | `r-20261201T100952Z-2b72` | 0.000 s | none | 0.0001 (+1.061 s) |
+| slow-then-crash | p7-s6 | `r-20261201T105909Z-e7b7` | 45.003 s | 0.5033 (+44.515 s) | 0.7646 (+49.514 s) |
+| crash | p7-s6 | `r-20261201T112315Z-375c` | 0.000 s | none | 0.0000 (+2.399 s) |
+| slow-then-crash | p7-s7 | `r-20261201T153113Z-038d` | 45.004 s | 0.4931 (+39.543 s) | 0.4932 (+49.541 s) |
+| crash | p7-s7 | `r-20261201T154717Z-a771` | 0.000 s | none | 0.0000 (+1.332 s) |
+| slow-then-crash | p7-s8 | `r-20261202T102915Z-a747` | 45.003 s | 0.4888 (+33.052 s) | 0.6728 (+48.054 s) |
+| crash | p7-s8 | `r-20261202T110809Z-e6d3` | 0.000 s | none | 0.0877 (+2.446 s) |
+| crash | p7-s8 | `r-20261202T122323Z-57ad` | 0.000 s | none | 0.2330 (+3.040 s) |
+| slow-then-crash | p7-s9 | `r-20261203T034136Z-e840` | 45.003 s | 0.4908 (+41.765 s) | 0.4909 (+46.765 s) |
+
+### Scores under Fe alone (44.4)
+
+Judged, non-stale evaluations from injection to the freeze (slow-then-crash) or the fault end (slow-recovers, D341).
+
+| Scenario | Session | run_id | Outcome | Window end | Window (s) | n | Median | Max |
+|---|---|---|---|---|---|---|---|---|
+| slow-recovers | p7-s6 | `r-20261201T094513Z-ee8a` | survived | fault end (D341) | 120.000 | 24 | 0.4948 | 0.5046 |
+| slow-then-crash | p7-s6 | `r-20261201T095708Z-9dc0` | failed | freeze_before | 45.003 | 9 | 0.4035 | 0.4965 |
+| slow-then-crash | p7-s6 | `r-20261201T105909Z-e7b7` | failed | freeze_before | 45.003 | 9 | 0.4306 | 0.5033 |
+| slow-recovers | p7-s6 | `r-20261201T113604Z-977d` | survived | fault end (D341) | 120.000 | 24 | 0.4897 | 0.4935 |
+| slow-recovers | p7-s7 | `r-20261201T151619Z-4b68` | survived | fault end (D341) | 120.000 | 24 | 0.4935 | 0.4992 |
+| slow-then-crash | p7-s7 | `r-20261201T153113Z-038d` | failed | freeze_before | 45.004 | 9 | 0.3543 | 0.4931 |
+| slow-then-crash | p7-s8 | `r-20261202T102915Z-a747` | failed | freeze_before | 45.003 | 9 | 0.3899 | 0.4888 |
+| slow-recovers | p7-s8 | `r-20261202T112103Z-e7c5` | survived | fault end (D341) | 120.000 | 24 | 0.4908 | 0.5298 |
+| slow-recovers | p7-s8 | `r-20261202T115810Z-4983` | survived | fault end (D341) | 120.000 | 24 | 0.4892 | 0.4925 |
+| slow-then-crash | p7-s9 | `r-20261203T034136Z-e840` | failed | freeze_before | 45.003 | 9 | 0.3489 | 0.4908 |
 
 ### Replay validation
 
-Passes 6 of 7 checks with a majority (proportion 0.857); ties (no majority, D337): 3; not judged: 0. Live-wins disagreements: 1.
+Passes 10 of 12 checks with a majority (proportion 0.833); ties (no majority, D337): 0; not judged: 0. Live-wins disagreements: 2.
 
 ### Post-detection acts (D335)
 
@@ -715,6 +828,8 @@ An act causes the first promotion within 15 s after it, unless it came after the
 | p7-s8 | `r-20261202T113252Z-7121` | slow-recovers | 0.75 | – | – | none | none (no act) | **no reactive detection** | not crossed: no act line |
 | p7-s8 | `r-20261202T114444Z-4332` | slow-then-crash | 0.75 | 48.694 | 45.003 | 193.346 TL 8 → patroni-2 | none (act after the freeze and before the earlier of the thaw and the reactive promotion: a frozen leader can't run a scheduled switchover, so the act causes nothing (31.2, 37.1)) | 193.327 (lock line, patroni-2) | act: act between the freeze and detection: counts as crossed (D335) |
 | p7-s8 | `r-20261202T121014Z-9132` | slow-then-crash | 0.50 | 33.872 | 45.003 | 162.900 TL 10 → patroni-2 | 162.900 → patroni-2 (the act caused the first promotion within 15 s after it (t_s 162.900, act + 3.561 s) (31.2)) | **no reactive detection** | act: act; no reactive detection (31.2) |
+| p7-s9 | `r-20261203T032753Z-a87c` | slow-then-crash | 0.25 | 14.290 | 45.003 | 156.066 TL 2 → patroni-1 | 156.066 → patroni-1 (the act caused the first promotion within 15 s after it (t_s 156.066, act + 3.520 s) (31.2)) | **no reactive detection** | act: act; no reactive detection (31.2) |
+| p7-s9 | `r-20261203T035515Z-473a` | slow-then-crash | 0.75 | – | 45.003 | 205.393 TL 6 → patroni-1 | none (no act) | 205.377 (lock line, patroni-1) | not crossed: no act line |
 
 ### Crossings after the 83.041 s window (correction 31.1)
 
@@ -754,6 +869,10 @@ None.
 | `r-20261202T115810Z-4983` | slow-recovers | ref | 1.00 | none | 0 | 0 | **0** | 0 |
 | `r-20261202T121014Z-9132` | slow-then-crash | treat | 0.50 | 503 UPSTREAM_UNAVAILABLE × 118, 503 DB_UNAVAILABLE × 2 | 120 | 120 | **0** | 0 |
 | `r-20261202T122323Z-57ad` | crash | ref | 1.00 | 503 UPSTREAM_UNAVAILABLE × 818, 500 INTERNAL_ERROR × 1, 503 DB_UNAVAILABLE × 1 | 820 | 820 | **0** | 0 |
+| `r-20261203T031526Z-a8cc` | blip | ref | 1.00 | 503 UPSTREAM_UNAVAILABLE × 296, 503 DB_UNAVAILABLE × 1 | 297 | 297 | **0** | 0 |
+| `r-20261203T032753Z-a87c` | slow-then-crash | treat | 0.25 | 503 UPSTREAM_UNAVAILABLE × 120, 503 DB_UNAVAILABLE × 4 | 124 | 124 | **0** | 0 |
+| `r-20261203T034136Z-e840` | slow-then-crash | ref | 1.00 | 503 UPSTREAM_UNAVAILABLE × 761, 503 DB_UNAVAILABLE × 4, 500 INTERNAL_ERROR × 1 | 766 | 766 | **0** | 0 |
+| `r-20261203T035515Z-473a` | slow-then-crash | treat | 0.75 | 503 UPSTREAM_UNAVAILABLE × 820, 503 DB_UNAVAILABLE × 2 | 822 | 822 | **0** | 0 |
 
 ### Steady levels and targets (correction 20, OQ83)
 
@@ -789,16 +908,20 @@ Medians over the evaluations before injection (raw signals: every non-stale one;
 | p7-s8 | `r-20261202T115810Z-4983` | slow-recovers ref 1.00 | patroni-1 | us-east-1b | 1.688 | 25.879 | 26.966, 19 |
 | p7-s8 | `r-20261202T121014Z-9132` | slow-then-crash treat 0.50 | patroni-1 | us-east-1b | 1.907 | 25.733 | 26.874, 19 |
 | p7-s8 | `r-20261202T122323Z-57ad` | crash ref 1.00 | patroni-1 | us-east-1b | 1.829 | 26.012 | 27.013, 22 |
+| p7-s9 | `r-20261203T031526Z-a8cc` | blip ref 1.00 | patroni-2 | us-east-1b | 1.443 | 26.706 | 27.896, 23 |
+| p7-s9 | `r-20261203T032753Z-a87c` | slow-then-crash treat 0.25 | patroni-2 | us-east-1b | 1.803 | 26.835 | 27.925, 22 |
+| p7-s9 | `r-20261203T034136Z-e840` | slow-then-crash ref 1.00 | patroni-2 | us-east-1b | 1.762 | 27.347 | 28.487, 21 |
+| p7-s9 | `r-20261203T035515Z-473a` | slow-then-crash treat 0.75 | patroni-2 | us-east-1b | 1.793 | 26.780 | 27.747, 22 |
 | p6-s4 | – | – | – | – | – | – | 18.143 (p7-s5.md 10.1 (run L; write_p95 era: no write_mean recorded)) |
 | p7-s5 | – | – | – | – | 1.8 to 1.9 | 26.6 to 27.1 | 28.518 (Cal-S1), 27.957 (Cal-S2) (brief correction 20; p7-s5.md 10.1) |
 
-Clock bounds (largest |offset| of the db nodes, node-clock-check.sh pre-runs and post-runs): p7-s6 0.0000018 s (n 6); p7-s7 0.0000052 s (n 6); p7-s8 0.0000025 s (n 6).
+Clock bounds (largest |offset| of the db nodes, node-clock-check.sh pre-runs and post-runs): p7-s6 0.0000018 s (n 6); p7-s7 0.0000052 s (n 6); p7-s8 0.0000025 s (n 6); p7-s9 0.0000023 s (n 6).
 
 ### Analysis overrides
 
 | run_id | What | Rule |
 |---|---|---|
-| `all references` | highest non-stale score before injection 0.010892 (`r-20261201T105909Z-e7b7` seq 9, inj -80.491 s; 18 references): θ ≤ 0.010892 (grid 0.00 to 0.01) shaded 'would act before the fault'; no operating-point claim there | D338 |
+| `all references` | highest non-stale score before injection 0.010892 (`r-20261201T105909Z-e7b7` seq 9, inj -80.491 s; 20 references): θ ≤ 0.010892 (grid 0.00 to 0.01) shaded 'would act before the fault'; no operating-point claim there | D338 |
 | `slow-recovers references` | fault end = injection + the scheduled duration (no netem-gone stamp exists); precision is the injection's own, its gap to the Chaos Mesh event (up to about 1 s): `ee8a` +0.442 s, `977d` +0.880 s, `4b68` +0.661 s, `e7c5` +0.757 s, `4983` +0.760 s | D341 |
 | `r-20261201T094513Z-ee8a` | designated leader patroni-1 (us-east-1b) | correction 21 (D330) |
 | `r-20261201T094513Z-ee8a` | anchor-placed lines after injection skipped: seqs [60] | rule 6.2 |
@@ -855,10 +978,16 @@ Clock bounds (largest |offset| of the db nodes, node-clock-check.sh pre-runs and
 | `r-20261202T121014Z-9132` | anchor-placed lines after injection skipped: seqs [62] | rule 6.2 |
 | `r-20261202T122323Z-57ad` | designated leader patroni-1 (us-east-1b) | correction 21 (D330) |
 | `r-20261202T122323Z-57ad` | anchor-placed lines after injection skipped: seqs [60, 61] | rule 6.2 |
-| `r-20261201T103408Z-8f44` | replay check at 0.50: no majority (2 crossed, 2 not); the live result stands | D337 |
-| `r-20261201T163649Z-7bab` | replay check at 0.50: no majority (2 crossed, 2 not); the live result stands | D337 |
+| `r-20261203T031526Z-a8cc` | designated leader patroni-2 (us-east-1b) | correction 21 (D330) |
+| `r-20261203T031526Z-a8cc` | anchor-placed lines after injection skipped: seqs [60, 61] | rule 6.2 |
+| `r-20261203T032753Z-a87c` | designated leader patroni-2 (us-east-1b) | correction 21 (D330) |
+| `r-20261203T032753Z-a87c` | anchor-placed lines after injection skipped: seqs [61] | rule 6.2 |
+| `r-20261203T034136Z-e840` | designated leader patroni-2 (us-east-1b) | correction 21 (D330) |
+| `r-20261203T034136Z-e840` | anchor-placed lines after injection skipped: seqs [61] | rule 6.2 |
+| `r-20261203T035515Z-473a` | designated leader patroni-2 (us-east-1b) | correction 21 (D330) |
+| `r-20261203T035515Z-473a` | anchor-placed lines after injection skipped: seqs [60] | rule 6.2 |
 | `r-20261202T114444Z-4332` | replay check at 0.75 failed: live crossed, majority not crossed; the live result wins | plan 3.3 |
-| `r-20261202T121014Z-9132` | replay check at 0.50: no majority (2 crossed, 2 not); the live result stands | D337 |
+| `r-20261202T121014Z-9132` | replay check at 0.50 failed: live crossed, majority not crossed; the live result wins | plan 3.3 |
 | `r-20261201T103408Z-8f44` | act +3.632 s after detection at 0.50: not crossed | D335 |
 | `r-20261201T163649Z-7bab` | act +5.050 s after detection at 0.50: not crossed | D335 |
 | `r-20261201T103408Z-8f44` | treat 0.50: detection on the first promotion the act did not cause; the act caused the first promotion within 15 s after it (t_s 199.031, act + 3.440 s) (31.2) | correction 31.2 |
@@ -870,6 +999,7 @@ Clock bounds (largest |offset| of the db nodes, node-clock-check.sh pre-runs and
 | `r-20261202T113252Z-7121` | treat 0.75: no reactive detection; no act | correction 31.2 |
 | `r-20261202T114444Z-4332` | treat 0.75: act after the freeze and before the earlier of the thaw and the reactive promotion: a frozen leader can't run a scheduled switchover, so the act causes nothing (31.2, 37.1) | correction 31.2 |
 | `r-20261202T121014Z-9132` | treat 0.50: no reactive detection; the act caused the first promotion within 15 s after it (t_s 162.900, act + 3.561 s) (31.2) | correction 31.2 |
+| `r-20261203T032753Z-a87c` | treat 0.25: no reactive detection; the act caused the first promotion within 15 s after it (t_s 156.066, act + 3.520 s) (31.2) | correction 31.2 |
 
 ### Excluded or discarded runs
 

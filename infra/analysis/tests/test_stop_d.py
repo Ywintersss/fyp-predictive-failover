@@ -638,3 +638,112 @@ def test_37_2_refused_crossing_keeps_its_time_when_the_run_acts_later():
     # A skip_gate after the first act is not the first crossing: the act keeps its time.
     first = classify.live(live_run(0.5, [act(5, 120.0), skip_gate(7, 130.0)], det=160.0, freeze=150.0))
     assert first["kind"] == "act" and first["act"]["dt_inj_s"] == pytest.approx(20.0)
+
+
+# ---------------------------------------------------------------- 7. correction 44 (Stop D's final report)
+S7_RUN6 = "r-20261201T161838Z-90b8"  # slow-recovers treat 0.25: a live false positive
+
+
+def test_44_2_fp_act_is_not_a_d340_point(s67_report):
+    """Session 7's run 6 acted in slow-recovers: out of D340, into the FP costs."""
+    pts = {p["run_id"] for p in s67_report["d340_points"]}
+    assert S7_RUN6 not in pts
+    assert all(p["scenario"] in ("slow-then-crash", "crash") for p in s67_report["d340_points"])
+    pt = s67_report["per_theta"]["0.25"]["arms"]
+    assert pt["slow-recovers"]["proactive"]["runs"] == [] and pt["slow-recovers"]["proactive"]["mttr"]["n"] == 0
+    assert pt["slow-then-crash"]["proactive"]["runs"] == [R["run11"]]
+    (fp,) = s67_report["fp_act_costs"]
+    assert fp["run_id"] == S7_RUN6 and fp["theta"] == pytest.approx(0.25)
+    assert fp["failed_total"] == 107 and fp["failed_by_code"]["503 UPSTREAM_UNAVAILABLE"] == 103
+    assert fp["disruption_s"] == pytest.approx(3.188, abs=5e-4) and fp["caused_promotion"]["tl"] == 8
+    blips = [x for x in s67_report["survival_costs"] if x["scenario"] == "blip"]
+    assert len(blips) == 3 and all(x["failed_total"] > 0 and x["present_not_acked"] == 0 for x in blips)
+
+
+def _ref(rid, sc, freeze, inj=100.0, outcome="failed"):
+    return SimpleNamespace(
+        run_id=rid,
+        session="t",
+        scenario=sc,
+        outcome=outcome,
+        freeze_before_t_s=freeze,
+        inj_t_s=inj,
+        detection_t_s=None,
+        trace=None,
+    )
+
+
+def test_44_3_tp_vs_freeze_over_the_grid_both_scenarios():
+    from fyp_analysis.report import tp_vs_freeze_grid
+
+    grid = (0.1, 0.5, 0.9)
+    refs = [
+        _ref("a", "slow-then-crash", 145.0),
+        _ref("b", "slow-then-crash", 145.0),
+        _ref("c", "crash", 100.0),
+        _ref("d", "slow-recovers", None, outcome="survived"),
+    ]
+
+    def tp(t):
+        return {"cell": "TP", "crossing": {"t_s": t}}
+
+    fn = {"cell": "FN", "crossing": None}
+    cells = {
+        "a": {0.1: tp(120.0), 0.5: tp(148.0), 0.9: fn},
+        "b": {0.1: tp(125.0), 0.5: tp(145.0), 0.9: fn},  # exactly at the freeze
+        "c": {0.1: tp(101.5), 0.5: fn, 0.9: fn},  # crash: freeze = injection, so after
+        "d": {
+            0.1: {"cell": "FP", "crossing": {"t_s": 110.0}},
+            0.5: {"cell": "TN", "crossing": None},
+            0.9: {"cell": "TN", "crossing": None},
+        },
+    }
+    g = tp_vs_freeze_grid(refs, cells, grid)
+    by = {r["theta"]: r for r in g["grid"]}
+    assert by[0.1]["slow-then-crash"] == {"n": 2, "before": 2, "at": 0, "after": 0}
+    assert by[0.1]["crash"] == {"n": 1, "before": 0, "at": 0, "after": 1}
+    assert by[0.5]["slow-then-crash"] == {"n": 2, "before": 0, "at": 1, "after": 1}
+    assert by[0.5]["crash"]["n"] == 0 and by[0.9]["slow-then-crash"]["n"] == 0
+    assert {r["run_id"] for r in g["references"]} == {"a", "b", "c"}  # survived refs are not listed
+
+
+def test_44_3_tp_vs_freeze_counts_by_scenario():
+    from fyp_analysis.report import tp_vs_freeze
+
+    per_theta = {
+        "0.25": {
+            "tps": [
+                {"run_id": "a", "scenario": "slow-then-crash", "crossing_minus_freeze_s": -20.0},
+                {"run_id": "c", "scenario": "crash", "crossing_minus_freeze_s": 1.5},
+            ]
+        }
+    }
+    (t,) = tp_vs_freeze(per_theta)
+    assert t["before_freeze"] == 1 and t["after_freeze"] == 1
+    assert t["by_scenario"]["slow-then-crash"] == {"n": 1, "before": 1, "at": 0, "after": 0}
+    assert t["by_scenario"]["crash"] == {"n": 1, "before": 0, "at": 0, "after": 1}
+
+
+def _ev(seq, t_s, score, method="near"):
+    return replay.Eval(seq, t_s, method, score is None, score, None, {}, score, "none")
+
+
+def test_44_4_fe_scores_stop_at_the_freeze():
+    from fyp_analysis.report import fe_scores
+
+    evals = [_ev(1, 100.0, 0.1), _ev(2, 105.0, 0.4), _ev(3, 110.0, None), _ev(4, 140.0, 0.49), _ev(5, 146.0, 0.9)]
+    tr = replay.Trace("a", 100.0, 160.0, evals, "synthetic")
+    r = SimpleNamespace(
+        run_id="a",
+        session="t",
+        scenario="slow-then-crash",
+        outcome="failed",
+        trace=tr,
+        inj_t_s=100.0,
+        freeze_before_t_s=145.0,
+        thaw_t_s=None,
+        analysis={"injection": {}},
+    )
+    (x,) = fe_scores([r])
+    assert x["n"] == 3 and x["max"] == pytest.approx(0.49) and x["median"] == pytest.approx(0.4)
+    assert x["window_s"] == pytest.approx(45.0) and x["end"] == "freeze_before"
