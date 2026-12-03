@@ -856,3 +856,35 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     4. Exports and safe state as 35.5, with step `p7-s9`.
 
 43. **Placement and steady levels.** Corrections 28 and 29 apply (D334). Add session 8's figures to 29's comparison: `repl_lag` 1.69 to 1.95 ms, `write_mean` 25.56 to 26.35 ms, client-side 26.62 to 27.48 ms. Under 34.5, their stops are 14.4 stops.
+
+### 3 Dec 2026, after session 9
+
+44. **Stop D's final report over sessions 6 to 9.** Start once session 9's Part D is committed. This is offline: no aws, kubectl, docker or kind command, whatever state EKS is in.
+    1. First, copy `docs/evidence/p7/stop-d/` (interim 4's outputs) to `D:\Projects\FYP\Backup\stop-d-interim4-20261203\`. Write a sha256 manifest inside the copy and beside it, then re-hash. From now on, back up Stop D's outputs this way before any run that overwrites them.
+    2. **A false positive's act is not an MTTR point.** D340's points come only from live acts before the freeze in a `failed` scenario. Session 7's run 6 (`slow-recovers treat 0.25`) prevented no failure. Take it out of D340's table and report it with the FP costs, next to `blip`'s survival cost: its failed transfers by status code and its disruption window. 0.25 then has n = 2.
+    3. **TPs after the freeze, for both failed scenarios.** Extend 37.4.3 to `crash`. For every TP at every θ, give its crossing minus the freeze. Per θ and per scenario, count the TPs before and after the freeze, and say how many TPs at each live threshold came before it.
+    4. **Predictions against outcomes.** Add a section that quotes each prediction recorded in `p7-freeze.md` word for word and sets it against what sessions 6 to 9 show.
+    5. Run Stop D over every run in sessions 6 to 9. Write the final `docs/checkpoints/p7-d.md` with:
+       - everything interim 4 reports;
+       - n per scenario and arm;
+       - every decision you took alone across Stop D.
+
+       Then back up the outputs as in 44.1, to `D:\Projects\FYP\Backup\stop-d-final-<date>\`.
+    6. If a point needs a ruling, take the reading that changes no definition, list it as a decision you took alone, and carry on. Print `STOP D DONE <commit>`.
+
+45. **A results pack for the write-up.** Do this after 44. Documents only, under `docs/writeup/`. No code, no new analysis, and no figure regenerated outside Stop D.
+    1. `results-pack.md`: every figure Chapter 5 will cite, each with its source (file path, plus a key or line). Cover:
+       - reference outcomes per scenario;
+       - reactive and proactive MTTR and disruption windows, with n;
+       - the confusion matrix at each live θ, and the FP and TP rates over the grid;
+       - lead times;
+       - replay checks, with ties;
+       - post-detection acts with their own cost;
+       - failed transfers by status code, with item 140;
+       - data loss;
+       - steady levels per session.
+
+       End with an index of Stop D's plots, each with a one-line factual caption.
+    2. `deviation-log.md`: one row for every deviation in `p7-s5.md` to `p7-s9.md`, `p7-freeze.md` and `p7-d.md`, and for every brief correction that changed a rule after the freeze. Give the date, what happened, where it is recorded, and the decision ID if the report names one. Facts only.
+    3. `session-ledger.md`: one row per EKS session, 4 to 9. Give the date, E, cluster up and Ready times, route speeds, placement, run count, W range, safe state, teardown and LEFTOVERS times where known, and the backup path and manifest hash.
+    4. Commit and print `PACK DONE <commit>`. Then wait. No push and no tag.
