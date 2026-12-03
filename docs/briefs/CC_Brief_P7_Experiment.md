@@ -888,3 +888,30 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     2. `deviation-log.md`: one row for every deviation in `p7-s5.md` to `p7-s9.md`, `p7-freeze.md` and `p7-d.md`, and for every brief correction that changed a rule after the freeze. Give the date, what happened, where it is recorded, and the decision ID if the report names one. Facts only.
     3. `session-ledger.md`: one row per EKS session, 4 to 9. Give the date, E, cluster up and Ready times, route speeds, placement, run count, W range, safe state, teardown and LEFTOVERS times where known, and the backup path and manifest hash.
     4. Commit and print `PACK DONE <commit>`. Then wait. No push and no tag.
+
+46. **Session 9 close, and fixes to Stop D's text and the results pack.** Facts and wording only. No analysis re-run, no plot regenerated, no file under docs/evidence/ changed, nothing in p7-freeze.md Sections 1 and 2 touched, no EKS or AWS command.
+
+    1. **Teardown and Docker end check.** The user's line: `<PASTE THE LEFTOVERS LINE HERE>`. Read session 9's cluster-not-found line and its apply time from docs/evidence/p5-s1/destroy.txt (read-only). Then run the Docker rule's end check (steps 1, 2 and 5, bracket form, D273) and record the engine name, `kind get clusters` and the kind-fyp server address. If anything differs from the start check (02:44Z: pid found, `docker-desktop | Docker Desktop`, `fyp`, https://127.0.0.1:37191), stop and tell me. Put both into p7-s9.md as addendum A.1 and into the session ledger's session 9 row.
+
+    2. **p7-s9.md addendum A.2, the validity margin.** Section 10 item 7 says run 3's validity margin was 0.15 ms. That is wrong. 27.35 ms is 0.15 ms below eks-cal-1's b for write_mean, the point at which its scaled value starts to rise from 0. Validity fails above a scaled value of 0.1 (D316), about 44.6 ms raw (D329), so run 3's margin was about 17 ms. Write that as the addendum, and do not edit the original text. Then search p7-d.md, results-pack.md and deviation-log.md for the same reading and fix any you find. Report each with file:line.
+
+    3. **p7-s9.md addendum A.3, deviation 1.** Add the user's confirmation above, and the evidence that the cluster was new: apply-to-Ready 972.9 s, nodes 2m31s to 2m52s old at 02:58Z, run 1's history starting from timeline 1.
+
+    4. **Which rule let the readiness forms run (deviation 5), read-only.** Read the settings files Claude Code loads (user, project, local) and name the allow rule or permission mode that let the 34.2 readiness forms run without a refusal, with file:line. Change no settings file. Put the answer into deviation-log.md row 32.
+
+    5. **"Detection" means D301's lock line only.** In p7-d.md, check every use of "detection" or "detections". Where it means a replay crossing or a TP's crossing (for example, a sentence like "at 0.25 all 5 detections came before the freeze" or "every crash detection falls after the freeze"), change it to "crossing" or "TP crossing". List every line changed, or say none needed it.
+
+    6. **The 0.50 MTTR point's failed check.** Beside the 0.50 proactive MTTR in p7-d.md (near :519 and :716), in results-pack.md Section 7's 0.50 row, and in Section 11's caption for plots/tradeoff.png, add: "its replay check fails: 2 of 5 slow-then-crash references crossed 0.50 before detection (D339; p7-d.md:701)". Text and caption only. tradeoff.png is not regenerated.
+
+    7. **Results pack additions.**
+       a. Section 7, "Promotion − act, live runs at 0.25": name the run for each value, and mark 3.452 s as s7 run 6, the false positive's act (44.2).
+       b. Section 3: a new row with each blip reference's maximum score (five values) and, at that evaluation, both signals' scaled values. Also state the fact that with weights 0.5 and 0.5, write_mean scaled at 1.0 and repl_lag at 0 give a score of exactly 0.5000. Source each from p7-d.md or report.json.
+       c. Section 9: beside the two median rows, state how many of each window's evaluations fall in the first 30 s after injection (the window's fill), for slow-then-crash (injection to the freeze, n 9) and slow-recovers (during the fault, n 24).
+
+    8. **Session ledger.**
+       a. Session 6 backup: add "77,540,150 bytes, 0 mismatches, as reported in the session 6 chat and recorded in register v1.13, Section 11.1, Pending row; no committed report holds them".
+       b. Session 8, the destroy.txt line at 09:31:57Z: quote it, with the lines before and after it in destroy.txt and cold-start.txt. Read-only, find every script that appends to destroy.txt (file:line), and say whether any path other than eks-down.sh, such as an eks-up.sh cleanup, can write such a line. Record the cause as "not established" unless the scripts settle it. The user does not remember running eks-down.sh then. Add a deviation-log row for it.
+
+    9. **Deviation log.** Row 2: replace "because the brief's command named them" with D327's ruling (the user chose to count them on 1 Dec 2026). Row 28: add the user's confirmation from 46.3.
+
+    10. Run the analysis tests and ruff once to show that nothing in code changed. Commit. No push, no tag. Print `CORR46 DONE <commit>`.
