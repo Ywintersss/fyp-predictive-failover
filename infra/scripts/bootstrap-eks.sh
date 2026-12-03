@@ -52,7 +52,7 @@
 # Every step header carries the elapsed time on the wall clock and on the
 # monotonic clock. The whole output, headers included, is also written to
 # docs/evidence/${EV_DIR_NAME}/bootstrap-<utc>.txt. EV_DIR_NAME and EV_TAG
-# come from FYP_EV_STEP in lib/aws-lab.sh (p6-s4, p6s4) and are exported to
+# come from FYP_EV_STEP in lib/aws-lab.sh and are exported to
 # every child script (brief P5-S3 Section 10 corrections 4 and 12).
 #
 # Usage: infra/scripts/bootstrap-eks.sh

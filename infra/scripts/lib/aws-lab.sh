@@ -13,10 +13,11 @@
 #     credentials in the environment cannot win over the profile;
 #   - exports EKS_KUBECONFIG=$HOME/.kube/fyp-eks;
 #   - sets EV_DIR_NAME (docs/evidence/<name>/) and EV_TAG (the run-file
-#     prefix) from FYP_EV_STEP, default p6-s4: p6-s4 and p6s4 (brief P5-S3
-#     Section 10 correction 12; P6 correction 24.3). An exported FYP_EV_STEP
-#     wins. eks-run.sh and bootstrap-eks.sh export both. Each later EKS
-#     session changes the one default line below in its own correction.
+#     prefix) from FYP_EV_STEP: EV_DIR_NAME is the step, EV_TAG the step
+#     without its hyphen (brief P5-S3 Section 10 correction 12; P6 correction
+#     24.3). An exported FYP_EV_STEP wins. eks-run.sh and bootstrap-eks.sh
+#     export both. Each later EKS session changes the one default line below
+#     in its own correction.
 #
 # Functions: step, die, need_tools, lab_get, lab_guard, use_eks_kubeconfig,
 # kube_server, require_eks_context, mono_ns, secs, wall_s, wsecs, utc_stamp, confirm, tf_init, eks_apply.
@@ -72,7 +73,7 @@ export EKS_KUBECONFIG="${HOME}/.kube/fyp-eks"
 # The step's evidence folder and run-file prefix, from one place (P5-S3
 # correction 12). Not exported here: eks-run.sh and bootstrap-eks.sh export
 # them; scripts run without those keep their own defaults.
-: "${FYP_EV_STEP:=p7-s8}"
+: "${FYP_EV_STEP:=p7-s9}"
 [[ "${FYP_EV_STEP}" =~ ^p[0-9]+-s[0-9]+$ ]] || die "FYP_EV_STEP must look like p5-s3, got '${FYP_EV_STEP}'"
 # shellcheck disable=SC2034  # for the scripts that source this
 EV_DIR_NAME="${FYP_EV_STEP}"

@@ -8,8 +8,8 @@
 #      variables), lab_guard, use_eks_kubeconfig, and a refusal unless the
 #      current context's API server is an EKS endpoint (*.eks.amazonaws.com,
 #      correction 13);
-#   2. exports FYP_TARGET=eks (D225), EV_TAG=p6s4 (the run-file prefix) and
-#      EV_DIR_NAME=p6-s4 (docs/evidence/<name>/), both from FYP_EV_STEP in
+#   2. exports FYP_TARGET=eks (D225), EV_TAG (the run-file prefix) and
+#      EV_DIR_NAME (docs/evidence/<name>/), both from FYP_EV_STEP in
 #      lib/aws-lab.sh (brief P5-S3 Section 10 correction 12);
 #   3. execs the script with its arguments.
 #
