@@ -229,15 +229,19 @@ def treat_detection(
     act_t_s: float | None,
     freeze_t_s: float | None,
     window_s: float = WINDOW_S,
+    thaw_t_s: float | None = None,
 ) -> dict[str, Any]:
-    """A treat run's detection (P7 correction 31.2, ruling on p7-d.md item 5).
+    """A treat run's detection (P7 correction 31.2, ruling on p7-d.md item 5;
+    D344, amended by correction 37.1).
 
     The promotions are D301's: history rows in [injection, injection +
     window] naming a member other than the leader at injection. The act
     causes the first of them within CAUSE_WINDOW_S after it, unless the act
-    came after the freeze and before the reactive promotion (the first
-    promotion at or after the freeze): a frozen leader can't run a scheduled
-    switchover, so in that gap the act causes nothing. The run's detection is
+    came in the frozen gap: after the freeze and before the earlier of the
+    thaw (blip; thaw_t_s, the issuer's thaw_before stamp) and the reactive
+    promotion (the first promotion at or after the freeze). A frozen leader
+    can't run a scheduled switchover, so in that gap the act causes nothing.
+    An act after the thaw is judged as any other. The run's detection is
     D301 applied to the first promotion the act did not cause; with none,
     "no reactive detection" (detection None). Pure; the tests call it."""
     lo, hi = inj_t_s, inj_t_s + window_s
@@ -250,14 +254,24 @@ def treat_detection(
     caused = None
     if act_t_s is None:
         res["cause"] = "no act"
-    elif freeze_t_s is not None and act_t_s >= freeze_t_s and not any(freeze_t_s <= r.t_s < act_t_s for r in promos):
+    elif (
+        freeze_t_s is not None
+        and act_t_s >= freeze_t_s
+        and (thaw_t_s is None or act_t_s < thaw_t_s)
+        and not any(freeze_t_s <= r.t_s < act_t_s for r in promos)
+    ):
         res["cause"] = (
-            "act after the freeze and before the reactive promotion: a frozen leader can't run a scheduled "
-            "switchover, so the act causes nothing (31.2)"
+            "act after the freeze and before the earlier of the thaw and the reactive promotion: a frozen leader "
+            "can't run a scheduled switchover, so the act causes nothing (31.2, 37.1)"
         )
     else:
         caused = next((r for r in promos if act_t_s < r.t_s <= act_t_s + CAUSE_WINDOW_S), None)
-        res["cause"] = (
+        thawed = (
+            "act after the thaw (37.1): "
+            if freeze_t_s is not None and thaw_t_s is not None and act_t_s >= thaw_t_s > freeze_t_s
+            else ""
+        )
+        res["cause"] = thawed + (
             f"the act caused the first promotion within {CAUSE_WINDOW_S:.0f} s after it "
             f"(t_s {caused.t_s:.3f}, act + {caused.t_s - act_t_s:.3f} s) (31.2)"
             if caused
@@ -366,6 +380,7 @@ def outcome(
         acts = [x for x in run.lines if x.get("decision") == "act"]
         act = acts[0] if acts else None
         fz = run.freeze.get("freeze_before")
+        th = run.freeze.get("thaw_before")  # blip; 37.1 ends the frozen gap at the thaw
         if act is not None and act.get("t_s_method") != "near":
             td: dict[str, Any] = {
                 "detection": None,
@@ -383,6 +398,7 @@ def outcome(
                 act.get("t_s") if act else None,
                 fz.t_s if fz else None,
                 window_s,
+                th.t_s if th else None,
             )
         res.update(
             outcome=None,

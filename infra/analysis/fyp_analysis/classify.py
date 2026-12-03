@@ -19,13 +19,14 @@ correction 31.2's: D301 on the first promotion its act did not cause
 (outcome.treat_detection); with none, "no reactive detection", and an act
 counts.
 
-A gate-refused crossing (skip_gate, correction 31.3): with no counted act,
-the run is "crossed, refused" for the replay check, timed at its first
-near-placed skip_gate line before detection. It has no MTTR or disruption
-(it is not an act) and is listed under overrides with the refusing gate.
-Decision taken alone: a run whose counted act came after an earlier
-skip_gate keeps the act's time (D335's "first act line") and the earlier
-refusal is listed under overrides.
+A gate-refused crossing (skip_gate, correction 31.3, D345): the run is
+"crossed, refused" for the replay check, timed at its first near-placed
+skip_gate line before detection, even when the run acts later (correction
+37.2). The later act is reported beside it (later_act: its time and
+action_result; post_detection when it came at or after detection, D335).
+The crossing has no MTTR or disruption (it is not an act) and is listed
+under overrides with the refusing gate. A skip_gate after the run's first
+act is not the first crossing: the act keeps its time.
 
 Replay check (plan 3.3), against the same scenario's counted references at
 the live run's θ: the majority cell (crossed or not). D337: an even split is
@@ -166,16 +167,29 @@ def live(r: RunInfo) -> dict[str, Any]:
     if first.get("t_s_method") != "near":
         res.update(crossed=None, why="act line placed by the anchor: not judged (rule 6.2)")
         return res
+    if refused is not None and refused["t_s"] < act_t:
+        # 37.2 (D345): the crossing is the first skip_gate line; the later act goes beside it.
+        post = det is not None and act_t >= det
+        res["later_act"] = {
+            "seq": act["seq"],
+            "t_s": act_t,
+            "dt_inj_s": act["dt_inj_s"],
+            "dt_freeze_s": act["dt_freeze_s"],
+            "action_result": act["action_result"],
+            "http_status": act["http_status"],
+            "post_detection": post,
+        }
+        res.update(
+            crossed=True,
+            kind="crossed, refused",
+            post_detection=post,
+            why=f"gate-refused crossing at inj + {res['first_refused']['dt_inj_s']:.3f} s (gate {refused['gate']}): "
+            f"crossed, refused, timed at the first skip_gate line (31.3, 37.2); later act at inj + "
+            f"{act['dt_inj_s']:.3f} s, {act['action_result']}"
+            + (f", {act_t - det:+.3f} s after detection (D335)" if post else ""),
+        )
+        return res
     if det is not None and act_t >= det:
-        if refused is not None:
-            res.update(
-                crossed=True,
-                kind="crossed, refused",
-                post_detection=True,
-                why=f"act {act_t - det:+.3f} s after detection (D335); gate-refused crossing before it at inj + "
-                f"{res['first_refused']['dt_inj_s']:.3f} s (gate {refused['gate']}): crossed, refused (31.3)",
-            )
-            return res
         res.update(crossed=False, post_detection=True, why=f"act {act_t - det:+.3f} s after detection (D335)")
         return res
     res.update(crossed=True, post_detection=False, kind="act")

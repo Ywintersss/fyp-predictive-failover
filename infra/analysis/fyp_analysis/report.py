@@ -42,6 +42,19 @@ Rulings applied (correction 31):
   transfers sent from the act to the recovery after the promotion it caused,
   by status code; that promotion's disruption window) beside the run's
   reactive MTTR and disruption.
+
+Correction 37 (interim 4):
+- 37.1 (D344 amended) and 37.2 (D345) are applied in outcome.py and
+  classify.py.
+- 37.3: n per scenario and arm (counts); the matrix lines that are not runs
+  (correction 38.1's abort records) are listed and counted nowhere.
+- 37.4.1: every replay check at every live θ, with each reference's crossing
+  (or none) per scenario (replay_checks).
+- 37.4.2: D340's points, one per live act before the freeze: θ, MTTR,
+  disruption window and failed transfers by status code, n per θ and
+  scenario (d340_points).
+- 37.4.3: crossing minus freeze for every TP of a failing scenario, and per
+  θ how many come after the freeze (tp_vs_freeze).
 """
 
 from __future__ import annotations
@@ -52,7 +65,7 @@ from pathlib import Path
 from typing import Any
 
 from . import classify, replay
-from .dataset import FAILS, RunInfo, clock_offsets
+from .dataset import FAILS, RunInfo, clock_offsets, not_runs
 from .metrics import crossing_minus_freeze, fault_end, lead_time
 
 LIVE_THETAS = (0.25, 0.50, 0.75)
@@ -251,8 +264,27 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
             }
         )
 
+    counts: dict[str, dict[str, Any]] = {}
+    for r in runs:
+        k = f"{r.scenario} {r.arm}" + (f" {r.theta:.2f}" if r.arm == "treat" else "")
+        c = counts.setdefault(k, {"scenario": r.scenario, "arm": r.arm, "theta": r.theta, "n": 0, "counted": 0})
+        c["n"] += 1
+        c["counted"] += r.excluded is None
+    counts = dict(sorted(counts.items(), key=lambda kv: (kv[1]["scenario"], kv[1]["arm"], kv[1]["theta"])))
+
     return {
         "sessions": sessions,
+        "counts": counts,
+        "not_runs": [
+            {
+                k: m.get(k)
+                for k in ("session", "scenario", "arm", "theta", "status", "reasons", "gate_attempts", "harness_id")
+            }
+            for m in not_runs(evidence, sessions)
+        ],
+        "replay_checks": replay_checks(cref, cells, ev["checks"], by_id),
+        "d340_points": d340_points(per_theta, lives, by_id),
+        "tp_vs_freeze": tp_vs_freeze(per_theta),
         "runs": [
             {
                 "session": r.session,
@@ -292,6 +324,111 @@ def report(runs: list[RunInfo], evidence: Path, sessions: list[str]) -> dict[str
             {"run_id": r.run_id, "scenario": r.scenario, "arm": r.arm, "why": r.excluded} for r in runs if r.excluded
         ],
     }
+
+
+def replay_checks(
+    cref: list[RunInfo], cells: dict[str, dict[float, dict[str, Any]]], checks: list[dict[str, Any]], by_id: dict
+) -> list[dict[str, Any]]:
+    """37.4.1: per live θ and scenario, each counted reference's crossing (or
+    none) and every live check against them."""
+    out = []
+    for th in LIVE_THETAS:
+        for sc in sorted({r.scenario for r in cref} | {c["scenario"] for c in checks if c["theta"] == th}):
+            refs = [r for r in cref if r.scenario == sc]
+            rows = []
+            for r in refs:
+                c = cells[r.run_id][th]
+                cr = c["crossing"]
+                rows.append(
+                    {
+                        "session": r.session,
+                        "run_id": r.run_id,
+                        "outcome": r.outcome,
+                        "cell": c["cell"],
+                        "crossing_dt_s": cr["dt_s"] if cr else None,
+                        "score": cr["score"] if cr else None,
+                    }
+                )
+            lv = [c for c in checks if c["theta"] == th and c["scenario"] == sc]
+            out.append(
+                {
+                    "theta": th,
+                    "scenario": sc,
+                    "references": rows,
+                    "crossed": sum(1 for x in rows if x["crossing_dt_s"] is not None),
+                    "n": len(rows),
+                    "checks": [
+                        {
+                            "session": by_id[c["run_id"]].session,
+                            "run_id": c["run_id"],
+                            "live_crossed": c["live_crossed"],
+                            "live_kind": c["live_kind"],
+                            "live_dt_s": c["live_dt_s"],
+                            "result": c["result"],
+                            "why": c.get("why"),
+                        }
+                        for c in lv
+                    ],
+                }
+            )
+    return out
+
+
+def d340_points(per_theta: dict[str, Any], lives: dict[str, Any], by_id: dict) -> list[dict[str, Any]]:
+    """37.4.2: one point per live act before the freeze (D340's proactive
+    runs: counted under D335, kind act, before its own freeze or in a scenario
+    with none), with n per θ and scenario."""
+    out = []
+    for th, pt in per_theta.items():
+        for sc, v in pt["arms"].items():
+            ids = v["proactive"]["runs"]
+            for rid in ids:
+                r, lv = by_id[rid], lives[rid]
+                m = r.analysis.get("metrics") or {}
+                out.append(
+                    {
+                        "theta": th,
+                        "scenario": sc,
+                        "n": len(ids),
+                        "session": r.session,
+                        "run_id": rid,
+                        "act_dt_inj_s": lv["act"]["dt_inj_s"],
+                        "act_dt_freeze_s": lv["act"]["dt_freeze_s"],
+                        "action_result": lv["act"]["action_result"],
+                        "mttr_s": m.get("mttr_s"),
+                        "disruption_s": m.get("disruption_s"),
+                        "failed_by_code": r.failed_by_code,
+                        "failed_total": sum(r.failed_by_code.values()),
+                        "present_not_acked": (r.row_ids or {}).get("present_not_acked"),
+                        "reference_mttr": v["reference"]["mttr"],
+                    }
+                )
+    return out
+
+
+def tp_vs_freeze(per_theta: dict[str, Any]) -> list[dict[str, Any]]:
+    """37.4.3: crossing minus freeze_before for every TP (failing scenarios),
+    and per θ how many come after the freeze."""
+    out = []
+    for th, pt in per_theta.items():
+        xs = [x for x in pt["tps"] if x["crossing_minus_freeze_s"] is not None]
+        out.append(
+            {
+                "theta": th,
+                "tps": [
+                    {
+                        "run_id": x["run_id"],
+                        "scenario": x["scenario"],
+                        "crossing_minus_freeze_s": x["crossing_minus_freeze_s"],
+                    }
+                    for x in xs
+                ],
+                "n": len(xs),
+                "after_freeze": sum(1 for x in xs if x["crossing_minus_freeze_s"] > 0),
+                "before_freeze": sum(1 for x in xs if x["crossing_minus_freeze_s"] < 0),
+            }
+        )
+    return out
 
 
 def treat_detection_rows(runs: list[RunInfo], lives: dict[str, Any]) -> list[dict[str, Any]]:
@@ -469,12 +606,21 @@ def overrides(
                 f"refusing gate {fr['gate']}): crossed, refused; no MTTR or disruption",
                 "correction 31.3",
             )
+            la = lv.get("later_act")
+            if la:
+                add(
+                    rid,
+                    f"later act at {lv['theta']:.2f}: inj + {la['dt_inj_s']:.3f} s (seq {la['seq']}), "
+                    f"{la['action_result']}{' (after detection, D335)' if la['post_detection'] else ''}; "
+                    "the crossing keeps the skip_gate line's time",
+                    "correction 37.2 (D345)",
+                )
         elif fr:
             add(
                 rid,
                 f"gate-refused crossing at {lv['theta']:.2f}, inj + {fr['dt_inj_s']:.3f} s (seq {fr['seq']}, "
-                f"refusing gate {fr['gate']}) before the counted act; the check keeps the act's time",
-                "correction 31.3 (decision taken alone)",
+                f"refusing gate {fr['gate']}) after the counted act; the act is the first crossing and keeps its time",
+                "correction 31.3",
             )
     for th, pt in per_theta.items():
         for fp in pt["fps"]:
@@ -543,6 +689,23 @@ def markdown(rep: dict[str, Any]) -> str:
         )
         + " (lines whose recomputed score differs from the logged one, of every line with a t_s; "
         "Stop A's tolerance is exact equality).\n"
+    )
+
+    a("### n per scenario and arm (37.3)\n")
+    a("| Scenario | Arm | θ | Runs | Counted (not excluded) |")
+    a("|---|---|---|---|---|")
+    for c in rep.get("counts", {}).values():
+        a(f"| {c['scenario']} | {c['arm']} | {c['theta']:.2f} | {c['n']} | {c['counted']} |")
+    a(f"\nTotal: {sum(c['n'] for c in rep.get('counts', {}).values())} runs.\n")
+    nr = rep.get("not_runs") or []
+    a(
+        "Matrix lines that are not runs (correction 38.1: abort records, run_id null), counted nowhere: "
+        + (
+            "; ".join(f"{x['session']} {x['scenario']} {x['arm']} ({x['status']})" for x in nr)
+            if nr
+            else "none in these matrix files"
+        )
+        + ".\n"
     )
 
     pre = rep.get("pre_fault_max")
@@ -661,6 +824,62 @@ def markdown(rep: dict[str, Any]) -> str:
         prev = key
     a("")
 
+    a("### Replay checks at every live θ, with each reference's crossing (37.4.1)\n")
+    for g in rep.get("replay_checks", []):
+        if not g["checks"]:
+            continue
+        refs = ", ".join(
+            f"{x['session'][-2:]} `{x['run_id'][-4:]}` ({x['outcome']}) "
+            + (f"+{x['crossing_dt_s']:.3f} s" if x["crossing_dt_s"] is not None else "none")
+            for x in g["references"]
+        )
+        a(f"- **θ {g['theta']:.2f}, {g['scenario']}**: {g['crossed']} of {g['n']} references crossed: {refs}.")
+        for c in g["checks"]:
+            live = (
+                f"crossed ({c['live_kind']}) at inj + {c['live_dt_s']:.3f} s"
+                if c["live_crossed"] and c["live_dt_s"] is not None
+                else "not crossed"
+                if c["live_crossed"] is False
+                else _f(c["live_crossed"])
+            )
+            a(f"  - {c['session'][-2:]} `{c['run_id']}`: live {live}: **{c['result']}**; {c['why'] or ''}")
+    a("")
+
+    a("### D340's points: every live act before the freeze (37.4.2)\n")
+    pts = rep.get("d340_points") or []
+    if not pts:
+        a("None.\n")
+    else:
+        a(
+            "| θ | Scenario | n | Session | run_id | Act (inj +) | Act − freeze | action_result | MTTR | Disruption window | "
+            "Failed transfers by status code (total) | Present, never acked | Reference MTTR (failed refs) |"
+        )
+        a("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+        for p in pts:
+            codes = ", ".join(f"{k} × {n}" for k, n in p["failed_by_code"].items()) or "none"
+            a(
+                f"| {p['theta']} | {p['scenario']} | {p['n']} | {p['session']} | `{p['run_id']}` | {_f(p['act_dt_inj_s'])} s | "
+                f"{_f(p['act_dt_freeze_s'])} | {p['action_result']} | **{_f(p['mttr_s'])} s** | {_f(p['disruption_s'])} s | "
+                f"{codes} ({p['failed_total']}) | {_f(p['present_not_acked'])} | {_st(p['reference_mttr'])} |"
+            )
+        a("")
+
+    a("### TP crossings against the freeze (D336, 37.4.3)\n")
+    a("| θ | TPs (failing scenarios) | After the freeze | Before the freeze | Crossing − freeze_before, per TP |")
+    a("|---|---|---|---|---|")
+    for t in rep.get("tp_vs_freeze", []):
+        a(
+            f"| {t['theta']} | {t['n']} | {t['after_freeze']} | {t['before_freeze']} | "
+            + (
+                "; ".join(
+                    f"`{x['run_id'][-4:]}` ({x['scenario']}) {x['crossing_minus_freeze_s']:+.3f} s" for x in t["tps"]
+                )
+                or "–"
+            )
+            + " |"
+        )
+    a("")
+
     v = rep["validation"]
     a(
         f"### Replay validation\n\nPasses {v['passes']} of {v['with_majority']} checks with a majority "
@@ -715,7 +934,8 @@ def markdown(rep: dict[str, Any]) -> str:
     a("### Treat runs' detection (correction 31.2)\n")
     a(
         "An act causes the first promotion within 15 s after it, unless it came after the freeze and before the "
-        "reactive promotion. Detection is D301 on the first promotion the act did not cause.\n"
+        "earlier of the thaw and the reactive promotion (D344 as amended by 37.1). Detection is D301 on the first "
+        "promotion the act did not cause.\n"
     )
     a(
         "| Session | run_id | Scenario | θ | Act (inj +) | Freeze (inj +) | Promotions (t_s, new leader) | Caused by the act | Detection | Live cell |"

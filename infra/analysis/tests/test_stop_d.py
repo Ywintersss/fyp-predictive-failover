@@ -590,3 +590,51 @@ def test_38_1_abort_records_are_not_runs(tmp_path: Path):
         ("s-x", "blip", "gate-abort"),
         ("s-x", "slow-then-crash", "aborted"),
     ]
+
+
+# ---------------------------------------------------------------- 7. correction 37
+def test_37_1_blip_act_after_the_thaw_causes_the_promotion():
+    """blip-shaped: freeze at injection (120.0), 8 s, thaw at 128.0; no reactive
+    promotion (8 s < ttl 20). An act after the thaw is outside the frozen gap
+    (D344 as amended by 37.1), so it causes the promotion 3.5 s after it."""
+    rows = [Row(134.5, "patroni-0", 4)]
+    locks = [Lock(134.4, "patroni-0")]
+    td = treat_detection(120.0, "patroni-1", rows, locks, act_t_s=131.0, freeze_t_s=120.0, thaw_t_s=128.0)
+    assert td["caused_promotion"] == {"t_s": 134.5, "new_leader": "patroni-0", "tl": 4}
+    assert td["cause"].startswith("act after the thaw (37.1)")
+    assert td["detection"] is None and td["detection_note"] == "no reactive detection"
+    # Before 37.1 (no thaw given) the same act fell in the gap and caused nothing.
+    old = treat_detection(120.0, "patroni-1", rows, locks, act_t_s=131.0, freeze_t_s=120.0)
+    assert old["caused_promotion"] is None and old["detection"]["t_s"] == 134.4
+
+
+def test_37_1_blip_act_inside_the_freeze_causes_nothing():
+    """The same blip, the act 4 s into the freeze: in the gap, so the
+    promotion that follows within 15 s is not the act's."""
+    rows = [Row(130.2, "patroni-0", 4)]
+    locks = [Lock(130.1, "patroni-0")]
+    td = treat_detection(120.0, "patroni-1", rows, locks, act_t_s=124.0, freeze_t_s=120.0, thaw_t_s=128.0)
+    assert td["caused_promotion"] is None and "frozen leader" in td["cause"] and "thaw" in td["cause"]
+    assert td["detection"]["t_s"] == 130.1 and td["detection"]["source"] == "lock line (D301)"
+
+
+def test_37_2_refused_crossing_keeps_its_time_when_the_run_acts_later():
+    """D345: a gate-refused crossing is timed at the first skip_gate line even
+    when the run acts later; the later act is reported beside it."""
+    ar = {"decision": "action_result", "ref_seq": 9, "result": "switched", "t_s": 145.0, "new_leader": "patroni-0"}
+    lv = classify.live(live_run(0.5, [skip_gate(7, 130.0), act(9, 140.0)], det=None, freeze=150.0, results=[ar]))
+    assert lv["crossed"] is True and lv["kind"] == "crossed, refused"
+    assert lv["first_refused"]["dt_inj_s"] == pytest.approx(30.0)
+    assert lv["later_act"]["dt_inj_s"] == pytest.approx(40.0) and lv["later_act"]["action_result"] == "switched"
+    assert lv["later_act"]["post_detection"] is False and lv["post_detection"] is False
+    assert "37.2" in lv["why"] and "later act at inj + 40.000 s, switched" in lv["why"]
+    refs = [ref("a", "sc", "failed", ramp(n=20, rl_step=0.0006), det=200.0)]
+    ck = classify.check(lv, refs, classify.ref_cells(refs))
+    assert ck["live_dt_s"] == pytest.approx(30.0)  # not the act's 40.0
+    # A later act after detection: still crossed, refused at the skip_gate line, and the act is post-detection.
+    post = classify.live(live_run(0.5, [skip_gate(7, 130.0), act(9, 170.0)], det=160.0, freeze=150.0))
+    assert post["kind"] == "crossed, refused" and post["later_act"]["post_detection"] is True
+    assert post["post_detection"] is True
+    # A skip_gate after the first act is not the first crossing: the act keeps its time.
+    first = classify.live(live_run(0.5, [act(5, 120.0), skip_gate(7, 130.0)], det=160.0, freeze=150.0))
+    assert first["kind"] == "act" and first["act"]["dt_inj_s"] == pytest.approx(20.0)

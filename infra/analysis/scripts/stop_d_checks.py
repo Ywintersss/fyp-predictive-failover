@@ -2,7 +2,8 @@
 
 Runs the whole path (dataset.load_sessions -> report.report) on session 6's
 matrix and checks what p7-s6.md implies; then, over sessions 6 and 7,
-correction 31's rulings against p7-s6.md and p7-s7.md. A disagreement is printed as DIFFERS
+correction 31's rulings against p7-s6.md and p7-s7.md; then interim 4
+(correction 37) over sessions 6 to 8 against p7-s8.md. A disagreement is printed as DIFFERS
 with both sides; nothing is bent to match. Exit 0 when every check passes or
 is a documented difference (see p7-d.md); 1 otherwise.
 
@@ -33,6 +34,11 @@ R = {
     11: "r-20261201T114751Z-421c",
 }
 S7_RUN7 = "r-20261201T163649Z-7bab"  # p7-s7.md run 7 (slow-then-crash treat 0.50)
+S8 = {  # p7-s8.md's runs (committed 1 to 7, stretch 8 to 10)
+    3: "r-20261202T105522Z-b757",
+    7: "r-20261202T114444Z-4332",
+    9: "r-20261202T121014Z-9132",
+}
 # Correction 23.7's runs 3 and 9 "FN at every θ": the code gives TP at θ 0.00
 # (D261: score >= θ, and every scored line has score >= 0). Documented in
 # p7-d.md; the check below asserts what the definition gives.
@@ -170,6 +176,74 @@ def main(argv: list[str] | None = None) -> int:
             True,
             f"{len(rep67['flagged_crossings'])}: "
             + ", ".join(f"{x['run_id'][-4:]} +{x['dt_s']:.3f} s" for x in rep67["flagged_crossings"]),
+        )
+
+    # Interim 4 (correction 37) over sessions 6 to 8, against p7-s8.md.
+    if (ev / "matrix" / "p7-s8.jsonl").is_file():
+        ss = ["p7-s6", "p7-s7", "p7-s8"]
+        runs8 = load_sessions(ev, ss)
+        rep8 = report(runs8, ev, ss)
+        n = {k: c["n"] for k, c in rep8["counts"].items()}
+        chk(
+            "37.3: 28 runs (11 + 7 + 10), none excluded, no not-a-run line",
+            len(runs8) == 28 and not rep8["excluded"] and not rep8["not_runs"],
+            f"{len(runs8)} runs; {n}; not runs {len(rep8['not_runs'])}",
+        )
+        lv = {x["run_id"]: x for pt in rep8["per_theta"].values() for x in pt["live"]}
+        td = {t["run_id"]: t for t in rep8["treat_detection"]}
+        r7, t7 = lv[S8[7]], td[S8[7]]
+        chk(
+            "37.4.4 s8 run 7: caused nothing (frozen gap), detection lock line t_s 193.327 patroni-2, "
+            "crossed at inj + 48.694 s, cancelled",
+            t7["caused_promotion"] is None
+            and "frozen leader" in t7["cause"]
+            and abs(t7["detection"]["t_s"] - 193.327) < 5e-4
+            and t7["detection"]["member"] == "patroni-2"
+            and r7["crossed"] is True
+            and abs(r7["act"]["dt_inj_s"] - 48.694) < 5e-4
+            and abs(r7["act"]["dt_freeze_s"] - 3.691) < 5e-4
+            and r7["act"]["action_result"] == "cancelled",
+            f"{t7['cause']}; detection {t7['detection']['t_s']:.3f} {t7['detection']['member']}; {r7['why']}",
+        )
+        ck = {(c["run_id"], c["theta"]): c for c in rep8["checks"]}
+        g75 = next(g for g in rep8["replay_checks"] if g["theta"] == 0.75 and g["scenario"] == "slow-then-crash")
+        chk(
+            "37.4.1 at 0.75 slow-then-crash: 1 of 4 references crossed, s8 run 7's check fails (D339)",
+            g75["crossed"] == 1
+            and g75["n"] == 4
+            and ck[(S8[7], 0.75)]["result"] == "fail"
+            and any(f["run_id"] == S8[7] for f in rep8["per_theta"]["0.75"]["failed_checks"]),
+            f"{g75['crossed']} of {g75['n']}; {ck[(S8[7], 0.75)]['why']}",
+        )
+        g50 = next(g for g in rep8["replay_checks"] if g["theta"] == 0.5 and g["scenario"] == "slow-then-crash")
+        chk(
+            "37.4.1 at 0.50 slow-then-crash: references split 2 and 2, all three live checks no majority (D337)",
+            g50["crossed"] == 2 and g50["n"] == 4 and [c["result"] for c in g50["checks"]] == ["no majority"] * 3,
+            f"{g50['crossed']} of {g50['n']}; {[(c['run_id'][-4:], c['result']) for c in g50['checks']]}",
+        )
+        pts = {(p["theta"], p["run_id"]): p for p in rep8["d340_points"]}
+        p3, p9 = pts.get(("0.25", S8[3])), pts.get(("0.50", S8[9]))
+        chk(
+            "37.4.2 D340 points: s8 run 3 (0.25) MTTR 3.094 s, 107 failed; s8 run 9 (0.50) MTTR 3.065 s, 120 failed",
+            p3 is not None
+            and p9 is not None
+            and abs(p3["mttr_s"] - 3.094) < 5e-4
+            and p3["failed_total"] == 107
+            and abs(p9["mttr_s"] - 3.065) < 5e-4
+            and p9["failed_total"] == 120,
+            "; ".join(f"{k[0]} {k[1][-4:]} MTTR {p['mttr_s']:.3f} s, {p['failed_total']}" for k, p in pts.items()),
+        )
+        tv = {t["theta"]: t for t in rep8["tp_vs_freeze"]}
+        chk(
+            "37.4.3 TPs after the freeze: 0 of 4 at 0.25, 1 of 2 at 0.50, 1 of 1 at 0.75",
+            [(tv[t]["after_freeze"], tv[t]["n"]) for t in ("0.25", "0.50", "0.75")] == [(0, 4), (1, 2), (1, 1)],
+            "; ".join(f"{t} {x['after_freeze']} of {x['n']}" for t, x in tv.items()),
+        )
+        chk(
+            "37.4.5 post-detection acts unchanged by session 8 (s6 run 5, s7 run 7); no flagged crossing",
+            {p["run_id"] for p in rep8["post_detection"]} == {R[5], S7_RUN7} and not rep8["flagged_crossings"],
+            f"post-detection {[p['run_id'][-4:] for p in rep8['post_detection']]}; "
+            f"flagged {len(rep8['flagged_crossings'])}",
         )
 
     fail = 0
