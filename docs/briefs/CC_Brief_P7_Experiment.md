@@ -801,3 +801,27 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     5. Exports and safe state: session 5's items 10.15 and 10.16, with step `p7-s8`.
 
 36. **Placement and steady levels.** Corrections 28 and 29 apply (D334), with session 7's figures added to 29's comparison: `repl_lag` 1.78 to 1.98 ms, `write_mean` 24.0 to 26.1 ms, client-side 25.2 to 27.1 ms. Under 34.5, their stops are 14.4 stops.
+
+### 3 Dec 2026, after session 8
+
+37. **Stop D: two rulings, then interim 4 over sessions 6 to 8.**
+    1. **D344's frozen gap also ends at the thaw.** An act causes no promotion if it comes after the freeze and before the earlier of the thaw and the reactive promotion. Add two tests: a `blip`-shaped fixture where an act after the thaw causes the promotion, and one where an act inside the freeze does not.
+    2. **A gate-refused crossing is timed at the first `skip_gate` line (D345), even when the run acts later.** Your interim 3 code times that case at the act; change it to follow D345, with a test. Report the later act beside it with its time and result.
+    3. **Interim 4 covers sessions 6, 7 and 8: 28 runs**, the committed 25 plus stretch runs 8 to 10. The stretch runs count, because their order was fixed before session 8. Report n per scenario and arm. Session 8's run 11 is not a run (no start line, no load, no fault): leave it out of every count. It stays first in the stretch list for session 9.
+    4. Beside interim 3's tables, report:
+       1. every replay check at every live threshold, with each reference's crossing (or none) listed per scenario. My counts, which you confirm or correct: at 0.75 on `slow-then-crash`, 1 of 4 references crossed, so session 8's run 7 (crossed under D335) fails its check and is listed under D339; at 0.50 on `slow-then-crash`, the references split 2 and 2, so all three live 0.50 checks are "no majority" under D337;
+       2. D340's points: threshold, n, MTTR, disruption window and failed transfers by status code for every live act before the freeze;
+       3. D336's crossing minus the freeze for every TP, and per threshold how many TPs come after the freeze;
+       4. session 8's run 7 under D344 as amended by 37.1: what the act caused, the detection, the crossing time, with `cancelled` beside it;
+       5. D343's late crossings, the post-detection acts with their own cost (D346) and the overrides list, as in interim 3.
+    5. Stop D then pauses for session 9. Its final report comes after session 9.
+
+38. **The gate abort path, and session 8's addendum.**
+    1. **The abort record.** `record_and_exit` (`scenario-run.sh:280-284`) calls `write_record`, which is defined only at `:780`. The gate runs before that line is reached, so every gate abort exits 127 and leaves no record. Make a gate abort write the record `record_and_exit` was meant to write, under a status name that Stop D excludes from every count. Report what it writes. Add the missing test: a forced gate failure exits with the abort's own code and leaves the record.
+    2. **One gate retry.** If the pre-run gate fails before the run's start line, wait 30 s and run the whole gate once more (items 1.1a to 1.6, plus 1.1b to 1.3b after a switchback). Keep both attempts' evidence and record the attempt count in the run record. If the retry fails as well, write the abort record and stop under 14.4. There is never a retry once the load, a fault or the arm has started. Test both paths. Confirm that 38.1 and 38.2 touch nothing listed in `p7-freeze.md` Sections 1 and 2, and run every suite.
+    3. **Add an addendum section to `p7-s8.md`.** Don't rewrite the report.
+       1. Deviation: the Docker end check used `pgrep -f`, the form D273 retired because it can match its own shell. Use the bracket form from now on. Don't run it again now.
+       2. Run 7's DELETE: give the file:line in the control plane that records the 200 and "scheduled switchover deleted". If that is Patroni's HTTP response from patroni-0, say so, and replace "no status code for it from the Patroni side" with "Patroni logs no line for the request".
+       3. OQ84 against correction 22.4: 22.4 expected a 404, because the new leader deletes the key when it takes the lock. Here the confirm window closed before the promotion, so the key still existed. Give the stamps for both.
+       4. Deviation 2: between the two Ready lines my first lab session timed out, so I started a new one and ran `eks-up.sh` again. Every run used the cluster that was Ready at 10:00:20Z.
+    4. **`errored.tfstate`.** Report whether `infra/terraform/cluster/errored.tfstate` exists, what `git check-ignore -v` says for it, and `git status`. Don't open, move or delete it, and run no terraform.
