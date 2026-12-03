@@ -825,3 +825,34 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
        3. OQ84 against correction 22.4: 22.4 expected a 404, because the new leader deletes the key when it takes the lock. Here the confirm window closed before the promotion, so the key still existed. Give the stamps for both.
        4. Deviation 2: between the two Ready lines my first lab session timed out, so I started a new one and ran `eks-up.sh` again. Every run used the cluster that was Ready at 10:00:20Z.
     4. **`errored.tfstate`.** Report whether `infra/terraform/cluster/errored.tfstate` exists, what `git check-ignore -v` says for it, and `git status`. Don't open, move or delete it, and run no terraform.
+
+### 3 Dec 2026, EKS session 9
+
+39. **Evidence step and old comments.** As in correction 32: in `infra/scripts/lib/aws-lab.sh`, change the default evidence step from `p7-s8` to `p7-s9`. Update any test that asserts it and run the whole script suite. Matrix: `docs/evidence/matrix/p7-s9.jsonl`. Also reword the comments at `aws-lab.sh:16`, `eks-run.sh:11-12` and `bootstrap-eks.sh:55` so that they no longer name `p6-s4` or any other session. Change comments only.
+
+40. **Session rules (D352).** Correction 33 applies, with these changes:
+    1. **The hard stop is E minus 20 min.** Items 10.15 and 10.16 (exports, the post-runs clock check, the safe state) must be logged by E minus 5 min. When the safe state is logged, also print `SAFE STATE <HH:MM:SS>Z` on its own line in your reply. If I'm back, that is my signal to start `eks-down.sh`.
+    2. **R** starts at 17.1 min, session 8's last value. After every run, R becomes the longest W measured in this session so far, plus 1 min. A run starts only if now + R is at or before the hard stop. Report R after every run.
+    3. Launches are made as in 33.3. `E UPDATE` works as in 33.4.
+    4. **The gate follows correction 38.** A failed gate is retried once after 30 s, with both attempts logged. If it fails a second time, write the abort record and stop under 14.4.
+
+41. **Unattended.** Correction 34 applies with `p7-s9` in place of `p7-s8`. The log is `docs/evidence/p7-s9/unattended-log.md`, and its first lines give E, the hard stop, the safe-state deadline and R's starting value. The Docker rule's end check waits for my `LEFTOVERS: NONE`, which may come in a later lab session. Until then, run no docker or kind command.
+
+42. **Runs, approved in advance, in order.**
+    1. AMI gate, bootstrap and pre-run checks, as in 35.1: `cp-ctl.sh status` must show `log`, 1.0, `eks-cal-1` and the hash `f2250737d777f6ed9187ad111ef0d5a5d3a37ca5631afe3c761ab8691936972b`. Then correction 28 (D334).
+    2. **The stretch block's last four runs** (35.3's runs 11 to 14):
+
+       | # | Stretch # | Scenario | Arm |
+       |---|---|---|---|
+       | 1 | 11 | blip | ref |
+       | 2 | 12 | slow-then-crash | treat 0.25 |
+       | 3 | 13 | slow-then-crash | ref |
+       | 4 | 14 | slow-then-crash | treat 0.75 |
+
+       Each run starts only if 40.2 allows it. If one doesn't fit, no later run starts; there is no session 10. No run is repeated and none is added. A gate that fails its retry ends the session (38.2).
+    3. **Reporting** follows 35.4: status codes and item 140 beside every failed-transfer count, the promotion each act caused (D344), and the own cost of any act after detection (D346).
+       - Run 4 is the same arm as session 7's run 1, which never crossed, and session 8's run 7, which acted 3.7 s into the freeze. If it acts during the freeze, give everything 27.4 asks for. Include the DELETE's status code and its source with file:line (38.3.2), and whether the confirm window closed before or after the reactive promotion.
+       - Run 2 is the same arm as session 6's run 11 and session 8's run 3, both of which acted before the freeze. If it acts after the freeze instead, report it as 27.4 asks.
+    4. Exports and safe state as 35.5, with step `p7-s9`.
+
+43. **Placement and steady levels.** Corrections 28 and 29 apply (D334). Add session 8's figures to 29's comparison: `repl_lag` 1.69 to 1.95 ms, `write_mean` 25.56 to 26.35 ms, client-side 26.62 to 27.48 ms. Under 34.5, their stops are 14.4 stops.
