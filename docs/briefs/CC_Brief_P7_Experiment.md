@@ -915,3 +915,33 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     9. **Deviation log.** Row 2: replace "because the brief's command named them" with D327's ruling (the user chose to count them on 1 Dec 2026). Row 28: add the user's confirmation from 46.3.
 
     10. Run the analysis tests and ruff once to show that nothing in code changed. Commit. No push, no tag. Print `CORR46 DONE <commit>`.
+
+### 5 Dec 2026, IO-latency gate 1
+
+47. **Gate 1: can Chaos Mesh add IO latency to the leader's database volume? (D357)** This block is exploratory. Nothing here touches EKS, the frozen items (p7-freeze.md Sections 1 and 2, tag p7-score-freeze), the control plane, the analysis of sessions 6 to 9, or docs/writeup/. No AWS call, no eks-*.sh, no terraform. Kind only, and only the cluster `fyp`.
+
+    1. **Read-only facts, each with file:line.**
+       a. What the phase 6 context pass found on IOChaos (docs/checkpoints/p6-context.md Section G.1, and Section H if it tested anything).
+       b. From the cached Chaos Mesh 2.8.8 chart and CRDs: how IOChaos injects (what runs in the target, and what it needs from the kernel or node: FUSE, ptrace or other), whether chaos-daemon's image carries it, and whether the target pod must restart or carry a sidecar or webhook label. Mark anything the repository does not settle as unverified.
+       c. The IOChaos fields for a latency fault (volumePath, path, methods, percent, delay, containerNames, mode `one` on one pod, duration), and whether a running IOChaos can be edited.
+       d. From `data-layer`: the Patroni container's data and WAL directories, which volume holds them, and that volume's type on kind and on EKS.
+       e. What records when the fault took effect: IOChaos status events and their resolution, and anything in the target a watcher could poll, as `freeze-kill.sh watch` polls the qdisc. Say whether a stamp finer than 1 s exists.
+       f. How the fault is removed, whether it survives a freeze and a kill of the target (compare item 139 for netem), and what is left after removal.
+       g. Which files a build would add or change (a script, eks-run.sh's ALLOWED list, scenario files, the pre-run gate, the analysis). Name them only; change nothing.
+    2. **If 47.1 shows that IOChaos cannot work on kind or on AL2023, stop and report GATE 1 FAIL with the reasons.** Install nothing, change no node settings, never use sudo.
+    3. **One live test on `fyp`, approved by name.** Run the Docker rule first (steps 1, 2 and 5, bracket form, D273), and again before you finish. At C3, with the control plane in `log` 1.0, run a 300 s steady load as kind check 11 or Stop B's kind rehearsal did (say which command). Then:
+       - Before the fault: record the leader, every member's restartCount and `/cluster`.
+       - From t_s 120: apply one IOChaos latency fault to the leader only, on the volume that holds its WAL, with delay 5 ms, percent 100, duration 60 s. Use all methods, unless 47.1 shows that fsync or write alone is the sensible choice; if so, say why. Save the manifest into the run's evidence folder and create it with `kubectl create -f`. A direct kubectl on kind is allowed for this test only.
+       - While it runs: read the object's status and events, and show from the leader's Postgres that the delay is real (for example pg_stat_wal's write and sync times). Use read-only queries only, or a scratch table that you then drop.
+       - After it ends: the object is gone or Finished, every member's restartCount is unchanged, and `/cluster` shows the same leader and two streaming replicas on the same timeline. The load run passes data loss 0 and ROWS BY ID.
+       - Report: `repl_lag` and `write_mean` before, during and after (raw values from the control plane's JSONL; kind's parameter set does not matter here); the Load Generator's transfer latency; any failed transfers by status code; and the delay you measured against the 5 ms requested. Kind timings are not measurements (D59). This test answers "does it work and does it move a signal", not "which size".
+    4. **Stop rules for 47.3.** If a member restarts, the timeline changes, the object cannot be removed, or a write fails with a disk error: delete the object, record the cluster state, stop and report. Do not rebuild or repair `fyp` without my say.
+    5. **If 47.3 passes, propose gate 2, but do not build it.** List every file and test a build needs, following the pattern of netchaos.sh (D280) and the harness (D313):
+       - an iochaos.sh with apply, check, delete, a size refusal and an injection stamp, plus its place in ALLOWED;
+       - the scenario files `io-slow-then-crash` (freeze-then-kill 45 s after injection, D308) and `io-slow-recovers`, guard on (D320);
+       - a way to size the fault on EKS from raw signals with zero failed transfers (D281);
+       - a pre-run gate check that no IOChaos is left;
+       - what the analysis needs to report these runs apart from D303's curve.
+
+       Name everything in the harness that assumes a NetworkChaos and would break. Give an estimate in hours.
+    6. Write the report as docs/checkpoints/p7-io-gate1.md and commit it (evidence stays gitignored). Back up the run folder to D:\Projects\FYP\Backup\p7-io-gate1-20261205\ with a sha256 manifest, as in correction 22.2. Print `GATE1 PASS <commit>` or `GATE1 FAIL <commit>`. No push, no tag.
