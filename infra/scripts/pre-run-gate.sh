@@ -27,6 +27,8 @@
 #
 # Kubeconfig (D144 item 7): uses KUBECONFIG if set, otherwise a private
 # kubeconfig for kind cluster `fyp`, so it never touches another context.
+# FYP_TARGET=incluster: inside a pod, through its ServiceAccount (lib/target.sh;
+# demo console plan Section 8); prints "Kubernetes context: in-cluster".
 #
 # Usage (from anywhere):
 #   infra/scripts/pre-run-gate.sh [--timeout SECONDS]    (default 120)
@@ -55,14 +57,25 @@ for tool in kubectl python3 awk timeout; do
   command -v "${tool}" >/dev/null || die "${tool} not found on PATH"
 done
 
+INCLUSTER=false
+if [[ "${FYP_TARGET:-}" == incluster ]]; then
+  # shellcheck source=SCRIPTDIR/lib/target.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/target.sh"
+  fyp_incluster_check || exit 1
+  INCLUSTER=true
+fi
 WORK="$(umask 077 && mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
-if [[ -z "${KUBECONFIG:-}" ]]; then
+if [[ "${INCLUSTER}" == false && -z "${KUBECONFIG:-}" ]]; then
   command -v kind >/dev/null || die "kind not found on PATH (or set KUBECONFIG)"
   kind get kubeconfig --name "${CLUSTER}" > "${WORK}/kubeconfig"
   export KUBECONFIG="${WORK}/kubeconfig"
 fi
-echo "Kubernetes context: $(kubectl config current-context)"
+if [[ "${INCLUSTER}" == true ]]; then
+  echo "Kubernetes context: ${FYP_CONTEXT_LABEL}"
+else
+  echo "Kubernetes context: $(kubectl config current-context)"
+fi
 
 mono_ns() { python3 -I -c 'import time; print(time.monotonic_ns())'; }
 secs()    { python3 -I -c 'import sys; print(f"{(int(sys.argv[2]) - int(sys.argv[1])) / 1e9:.1f}")' "$1" "$2"; }

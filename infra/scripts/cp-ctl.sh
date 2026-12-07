@@ -31,6 +31,9 @@
 #
 # Kubeconfig: uses KUBECONFIG if set, otherwise a private kubeconfig for kind
 # cluster `fyp`. On EKS run it only through eks-run.sh (FYP_TARGET=eks).
+# FYP_TARGET=incluster: inside a pod, through its ServiceAccount (lib/target.sh;
+# demo console plan Section 8). fetch then needs an explicit dest.
+# FYP_REPO_ROOT, when set, is the repository root (git is then not needed).
 set -euo pipefail
 
 CLUSTER="fyp"
@@ -55,24 +58,38 @@ case "${CMD}" in
   *) usage ;;
 esac
 
-for tool in kubectl python3 git jq; do
+INCLUSTER=false
+if [[ "${FYP_TARGET:-}" == incluster ]]; then
+  # shellcheck source=SCRIPTDIR/lib/target.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/target.sh"
+  fyp_incluster_check || exit 1
+  INCLUSTER=true
+fi
+TOOLS="kubectl python3 git jq"; [[ -z "${FYP_REPO_ROOT:-}" ]] || TOOLS="kubectl python3 jq"
+for tool in ${TOOLS}; do
   command -v "${tool}" >/dev/null || die "${tool} not found on PATH"
 done
-REPO_ROOT="$(git rev-parse --show-toplevel)"
+REPO_ROOT="${FYP_REPO_ROOT:-$(git rev-parse --show-toplevel)}"
 SCRIPTS="${REPO_ROOT}/infra/scripts"
 EKS=false; [[ "${FYP_TARGET:-}" == eks ]] && EKS=true
 
 WORK="$(umask 077 && mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
-if [[ -z "${KUBECONFIG:-}" ]]; then
+if [[ "${INCLUSTER}" == false && -z "${KUBECONFIG:-}" ]]; then
   command -v kind >/dev/null || die "kind not found on PATH (or set KUBECONFIG)"
   kind get kubeconfig --name "${CLUSTER}" > "${WORK}/kubeconfig"
   export KUBECONFIG="${WORK}/kubeconfig"
 fi
-CONTEXT="$(kubectl config current-context)" || CONTEXT=""
-SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
 EKS_SERVER_RE='^https://[A-Za-z0-9.-]+\.eks\.amazonaws\.com(:443)?/?$'
-if [[ "${EKS}" == true ]]; then
+if [[ "${INCLUSTER}" == true ]]; then
+  CONTEXT="${FYP_CONTEXT_LABEL}"; SERVER=""   # no context; the API server is a service IP
+else
+  CONTEXT="$(kubectl config current-context)" || CONTEXT=""
+  SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+fi
+if [[ "${INCLUSTER}" == true ]]; then
+  :   # the *.eks.amazonaws.com check does not apply in a pod
+elif [[ "${EKS}" == true ]]; then
   [[ "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "FYP_TARGET=eks but the API server of context '${CONTEXT}' (${SERVER:-none}) is not an EKS endpoint"
 else
   [[ ! "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "context '${CONTEXT}' points at an EKS endpoint (${SERVER}): run this through eks-run.sh"
@@ -114,6 +131,8 @@ esac
 
 # ---------------------------------------------------------------- fetch
 RUN_ID="$1"
+[[ "${INCLUSTER}" == false || $# -ge 2 ]] \
+  || die "FYP_TARGET=incluster: fetch needs an explicit dest (no default under docs/evidence/runs/); nothing fetched"
 DEST="${2:-${REPO_ROOT}/docs/evidence/runs/${RUN_ID}/control-plane.jsonl}"
 still_armed() {
   ctl status > "${WORK}/status.json" || die "cp-ctl.sh status failed: $(cat "${WORK}/status.json")"

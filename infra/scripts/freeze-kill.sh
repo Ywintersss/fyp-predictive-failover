@@ -114,7 +114,8 @@
 #
 # Kubeconfig: uses KUBECONFIG if set, otherwise a private kubeconfig for kind
 # cluster `fyp`. On EKS run it only through eks-run.sh (FYP_TARGET=eks) or
-# bootstrap-eks.sh.
+# bootstrap-eks.sh. FYP_TARGET=incluster: inside a pod, through its
+# ServiceAccount (lib/target.sh; demo console plan Section 8).
 #
 # Usage:
 #   infra/scripts/freeze-kill.sh --check <pod>
@@ -224,18 +225,32 @@ for tool in kubectl jq python3; do
   command -v "${tool}" >/dev/null || die "${tool} not found on PATH"
 done
 EKS=false; [[ "${FYP_TARGET:-}" == eks ]] && EKS=true
+TARGET_NAME=kind; [[ "${EKS}" == true ]] && TARGET_NAME=eks
+INCLUSTER=false
+if [[ "${FYP_TARGET:-}" == incluster ]]; then
+  # shellcheck source=SCRIPTDIR/lib/target.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/target.sh"
+  fyp_incluster_check || exit 1
+  INCLUSTER=true; TARGET_NAME=incluster
+fi
 
 WORK="$(umask 077 && mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
-if [[ -z "${KUBECONFIG:-}" ]]; then
+if [[ "${INCLUSTER}" == false && -z "${KUBECONFIG:-}" ]]; then
   command -v kind >/dev/null || die "kind not found on PATH (or set KUBECONFIG)"
   kind get kubeconfig --name "${CLUSTER}" > "${WORK}/kubeconfig"
   export KUBECONFIG="${WORK}/kubeconfig"
 fi
-CONTEXT="$(kubectl config current-context)" || CONTEXT=""
-SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+if [[ "${INCLUSTER}" == true ]]; then
+  CONTEXT="${FYP_CONTEXT_LABEL}"; SERVER=""   # no context; the API server is a service IP
+else
+  CONTEXT="$(kubectl config current-context)" || CONTEXT=""
+  SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+fi
 EKS_SERVER_RE='^https://[A-Za-z0-9.-]+\.eks\.amazonaws\.com(:443)?/?$'
-if [[ "${EKS}" == true ]]; then
+if [[ "${INCLUSTER}" == true ]]; then
+  :   # the *.eks.amazonaws.com check does not apply in a pod
+elif [[ "${EKS}" == true ]]; then
   [[ "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "FYP_TARGET=eks but the API server of context '${CONTEXT}' (${SERVER:-none}) is not an EKS endpoint"
 else
   [[ ! "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "context '${CONTEXT}' points at an EKS endpoint (${SERVER}): run this through eks-run.sh"
@@ -708,7 +723,7 @@ start_issuer() { # delay label kind
 
 target_info "${POD}"
 daemon_on "${NODE}"
-echo "# freeze-kill.sh ${MODE} ${POD}, $(wall), context ${CONTEXT}, $([[ "${EKS}" == true ]] && echo eks || echo kind)"
+echo "# freeze-kill.sh ${MODE} ${POD}, $(wall), context ${CONTEXT}, ${TARGET_NAME}"
 echo "target_pod=${POD}"
 echo "target_node=${NODE}"
 echo "daemon_pod=${DAEMON}"

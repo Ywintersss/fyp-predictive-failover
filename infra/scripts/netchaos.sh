@@ -58,6 +58,10 @@
 #
 # Kubeconfig: uses KUBECONFIG if set, otherwise a private kubeconfig for kind
 # cluster `fyp`. On EKS run it only through eks-run.sh (FYP_TARGET=eks).
+# FYP_TARGET=incluster: inside a pod, through its ServiceAccount (lib/target.sh;
+# demo console plan Section 8), with EKS's create flags. apply and delete then
+# refuse unless EV_TAG and EV_DIR_NAME are both given (no p6kind default).
+# FYP_REPO_ROOT, when set, is the repository root.
 set -euo pipefail
 
 CLUSTER="fyp"
@@ -74,7 +78,8 @@ INJECT_POLLS=15     # 30 s
 GONE_POLLS=30       # 60 s
 MIN_MS=1; MAX_MS=50
 MIN_S=30; MAX_S=300
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="${FYP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+EV_GIVEN=false; [[ -n "${EV_TAG:-}" && -n "${EV_DIR_NAME:-}" ]] && EV_GIVEN=true
 EV_TAG="${EV_TAG:-p6kind}"
 EV_DIR="${REPO_ROOT}/docs/evidence/${EV_DIR_NAME:-p6}"
 
@@ -122,17 +127,36 @@ done
 
 # ---------------------------------------------------------------- platform switch (D225)
 EKS=false; [[ "${FYP_TARGET:-}" == eks ]] && EKS=true
+TARGET_NAME=kind; [[ "${EKS}" == true ]] && TARGET_NAME=eks
+INCLUSTER=false
+if [[ "${FYP_TARGET:-}" == incluster ]]; then
+  # shellcheck source=SCRIPTDIR/lib/target.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/target.sh"
+  fyp_incluster_check || exit 1
+  INCLUSTER=true; TARGET_NAME=incluster
+  if [[ "${MODE}" == apply || "${MODE}" == delete ]]; then
+    [[ "${EV_GIVEN}" == true ]] \
+      || die "FYP_TARGET=incluster: ${MODE} needs EV_TAG and EV_DIR_NAME (no default evidence folder); nothing done"
+  fi
+fi
 WORK="$(umask 077 && mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
-if [[ -z "${KUBECONFIG:-}" ]]; then
+if [[ "${INCLUSTER}" == true ]]; then
+  CONTEXT="${FYP_CONTEXT_LABEL}"; SERVER=""   # no context; the API server is a service IP
+  VALIDATE=(--validate=false)                 # as on EKS
+elif [[ -z "${KUBECONFIG:-}" ]]; then
   command -v kind >/dev/null || die "kind not found on PATH (or set KUBECONFIG)"
   kind get kubeconfig --name "${CLUSTER}" > "${WORK}/kubeconfig"
   export KUBECONFIG="${WORK}/kubeconfig"
 fi
-CONTEXT="$(timeout "${T}" kubectl config current-context)" || CONTEXT=""
-SERVER="$(timeout "${T}" kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+if [[ "${INCLUSTER}" == false ]]; then
+  CONTEXT="$(timeout "${T}" kubectl config current-context)" || CONTEXT=""
+  SERVER="$(timeout "${T}" kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" || SERVER=""
+fi
 EKS_SERVER_RE='^https://[A-Za-z0-9.-]+\.eks\.amazonaws\.com(:443)?/?$'
-if [[ "${EKS}" == true ]]; then
+if [[ "${INCLUSTER}" == true ]]; then
+  :   # the *.eks.amazonaws.com check does not apply in a pod
+elif [[ "${EKS}" == true ]]; then
   [[ "${SERVER}" =~ ${EKS_SERVER_RE} ]] || die "FYP_TARGET=eks but the API server of context '${CONTEXT}' (${SERVER:-none}) is not an EKS endpoint; nothing done"
   VALIDATE=(--validate=false)
 else
@@ -320,7 +344,7 @@ spec:
   duration: "${DUR_S}s"
 EOF
   {
-    echo "# netchaos.sh apply ${LAT_MS} ${DUR_S}, $(utc), context ${CONTEXT}, $([[ "${EKS}" == true ]] && echo eks || echo kind)"
+    echo "# netchaos.sh apply ${LAT_MS} ${DUR_S}, $(utc), context ${CONTEXT}, ${TARGET_NAME}"
     echo "leader=${leader_pod}"
     echo "name=${name}"
     echo "manifest=${manifest#"${REPO_ROOT}/"}"
@@ -364,7 +388,7 @@ mode_delete() {
   [[ "${target}" =~ ^patroni-[0-9]+$ ]] || die "NetworkChaos ${NAME_ARG} has no data/patroni-<n> target (got '${target}'); nothing deleted"
   mkdir -p "${EV_DIR}"
   {
-    echo "# netchaos.sh delete ${NAME_ARG}, $(utc), context ${CONTEXT}, $([[ "${EKS}" == true ]] && echo eks || echo kind)"
+    echo "# netchaos.sh delete ${NAME_ARG}, $(utc), context ${CONTEXT}, ${TARGET_NAME}"
     echo "target=${target}"
     stamp delete_before
     set +e
