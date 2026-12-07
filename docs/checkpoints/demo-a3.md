@@ -206,3 +206,134 @@ coreutils (`timeout`, `mktemp`, `date` with `%N`, `sleep`, `tee`, `head`,
    never `KUBECONFIG`, ships no `~/.kube/config`, and copies the files in 4.1.
 4. **Plan owner:** commit plan v1.2 (Section 8 as ruled, `eks-run.sh` moved to
    A4) to `docs/plans/` on main; main holds v1.0.
+
+## 6. RBAC inventory
+
+Added on request, for A5's ServiceAccount, Role and ClusterRole. Read from the
+code at `16472b9` (no code changed since; this section changes no code), every
+path, not only the tested ones. Line numbers are of the `kubectl` call (for
+switchover.sh the line that runs the command built at line 140). "Every run"
+means every invocation that passes the script's argument and target checks.
+
+### 6.1 Calls by namespace
+
+**Cluster-wide (all namespaces)**
+
+| script:line | Subcommand | Resource | Namespace | Fixed names | Reached by |
+|---|---|---|---|---|---|
+| netchaos.sh:184 | `get -A -o json` | networkchaos.chaos-mesh.org (list) | all | - | `check`; `apply` (before creating, refuses if any exists) |
+
+**data**
+
+| script:line | Subcommand | Resource | Namespace | Fixed names | Reached by |
+|---|---|---|---|---|---|
+| netchaos.sh:203 | `get -o json` | pods | data | the target patroni-N | `qdisc`; `delete` (after the delete, through qdisc_read) |
+| netchaos.sh:217 | `get --raw .../proxy/cluster` | pods/proxy (port 8008) | data | patroni-0, patroni-1, patroni-2 (first that answers) | `apply` (leader read) |
+| netchaos.sh:292 | `get -o json` | networkchaos.chaos-mesh.org | data | the name `apply` made | `apply` (injection record poll) |
+| netchaos.sh:353 | `create --validate=false -f` | networkchaos.chaos-mesh.org | data (from the manifest) | `<EV_TAG>-delay-<ms>ms-<stamp>` | `apply` |
+| netchaos.sh:360 | `get --ignore-not-found -o name` | networkchaos.chaos-mesh.org | data | the same name | `apply`, only when the create call failed |
+| netchaos.sh:384 | `get --ignore-not-found -o json` | networkchaos.chaos-mesh.org | data | the name given | `delete` |
+| netchaos.sh:395 | `delete --wait=false` | networkchaos.chaos-mesh.org | data | the name given | `delete` |
+| netchaos.sh:401 | `get --ignore-not-found -o name` | networkchaos.chaos-mesh.org | data | the name given | `delete` (gone poll) |
+| freeze-kill.sh:681 | `get -o json` | pods | data | the pod given (patroni-N) | every mode; `--drill` again after the drill |
+| freeze-kill.sh:708 | `get --raw .../proxy/cluster` | pods/proxy (port 8008) | data | patroni-0, patroni-1, patroni-2 | `--run`, `--watch`, `--watch-freeze`, `--blip`, `--drill` (and its member poll) |
+| freeze-kill.sh:806 | `get -o json` | pods | data | the pod given | `--drill` (member back poll) |
+| switchover.sh:99 | `get --raw .../proxy/cluster` | pods/proxy (port 8008) | data | patroni-0, patroni-1, patroni-2 | every run, `--dry-run` included; after the issue, the completion poll |
+| switchover.sh:127 | `get -o jsonpath` | pods | data | the runner (patroni-N) | every run, `--dry-run` included |
+| switchover.sh:153 | `exec -c patroni -- sh -c` (patronictl switchover) | pods/exec | data | the runner (patroni-N) | without `--dry-run` |
+| pre-run-gate.sh:87 | `get --raw .../proxy/cluster` | pods/proxy (port 8008) | data | patroni-0, patroni-1, patroni-2 | every poll |
+| pre-run-gate.sh:97 | `get -l app.kubernetes.io/name=haproxy --field-selector=status.phase=Running` | pods (list) | data | - | every poll |
+| pre-run-gate.sh:101 | `get --raw .../proxy/stats;csv;norefresh` | pods/proxy (port 8404) | data | the HAProxy pod line 97 found | every poll |
+
+**chaos-mesh**
+
+| script:line | Subcommand | Resource | Namespace | Fixed names | Reached by |
+|---|---|---|---|---|---|
+| netchaos.sh:193 | `get -l app.kubernetes.io/component=chaos-daemon --field-selector spec.nodeName=<node>,status.phase=Running` | pods (list) | chaos-mesh | - | `qdisc`, `delete`, `kernel-check` |
+| netchaos.sh:262 | `exec -c chaos-daemon -- sh -c` (nsenter, tc qdisc show) | pods/exec | chaos-mesh | the daemon on the target's node | `qdisc`, `delete` |
+| netchaos.sh:274 | `exec -c chaos-daemon -- sh -c` (nsenter, modprobe -n) | pods/exec | chaos-mesh | the daemon on the node given | `kernel-check` |
+| freeze-kill.sh:695 | `get -l app.kubernetes.io/component=chaos-daemon --field-selector spec.nodeName=<node>,status.phase=Running` | pods (list) | chaos-mesh | - | every mode; `--drill` again after the drill |
+| freeze-kill.sh:702 | `exec -c chaos-daemon -- sh -c` (the issuer script) | pods/exec | chaos-mesh | the daemon on the target's node | every mode (check, run, result, watch, watch-freeze, blip, kill-frozen, drill and its result poll) |
+
+**experiment**
+
+| script:line | Subcommand | Resource | Namespace | Fixed names | Reached by |
+|---|---|---|---|---|---|
+| cp-ctl.sh:105 | `exec -c control-plane -- fyp-cp ctl ...` | pods/exec | experiment | control-plane-0 | `status`, `config`, `arm`, `disarm` (and the status read after a disarm timeout), `fetch` (the still-armed check) |
+| lib/copy_out.py:53 | `exec -c control-plane -- sh -c` (listing at :76, gzip chunks at :128) | pods/exec | experiment | control-plane-0 | `cp-ctl.sh fetch` |
+| cp-ctl.sh:154 | `exec -c control-plane -- sh -c 'wc -l'` | pods/exec | experiment | control-plane-0 | `fetch` |
+| db-reset.sh:82 | `exec -- loadgen status` (default container) | pods/exec | experiment | loadgen-0 | every run |
+
+**wallet**
+
+| script:line | Subcommand | Resource | Namespace | Fixed names | Reached by |
+|---|---|---|---|---|---|
+| db-reset.sh:74 | `get jobs -l app.kubernetes.io/name=db-reset -o json` | jobs.batch (list) | wallet | - | every run (unfinished check, called at :90) |
+| db-reset.sh:89 | `get cronjob` | cronjobs.batch | wallet | db-reset | every run |
+| db-reset.sh:95 | `create job --from=cronjob/db-reset` | jobs.batch (create); reads cronjobs.batch | wallet | db-reset-<stamp> | every run that is not refused |
+| db-reset.sh:96 | `get job -o json` | jobs.batch | wallet | db-reset-<stamp> | the same |
+| db-reset.sh:105 | `get job -o json` | jobs.batch | wallet | db-reset-<stamp> | the same (1 s poll, up to 150 s) |
+| db-reset.sh:116 | `logs job/<name>` | jobs.batch (get), pods (list, by the Job's selector), pods/log (get) | wallet | db-reset-<stamp> | the same |
+| db-reset.sh:127 | `get jobs -l app.kubernetes.io/name=db-reset -o json` | jobs.batch (list) | wallet | - | the same (prune) |
+| db-reset.sh:132 | `delete job --ignore-not-found` | jobs.batch (delete) | wallet | db-reset-* older than the newest five | only when more than five exist |
+
+**Not reached in incluster mode.** cp-ctl.sh:87-88, netchaos.sh:153-154,
+freeze-kill.sh:247-248 (`kubectl config current-context` and
+`config view`), switchover.sh:83, pre-run-gate.sh:77 and db-reset.sh:67
+(`config current-context`) are in the kind and eks branches only, and they
+read the local kubeconfig rather than the API server. The incluster tests fail
+any `kubectl config` call (Section 2.1).
+
+### 6.2 Requests kubectl makes that the lines above do not show
+
+1. Every `kubectl exec` first reads the pod: `get` on `pods` in that namespace.
+2. A `kubectl exec` over websockets (kubectl 1.30 and later, the default;
+   client here v1.36.2) is an HTTP GET. Clusters without the
+   AuthorizePodWebsocketUpgradeCreatePermission gate authorise it as `get` on
+   `pods/exec`; newer ones check `create`. copy_out.py with
+   `COPY_EXEC_SPDY=1` sends a POST, which is `create`. The EKS version is
+   `var.kubernetes_version`, set outside the repository (kind is v1.36.4).
+   Grant both `get` and `create` on `pods/exec`.
+3. `get --raw /api/v1/namespaces/data/pods/<pod>:<port>/proxy/...` is `get` on
+   `pods/proxy`.
+4. Discovery (`/api`, `/apis`, needed to resolve `networkchaos`) is covered by
+   the default `system:discovery` binding for authenticated users.
+5. `netchaos.sh` reads nothing from `chaos-mesh.org` beyond networkchaos; the
+   CRD must exist in the cluster.
+
+### 6.3 The rules this adds up to
+
+| Kind | Namespace | apiGroups | Resources | Verbs | Pin by resourceNames? |
+|---|---|---|---|---|---|
+| ClusterRole + ClusterRoleBinding | all | chaos-mesh.org | networkchaos | list | no (list) |
+| Role | data | "" | pods | get, list | no (list); get could be patroni-0..2 plus HAProxy, but HAProxy names are generated |
+| Role | data | "" | pods/proxy | get | no (HAProxy names are generated); 8008 and 8404 only, which RBAC cannot express |
+| Role | data | "" | pods/exec | get, create | yes: patroni-0, patroni-1, patroni-2 |
+| Role | data | chaos-mesh.org | networkchaos | get, create, delete | get and delete could not be pinned (generated names); create never can |
+| Role | chaos-mesh | "" | pods | get, list | no (DaemonSet pod names are generated) |
+| Role | chaos-mesh | "" | pods/exec | get, create | no (generated) |
+| Role | experiment | "" | pods | get | yes: control-plane-0, loadgen-0 |
+| Role | experiment | "" | pods/exec | get, create | yes: control-plane-0, loadgen-0 |
+| Role | wallet | batch | cronjobs | get | yes: db-reset |
+| Role | wallet | batch | jobs | get, list, create, delete | no (generated names; create and list cannot be pinned) |
+| Role | wallet | "" | pods | list | no |
+| Role | wallet | "" | pods/log | get | no (Job pod names are generated) |
+
+No `watch`, `patch` or `update` verb is used anywhere in the six scripts. No
+Secret, ConfigMap, Node or namespace-level object is read.
+
+### 6.4 Facts A5 should weigh
+
+1. `pods/exec` into chaos-daemon (chaos-mesh) is node-root in practice: the
+   daemon is privileged, and the scripts run `nsenter` into other pods'
+   namespaces and freeze or kill their containers' processes
+   (freeze-kill.sh's issuer, netchaos.sh's qdisc and kernel reads). Anyone
+   who can run commands in the demo-control pod has that power on every node.
+2. `pods/exec` into patroni-N runs `patronictl` and a shell in the database
+   container; into control-plane-0 it runs any command there, not only
+   `fyp-cp ctl`. RBAC cannot restrict the command.
+3. The `list` on networkchaos across all namespaces is the only cluster-wide
+   right. It exists because `check` and `apply` use `get networkchaos -A`. A
+   change to `-n data` would make it a Role, but that is a code change for a
+   later package and would no longer see NetworkChaos objects in other
+   namespaces.
