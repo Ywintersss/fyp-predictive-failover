@@ -916,6 +916,8 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
 
     10. Run the analysis tests and ruff once to show that nothing in code changed. Commit. No push, no tag. Print `CORR46 DONE <commit>`.
 
+    The `<PASTE THE LEFTOVERS LINE HERE>` placeholder above refers to: `LEFTOVERS: NONE` (`docs/checkpoints/p7-s9.md:251`, A.1).
+
 ### 5 Dec 2026, IO-latency gate 1
 
 47. **Gate 1: can Chaos Mesh add IO latency to the leader's database volume? (D357)** This block is exploratory. Nothing here touches EKS, the frozen items (p7-freeze.md Sections 1 and 2, tag p7-score-freeze), the control plane, the analysis of sessions 6 to 9, or docs/writeup/. No AWS call, no eks-*.sh, no terraform. Kind only, and only the cluster `fyp`.

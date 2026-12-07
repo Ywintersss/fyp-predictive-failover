@@ -273,3 +273,43 @@ Stopped at 48.3 as it directs.
 - re-hash: 21 files, 0 mismatches; the source files match the manifest.
 
 No push and no tag.
+
+## Addenda
+
+Added by correction 49 (7 Dec 2026). Nothing above is changed.
+
+**A.1 `wal_sync_method`.**
+- **Docker rule first:** CLAUDE.md, word for word, at 05:48:50Z (`docker-rule-corr49.txt`).
+  - Step 2 `ps -eo pid,args | grep '[d]ocker-desktop-user-distro'` found pid 1417.
+  - Step 3 printed `docker-desktop | Docker Desktop`.
+  - Step 6 record: `kind get clusters` printed `fyp`, and the kind-fyp server was
+    `https://127.0.0.1:37191`.
+- **The read:** read-only on `fyp`'s leader. The leader was patroni-1, from `/cluster`. The output
+  is in `docs/evidence/p7-io-gate2/wal-sync-method.txt`:
+
+```
+# 2026-12-07T05:48:58.802Z kind fyp, leader from /cluster: patroni-1
+$ kubectl -n data exec patroni-1 -c patroni -- psql -U postgres -d postgres -X -c 'SHOW wal_sync_method;'
+ wal_sync_method 
+-----------------
+ fdatasync
+(1 row)
+```
+
+- **A second read-only query** in the same file: `select version()` returned
+  `PostgreSQL 17.11 (Debian 17.11-1.pgdg13+2) on x86_64-pc-linux-gnu …`.
+- **48.3.5's 5 Dec read** stays as it is labelled there: shown in the session, saved to no
+  evidence file.
+
+**A.2 Closure.**
+- On 7 Dec 2026 the user closed the IO latency block. Gate 2 is NO-GO because chaos-daemon
+  2.8.8's arm64 image ships an x86-64 `toda` (48.3.2).
+- IO latency is recorded as attempted and stopped at gate 2.
+- Nothing in correction 48 will be built. No IO session will run on EKS, and
+  `p7-io-prediction.md` will not be written.
+- The arm64 image pulled for 48.3.2 stays in Docker Desktop's store, and no command removes it.
+
+**A.3 What the report corrected in the brief.** Recorded only; nothing is rerun.
+- Transfers run at about 35 a second. 50 a second is the total request rate (48.3.4).
+- The designated leader is the session's member, not `patroni-0` (48.3.6).
+- The Docker record is step 6 of `CLAUDE.md` (48.11).
