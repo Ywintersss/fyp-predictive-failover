@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/tunnel/run.sh. Logs every call as
+#   kubectl <cluster> <args>
+# to ${FAKE_DIR}/calls.log, where <cluster> is `eks` when KUBECONFIG is
+# $HOME/.kube/fyp-eks, `kind` when the file starts with the fake kind
+# marker, else `other:<KUBECONFIG>`. Behaviour per cluster from files in
+# ${FAKE_DIR}/state/<cluster>.<what> (see run.sh).
+set -u
+S="${FAKE_DIR}/state"
+if [[ "${KUBECONFIG:-}" == "${HOME}/.kube/fyp-eks" ]]; then c=eks
+elif [[ -n "${KUBECONFIG:-}" && -f "${KUBECONFIG}" ]] && head -n 1 "${KUBECONFIG}" | grep -q 'fake kind kubeconfig'; then c=kind
+else c="other:${KUBECONFIG:-unset}"; fi
+echo "kubectl ${c} $*" >> "${FAKE_DIR}/calls.log"
+args=" $* "
+st() { [[ -f "${S}/${c}.$1" ]]; }
+
+case "${args}" in
+  *" config current-context "*)
+    [[ "${c}" == eks ]] && echo fyp-eks || echo kind-fyp; exit 0 ;;
+  *" config view "*)
+    [[ "${c}" == eks ]] && echo "https://6CEC0000000000000000000000000000.gr7.us-east-1.eks.amazonaws.com" || echo "https://127.0.0.1:37191"
+    exit 0 ;;
+  *" get deployment tunnel --ignore-not-found -o name "*)
+    if st hang; then sleep 30; exit 0; fi
+    if st unreach; then echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; exit 1; fi
+    st tunnel && echo deployment.apps/tunnel
+    exit 0 ;;
+  *" get namespace "*)
+    ns="$(sed -E 's/.* get namespace ([^ ]+) .*/\1/' <<< "${args}")"
+    if st "nons-${ns}"; then echo "Error from server (NotFound): namespaces \"${ns}\" not found" >&2; exit 1; fi
+    echo "namespace/${ns}"; exit 0 ;;
+  *" create secret generic "*"--dry-run=client -o yaml "*)
+    ns="$(sed -E 's/.* -n ([^ ]+) .*/\1/' <<< "${args}")"
+    name="$(sed -E 's/.* generic ([^ ]+) .*/\1/' <<< "${args}")"
+    spec="$(sed -E 's/.*--from-file=([^ ]+) .*/\1/' <<< "${args}")"
+    key="${spec%%=*}"; file="${spec#*=}"
+    printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ndata:\n  %s: %s\n' \
+      "${name}" "${ns}" "${key}" "$(base64 -w0 < "${file}")"
+    exit 0 ;;
+  *" apply "*)
+    f="$(sed -E 's/.* -f ([^ ]+) .*/\1/' <<< "${args}")"
+    name="$(awk '/^  name:/ {print $2; exit}' "${f}")"
+    cp "${f}" "${FAKE_DIR}/applied-${c}-${name}.yaml"
+    echo "secret/${name} configured"; exit 0 ;;
+  *" rollout status deployment/tunnel "*)
+    if st rollout-fail; then echo "error: timed out waiting for the condition" >&2; exit 1; fi
+    echo 'deployment "tunnel" successfully rolled out'; exit 0 ;;
+  *" logs deployment/tunnel "*)
+    if ! st noreg; then
+      echo "2026-12-07T09:00:00Z INF Registered tunnel connection connIndex=0 connection=aaaa event=0 ip=198.41.192.7 location=sin01 protocol=quic"
+      echo "2026-12-07T09:00:01Z INF Registered tunnel connection connIndex=1 connection=bbbb event=0 ip=198.41.200.7 location=sin02 protocol=quic"
+    fi
+    exit 0 ;;
+  *" get pods -l app.kubernetes.io/name=tunnel -o name "*)
+    exit 0 ;;
+  *" delete secret "*)
+    exit 0 ;;
+esac
+echo "fake kubectl: unexpected call: $*" >&2
+exit 99
