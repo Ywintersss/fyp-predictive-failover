@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/incluster/run.sh. Every call is logged to $IC_LOG as
+# "<args> | KUBECONFIG=<value or <unset>> FYP_VALUES=<value or <unset>>",
+# one line per call.
+# `kubectl config ...` fails (exit 97): in-cluster there is no context to read.
+# With IC_DELEGATE set, the call is passed on to that file (another suite's
+# fake kubectl). Otherwise it answers what switchover.sh --dry-run and
+# db-reset.sh ask; anything else exits 99.
+set -uo pipefail
+line="$*"   # one line per call: newlines in sh -c scripts are written as \n
+printf '%s | KUBECONFIG=%s FYP_VALUES=%s\n' "${line//$'\n'/\\n}" "${KUBECONFIG-<unset>}" "${FYP_VALUES-<unset>}" >> "${IC_LOG:?IC_LOG not set}"
+[[ "${1:-}" == config ]] && { echo "fake kubectl: config must not be read in-cluster" >&2; exit 97; }
+[[ -n "${IC_DELEGATE:-}" ]] && exec "${IC_DELEGATE}" "$@"
+args=" $* "
+case "${args}" in
+  *" get --raw /api/v1/namespaces/data/pods/patroni-"*":8008/proxy/cluster "*)
+    echo '{"members": [{"name": "patroni-0", "role": "leader", "state": "running", "timeline": 3},
+      {"name": "patroni-1", "role": "replica", "state": "streaming", "timeline": 3, "lag": 0},
+      {"name": "patroni-2", "role": "replica", "state": "streaming", "timeline": 3, "lag": 0}]}' ;;
+  *" -n data get pod patroni-"*" -o jsonpath={.spec.nodeName} "*) printf 'node-x' ;;
+  *" -n experiment exec loadgen-0 -- loadgen status "*) echo '{"state": "idle", "run_id": null}' ;;
+  *" -n wallet get cronjob db-reset "*) echo "cronjob.batch/db-reset" ;;
+  *" -n wallet get jobs -l app.kubernetes.io/name=db-reset -o json "*) echo '{"items": []}' ;;
+  *" -n wallet create job db-reset-"*" --from=cronjob/db-reset "*) echo "job.batch/created" ;;
+  *" -n wallet get job db-reset-"*" -o json "*)
+    echo '{"metadata": {"ownerReferences": [{"kind": "CronJob", "name": "db-reset", "controller": true}]},
+      "status": {"conditions": [{"type": "Complete", "status": "True"}]}}' ;;
+  *" -n wallet logs job/db-reset-"*) echo '{"event_type": "reset.completed", "attrs": {"accounts_restored": 1000}}' ;;
+  *) echo "fake kubectl (incluster): unexpected: $*" >&2; exit 99 ;;
+esac
