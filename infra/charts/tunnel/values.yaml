@@ -1,0 +1,40 @@
+# Defaults shared by every environment. The digest and the placement are set
+# per environment in values-local.yaml and values-eks.yaml (each used alone
+# with this file, never layered on each other).
+#
+# The tunnel is remotely managed: its two public hostnames and their origins
+# (fyp-api.<domain> -> http://traefik.ingress.svc.cluster.local:80,
+# fyp-control.<domain> -> http://demo-control.experiment.svc.cluster.local:8080)
+# live in the Cloudflare dashboard, not here. Nothing in this chart names the
+# domain or holds the token.
+#
+# The chart refuses to render unless:
+#   - the release namespace is `ingress` (D79 pattern), and
+#   - tunnel.image.digest is `sha256:` followed by 64 hex characters (D64 pattern).
+#
+# Never install it on both clusters at once: two connectors on one tunnel
+# split the traffic between the clusters. tunnel-up.sh refuses that.
+
+tunnel:
+  image:
+    # Upstream image, pinned by index digest by hand (the D99 pattern, as
+    # Traefik); pin-image.sh does not know it.
+    repository: docker.io/cloudflare/cloudflared
+    # Set per environment. Empty here so a missing digest fails at
+    # `helm template`, not at image pull.
+    digest: ""
+  # The image runs as nonroot, uid 65532 / gid 65532 (image config, 2026.12.0).
+  # Set explicitly instead of relying on the image default (D83 approach).
+  uid: 65532
+  gid: 65532
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# Pod placement. Empty by default: any schedulable node on kind.
+placement:
+  nodeSelector: {}
+  tolerations: []
