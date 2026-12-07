@@ -15,6 +15,9 @@
     fyp-analysis calibrate --steady <run>... --fc <run>... [--out FILE]
                      [--params-id ID] [--fault-file RUN=F]...
         writes the calibration file (default calibration.json) and prints it.
+    fyp-analysis ghost <folder> --ghost-id <scenario>-<arm> --out FILE [--pack F]
+        demo console: one recorded run (GhostRun, plan 4.4 and 12) to FILE;
+        prints a summary (milestones on t_s, checks, size, sha256) as JSON.
 
 A run is a run folder (docs/evidence/runs/<run_id>/). Its ${EV} siblings are
 found through ${EV}.txt; fault-driver files with no run id in their names are
@@ -124,6 +127,11 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--out", default="calibration.json")
     c.add_argument("--params-id", default="calibration-draft")
     c.add_argument("--fault-file", action="append", default=[])
+    g = sub.add_parser("ghost", help="one recorded run for the demo console (GhostRun), as JSON")
+    g.add_argument("folder")
+    g.add_argument("--ghost-id", required=True, help="<scenario>-<arm>, e.g. slow-then-crash-reactive")
+    g.add_argument("--out", required=True)
+    g.add_argument("--pack", default=None, help="default: the repository's docs/writeup/results-pack.md")
     for name in ("matrix", "pair", "plot"):
         p = sub.add_parser(name, help=f"Stop D: {name}")
         p.add_argument("--session", action="append", required=True)
@@ -137,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd in ("matrix", "pair", "plot"):
         return _stop_d(a)
+
+    if a.cmd == "ghost":
+        return _ghost(a)
 
     if a.cmd == "run":
         vp = None
@@ -157,6 +168,19 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(res, indent=1, sort_keys=True, default=str) + "\n"
     Path(a.out).write_text(text)
     sys.stdout.write(text)
+    return 0
+
+
+def _ghost(a: argparse.Namespace) -> int:
+    from . import ghost
+
+    try:
+        summary = ghost.write(a.folder, a.ghost_id, a.out, a.pack or ghost.DEFAULT_PACK)
+    except ghost.GhostError as e:
+        sys.stderr.write(f"fyp-analysis ghost: refused: {e}\n")
+        return 2
+    json.dump(summary, sys.stdout, indent=1, default=str)
+    sys.stdout.write("\n")
     return 0
 
 
