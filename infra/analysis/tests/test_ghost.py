@@ -195,6 +195,40 @@ def test_pack_mapping_as_answered():
     assert not any(x[2] == "rate" for g in ("slow-then-crash-reactive", "slow-recovers-reactive") for x in s[g])
 
 
+def test_detection_figures_name_their_scenarios():
+    # follow-up: the per-scenario crossings the pack states, and the mixed rates labelled
+    figs = {g: ghost.pack_figures(g, PACK_TEXT) for g in ghost.PACK}
+    stc = {f["label"]: f for f in figs["slow-then-crash-proactive"]}
+    sr = {f["label"]: f for f in figs["slow-recovers-proactive"]}
+    c = stc["Crossed 0.25: 5 of 5 slow-then-crash references"]
+    assert (c["value"], c["n"], c["stat"], c["source"]) == (5, 5, "count", "results pack Section 3")
+    c = sr["Crossed 0.25: 5 of 5 slow-recovers references"]
+    assert (c["value"], c["n"], c["stat"], c["source"]) == (5, 5, "count", "results pack Section 3")
+    r = stc["TP rate at 0.25, 5 of 10 failing references (5 slow-then-crash, 5 crash)"]
+    assert (r["value"], r["n"], r["stat"]) == (0.5, 10, "rate")
+    assert r["source"] == "results pack Section 3; scenarios, Section 1"
+    r = sr["FP rate at 0.25, 10 of 10 surviving references (5 slow-recovers, 5 blip)"]
+    assert (r["value"], r["n"], r["stat"]) == (1.0, 10, "rate")
+    assert r["source"] == "results pack Section 3; scenarios, Section 1"
+    # the reactive ghosts carry no detection figure
+    for g in ("slow-then-crash-reactive", "slow-recovers-reactive"):
+        assert not any(f["stat"] == "rate" or f["label"].startswith("Crossed") for f in figs[g])
+    assert not any("Detection at threshold" in f["label"] for fs in figs.values() for f in fs)
+
+
+def test_detection_figure_misses_refuse():
+    for old, gid in (
+        ("all 5 slow-then-crash references; crash 0 of 5", "slow-then-crash-proactive"),
+        ("all 5 slow-recovers (inj", "slow-recovers-proactive"),
+        ("| \u03b8 0.25 FPs | all 5 blips", "slow-recovers-proactive"),
+        ("10: slow-then-crash 5, crash 5", "slow-then-crash-proactive"),
+        ("10: slow-recovers 5, blip 5", "slow-recovers-proactive"),
+    ):
+        assert old in PACK_TEXT
+        with pytest.raises(ghost.GhostError, match="is not in results pack Section"):
+            ghost.pack_figures(gid, PACK_TEXT.replace(old, old.replace("5", "4", 1)))
+
+
 def test_pack_miss_refuses():
     with pytest.raises(ghost.GhostError, match="not in results pack Section 2"):
         ghost.pack_figures("slow-then-crash-reactive", PACK_TEXT.replace("19.460 s (19.228", "19.461 s (19.228"))
