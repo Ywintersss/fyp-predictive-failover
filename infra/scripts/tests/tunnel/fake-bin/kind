@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Fake kind for tests/tunnel/run.sh. ${FAKE_DIR}/state/kind.absent: no cluster;
+# kind.unreach: get kubeconfig fails (Docker not running).
+set -u
+S="${FAKE_DIR}/state"
+echo "kind $*" >> "${FAKE_DIR}/calls.log"
+case "$*" in
+  "get clusters")
+    [[ -f "${S}/kind.absent" ]] || echo fyp; exit 0 ;;
+  "get kubeconfig --name fyp")
+    if [[ -f "${S}/kind.unreach" || -f "${S}/kind.absent" ]]; then
+      echo "ERROR: failed to get kubeconfig: could not connect to the docker daemon" >&2; exit 1
+    fi
+    printf '# fake kind kubeconfig\napiVersion: v1\nkind: Config\n'; exit 0 ;;
+esac
+echo "fake kind: unexpected call: $*" >&2
+exit 99

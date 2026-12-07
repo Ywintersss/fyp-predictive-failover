@@ -1,0 +1,83 @@
+{{- include "tunnel.guards" . -}}
+# The cloudflared connector (D366, plan 10.2). It dials out to Cloudflare and
+# carries the remotely managed tunnel's two hostnames into the cluster. No
+# Service: nothing connects to it. One replica: a second connector would only
+# add a second connection to the same cluster, and tunnel-up.sh keeps the
+# other cluster's connector away.
+#
+# `tunnel run` reads the token from TUNNEL_TOKEN (cloudflared's environment
+# name for --token), filled from Secret tunnel-token, so the token never
+# appears in the pod's arguments or in any values file.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tunnel
+  labels:
+    {{- include "tunnel.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "tunnel.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tunnel.labels" . | nindent 8 }}
+    spec:
+      # cloudflared never talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Placement: the workload node on EKS (values-eks.yaml), any node on kind.
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.tunnel.uid }}
+        runAsGroup: {{ .Values.tunnel.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudflared
+          image: {{ include "tunnel.image" .Values.tunnel.image }}
+          imagePullPolicy: IfNotPresent
+          # The image's entrypoint is `cloudflared`. --no-autoupdate: the
+          # pinned binary never replaces itself. Metrics and /ready on 2000,
+          # inside the pod only.
+          args:
+            - tunnel
+            - --no-autoupdate
+            - --metrics
+            - 0.0.0.0:{{ include "tunnel.metricsPort" . }}
+            - run
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "tunnel.secretName" . }}
+                  key: {{ include "tunnel.secretKey" . }}
+          ports:
+            - name: metrics
+              containerPort: {{ include "tunnel.metricsPort" . }}
+              protocol: TCP
+          # /ready answers 200 once at least one connection to Cloudflare is
+          # registered. Readiness only: a liveness probe on it would restart
+          # the pod whenever Cloudflare is unreachable, which does not help.
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.tunnel.resources | nindent 12 }}

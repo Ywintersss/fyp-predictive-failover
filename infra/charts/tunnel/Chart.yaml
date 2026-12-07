@@ -1,0 +1,8 @@
+apiVersion: v2
+name: tunnel
+description: The Cloudflare named-tunnel connector (D366, plan Section 10.2). One cloudflared Deployment in namespace ingress that dials out to Cloudflare; the token comes from Secret tunnel-token, created by infra/scripts/tunnel-up.sh, never by this chart.
+type: application
+version: 0.1.0
+# cloudflared release. Informational only: the digest in the values files
+# decides what actually runs.
+appVersion: "2026.12.0"

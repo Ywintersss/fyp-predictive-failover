@@ -1,0 +1,11 @@
+# kind values for the tunnel chart. Installed by infra/scripts/tunnel-up.sh kind:
+#   helm install tunnel infra/charts/tunnel -n ingress -f infra/charts/tunnel/values-local.yaml
+#
+# No placement: the connector only dials out, so any schedulable node will do.
+
+tunnel:
+  image:
+    # docker.io/cloudflare/cloudflared:2026.12.0 (released 3 Dec 2026), index
+    # lists linux/amd64 (sha256:a6be94f4...a096) + linux/arm64 (sha256:9279d09c...5640).
+    # Checked with `docker buildx imagetools inspect` on 7 Dec 2026.
+    digest: sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254

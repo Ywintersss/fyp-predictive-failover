@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Fake helm for tests/tunnel/run.sh: logs `helm <cluster> <args>`; `status`
+# answers from ${FAKE_DIR}/state/<cluster>.release (absent when missing).
+set -u
+S="${FAKE_DIR}/state"
+if [[ "${KUBECONFIG:-}" == "${HOME}/.kube/fyp-eks" ]]; then c=eks
+elif [[ -n "${KUBECONFIG:-}" && -f "${KUBECONFIG}" ]] && head -n 1 "${KUBECONFIG}" | grep -q 'fake kind kubeconfig'; then c=kind
+else c="other:${KUBECONFIG:-unset}"; fi
+echo "helm ${c} $*" >> "${FAKE_DIR}/calls.log"
+case "$1" in
+  status)
+    if [[ -f "${S}/${c}.release" ]]; then
+      printf '{"info":{"status":"%s"}}\n' "$(cat "${S}/${c}.release")"; exit 0
+    fi
+    echo "Error: release: not found" >&2; exit 1 ;;
+  install|uninstall) exit 0 ;;
+esac
+echo "fake helm: unexpected call: $*" >&2
+exit 99

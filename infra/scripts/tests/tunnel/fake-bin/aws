@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fake aws for tests/tunnel/run.sh: logs the call; answers lab_guard's two
+# read-only calls with the lab account from lab.tfvars.json.
+set -u
+echo "aws $*" >> "${FAKE_DIR}/calls.log"
+case "$*" in
+  "sts get-caller-identity --output json")
+    printf '{"Account":"%s","Arn":"arn:aws:sts::%s:assumed-role/voclabs/x"}\n' "${FAKE_ACCOUNT}" "${FAKE_ACCOUNT}"; exit 0 ;;
+  "eks list-clusters --max-results 1 --output json")
+    echo '{"clusters":["fyp"]}'; exit 0 ;;
+esac
+echo "fake aws: unexpected call: $*" >&2
+exit 99

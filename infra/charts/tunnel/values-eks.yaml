@@ -1,0 +1,22 @@
+# EKS values for the tunnel chart. Standalone: used with this chart's
+# values.yaml and nothing else (D223). Installed by infra/scripts/tunnel-up.sh eks
+# with --disable-openapi-validation (D222).
+#
+# Image: copied from values-local.yaml. check-eks-values.sh refuses an install
+# when the two files render different images or the placement is not exactly
+# the workload node and its toleration.
+
+tunnel:
+  image:
+    # Same as values-local.yaml tunnel.image.digest (cloudflared:2026.12.0 index).
+    digest: sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+
+# The workload node (tainted fyp.io/role=workload:NoSchedule), beside Traefik.
+placement:
+  nodeSelector:
+    fyp.io/role: workload
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: workload
+      effect: NoSchedule

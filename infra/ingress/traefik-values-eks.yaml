@@ -1,0 +1,37 @@
+# Traefik on EKS (plan Section 10.1, D366). Layered over traefik-values.yaml,
+# never over traefik-values-local.yaml (a later file cannot remove the kind
+# hostPort or the kind nodeSelector key). Installed by
+# infra/scripts/bootstrap-eks.sh, release `traefik` in namespace `ingress`,
+# with --skip-crds and --disable-openapi-validation (D222).
+#
+# Reached only from inside the cluster: the cloudflared connector (chart
+# infra/charts/tunnel) sends fyp-api.<domain> to
+# http://traefik.ingress.svc.cluster.local:80. No load balancer, no host port.
+#
+# check-eks-values.sh (offline) refuses an install unless the image pin and
+# versionOverride below equal traefik-values-local.yaml's, there is no
+# hostPort, the Service is ClusterIP, and the placement is exactly the
+# workload node and its toleration.
+image:
+  # Same as traefik-values-local.yaml: public.ecr.aws/docker/library/traefik:v3.7.17,
+  # index lists linux/amd64 + linux/arm64 (the EKS nodes are arm64).
+  registry: public.ecr.aws/docker/library
+  repository: traefik
+  digest: sha256:f4bb143d1135a579b630ed491e17ec50f6f7c9c6a30585ff3d385471d2a86f5a
+# The chart cannot read the version from a digest (as on kind).
+versionOverride: v3.7.17
+# Stated again although traefik-values.yaml sets it: the tunnel reaches
+# Traefik through the Service, so it must never become a LoadBalancer
+# (eks-down.sh refuses to tear down while one exists).
+service:
+  spec:
+    type: ClusterIP
+# The workload node, with the wallet services Traefik routes to. Not the
+# instruments node, which holds the measurement clocks (plan 10.1).
+nodeSelector:
+  fyp.io/role: workload
+tolerations:
+  - key: fyp.io/role
+    operator: Equal
+    value: workload
+    effect: NoSchedule
