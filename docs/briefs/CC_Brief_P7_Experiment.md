@@ -945,3 +945,153 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
 
        Name everything in the harness that assumes a NetworkChaos and would break. Give an estimate in hours.
     6. Write the report as docs/checkpoints/p7-io-gate1.md and commit it (evidence stays gitignored). Back up the run folder to D:\Projects\FYP\Backup\p7-io-gate1-20261205\ with a sha256 manifest, as in correction 22.2. Print `GATE1 PASS <commit>` or `GATE1 FAIL <commit>`. No push, no tag.
+
+### 5 Dec 2026, correction 48
+
+48. **IO gate 2: one IO slow scenario, references only (D358; amends D356's gate 2).**
+
+    1. **Gate 1's deviations (D359). Record them; redo nothing.**
+       1. Run A (1 ms) was skipped. The only run was 5 ms for 60 s, where correction 47 set 120 s.
+       2. Failed transfers reached 646, above 47.4's limit of 100, yet `p7-io-gate1.md` Section 4 says no stop rule was met. The rule was met. The fault ending by itself does not change that.
+       3. The commit probe wrote to a scratch table in kind's `postgres` database without approval, then dropped it.
+       4. The report printed `GATE1 PASS` where the text said `GATE1 GO`, was named `p7-io-gate1.md` where the text said `p7-io-gate.md`, and numbered its parts 47.1 to 47.5 differently from the text.
+
+       From here on, in every part of this correction:
+       1. Print verdict tokens, name files and number parts exactly as this text does.
+       2. Quote every stop rule in the report with its threshold, the measured value and `MET` or `NOT MET`. A rule whose threshold was passed is `MET`, whatever happened next.
+       3. Write to no database, table, cluster object or file outside the repository and its evidence folders unless this text names it. The commit probe in 48.10.3 is the only database write it names.
+       4. If a step cannot run as written, stop and ask. Do not substitute a smaller or shorter step.
+
+    2. **Scope.**
+       1. **The scenario, `io-slow`.** IOChaos `latency` on the leader's `/home/postgres/pgdata`, `methods: [fsync]` only, one fixed delay chosen by the EKS ladder (48.9). It is injected at `t_s` 120 for 120 s in a 300 s run, under `log` 1.0. There is no freeze, no kill, no treat run and no other fault.
+       2. **What it changes.** Of the 15 places in `p7-io-gate1.md` Section 5.8, this build touches two: `eks-run.sh` (`ALLOWED` at line 25 and header line 21) and `freeze-kill.sh` (a new `--watch-io` mode only). The other 13 stay as they are, because the IO path does not pass through them. Everything else is new files.
+       3. **Never in this correction:**
+          - anything frozen: `p7-freeze.md` Sections 1 and 2, tag `p7-score-freeze`, the score, weights, thresholds, `eks-cal-1`, and the control plane's code and parameters;
+          - `scenario-run.sh`, `experiment/lib/scenario.py`, or any existing module of `fyp_analysis` (`load`, `injection`, `dataset`, `outcome`, `report`, `metrics`, `validity`, `calibrate`, `cli`);
+          - `freeze-kill.sh`'s `--watch` and `--watch-freeze`, or their tests;
+          - D303's curve, the D340 points, Stop D's counts, `docs/writeup/`;
+          - any EKS or AWS call, `terraform`, `eks-up.sh`, `eks-down.sh`, a push or a tag.
+
+          IO runs never enter `dataset.py`'s sets and never share a table with the main runs (D356).
+
+    3. **Offline checks first. Read-only, before any code.**
+       1. **AL2023 FUSE.** For kernel `6.18.62-127.179.amzn2023.aarch64`, report `CONFIG_FUSE_FS` (`y`, `m` or absent) from AL2023's public package records, as G.3 did for `sch_netem`. Cite the source. No AWS call.
+       2. **`toda` on arm64.** Gate 1 ran on x86 kind only, and the EKS nodes are Graviton. Show that the pinned chaos-daemon index digest (`values-eks.yaml:40-42`) has an arm64 manifest. Then, after the Docker rule in `CLAUDE.md` word for word: `docker pull --platform linux/arm64` by that digest, `docker create` (never start it), list `/usr/local/bin/toda` and `/usr/local/bin/nsexec` from `docker export`, report `file` on each (must be aarch64 ELF), then `docker rm` the created container. Those docker commands are approved and no others. The pulled image may stay; report its size.
+       3. **Commits on a transfer's path.** From the services' code, with file:line: how many database commits one acknowledged transfer waits for, in order. Call this number k. Also the transaction-to-account HTTP pool size, account's database pool size, PgBouncer's pool size, and every timeout on that path.
+       4. **Where the cliff sits (arithmetic only).** At 50 transfers a second, Little's law gives about 5.6 transfers in flight at a `write_mean` of 113 ms, and about 9.9 at 198 ms. Compare each pool size from 48.3.3 with those two figures. Gate 1's failures were pool timeouts, so this shows whether the target band in 48.9 can be reached with 0 failed transfers. If any pool limit sits below the 113 ms figure, say so in one line at the top of the report. Do not stop.
+       5. **Postgres.** Its version, `wal_sync_method` (file:line, or the default for that version), and the counter that counts WAL syncs on that version (`pg_stat_wal.wal_sync` or `pg_stat_io`).
+       6. **The run's form.** The `LOADGEN_SEED` and the `loadgen-run.sh` form the EKS references in sessions 6 to 9 used (file:line). Where the harness's gate switches the leader back to `patroni-0` (file:line), and whether that path can be called on its own without editing `scenario-run.sh`.
+
+       **Stop rule 48.3:** `CONFIG_FUSE_FS` is absent, or the arm64 image has no aarch64 `toda`. If either holds, print `GATE2 NO-GO <reason>`, write the report (48.11) and stop. Otherwise print `OFFLINE PASS` and go on.
+
+    4. **`infra/scripts/iochaos.sh`** (D280's pattern, as `p7-io-gate1.md` Section 5.2). Every mode runs under `timeout 20`, retries reads, and never retries a create or a delete.
+       1. **`preflight`.** Read-only, in the chaos-daemon on the leader's node: `ls -l /dev/fuse`; `grep -w fuse /proc/filesystems`; `nsenter -t 1 -m -- modprobe -n -v fuse`; `nsenter -t 1 -m -- cat /sys/fs/selinux/enforce`, or "absent". It prints `FUSE=builtin|module|absent` and `SELINUX=enforcing|permissive|off`. It exits 3 only when `FUSE=absent`, meaning `fuse` is not in `/proc/filesystems` and `modprobe -n` fails. A module that is not loaded yet is not absent: it loads on first use. SELinux's mode is recorded, not judged. The first injection is the real test.
+       2. **`apply <delay_ms> <duration_s>`.**
+          - Delay: a whole number from 5 to 200. Duration: a whole number from 60 to 180.
+          - Fixed fields: `action: latency`, `mode: one`, `containerNames: [patroni]`, `volumePath: /home/postgres/pgdata`, `path: /home/postgres/pgdata/**/*`, `methods: [fsync]`, `percent: 100`. There is no methods argument.
+          - It refuses if any IOChaos with actions or any NetworkChaos exists.
+          - It reads the leader from `/cluster`, names the object `<EV_TAG>-io-<ms>ms-<utc>`, writes the manifest to the evidence folder and creates it once with `kubectl create -f`.
+          - It stamps both clocks around the create, reads back the Apply event (whole seconds), and prints a `# iochaos.sh apply` record with `leader=`, `name=`, `delay_ms=`, `duration_s=`, the create stamps and the event stamp.
+       3. **`mount <pod>`, `delete <name>`, `check`.** As `p7-io-gate1.md` Section 5.2. `check` ignores a PodIOChaos with empty `spec.actions`.
+       4. **Tests** in `infra/scripts/tests/iochaos/`: the limits, refusal on an existing IOChaos and on an existing NetworkChaos, the manifest's shape (including `methods: [fsync]`), never retrying a create, `delete` leaving `fuse=no`, `check` passing an empty PodIOChaos, and `preflight` parsing each case.
+
+    5. **`freeze-kill.sh --watch-io`.** The same detached process, clock handling and `--result` as `--watch`. Only the poll changes. Every 0.2 s it reads the mountinfo line for `/home/postgres/pgdata` of container `patroni`'s PID 1, from the node's chaos-daemon (`hostPID`, no `nsenter`), as gate 1's `in-mount.sh` did.
+       - It records the first `fuse` reading (`fuse_seen_wall_ns`, `fuse_seen_mono_ns`, `mono_source`), then keeps polling until the mount is back to its original type (`fuse_gone_wall_ns`, `fuse_gone_mono_ns`), or until duration + 60 s.
+       - It writes `fuse-seen.txt` beside where `netem-seen.txt` would go.
+       - With no `fuse` within 10 s of the create stamp, it exits 8, as `--watch` does.
+       - There is no `--watch-io-freeze`.
+       - Tests in `tests/freeze-kill/`. The existing tests pass unchanged. Report the diff, which must touch only the new mode and its dispatch.
+
+    6. **`infra/scripts/io-run.sh <delay_ms> <label>`.** `label` is `rung-<n>` or `ref-<n>`. One run, in the foreground (D333's launch rule), in this order:
+       1. **Before the load.** All must pass, or it exits without starting the load:
+          - `iochaos.sh check` and `netchaos.sh check` exit 0;
+          - `iochaos.sh mount` on all three members shows `fuse=no`;
+          - `cp-ctl.sh status` shows `log`, 1.0, and the expected parameter set and hash (`eks-cal-1` on EKS, `kind-placeholder-3` on kind);
+          - the leader is `patroni-0`. If it isn't, use 48.3.6's switchback path, only if it can be called unchanged. Otherwise exit and say so.
+       2. **The load.** `loadgen-run.sh --cp-arm steady 300`, in 48.3.6's form and seed, with `EV_TAG=p7io`.
+       3. **The fault.** Start `--watch-io` before `t_s` 110. At `t_s` 120, run `iochaos.sh apply <delay_ms> 120`.
+       4. **After the load.** Wait for the object to read Finished, then `iochaos.sh delete`, `iochaos.sh check`, and `mount` on all three. If the object still has actions 20 s after injection + 120 s, delete it then and record that you did.
+       5. **Records.** Leader, timeline and `restartCount` of all three members before and after; the run id; every stamp; the same evidence a harness `ref` run captures, using the existing capture code if it can be called unchanged. List anything not captured.
+       6. **The last line:** `IO-RUN <run_id> <label> <delay_ms> injected=<yes|no> cleanup=<PASS|FAIL>`. It exits non-zero if the fault was not injected or cleanup failed.
+       7. **Wall time** in five parts, as the session prompts report it: the gate, the load, the post-run work, the copy-out C and the total W.
+
+       Add `iochaos.sh` and `io-run.sh` to `eks-run.sh`'s `ALLOWED` (line 25) and header (line 21). `tests/eks-run/` shows both names are accepted. Never call `eks-run.sh` against a cluster in this correction.
+
+    7. **`infra/analysis/fyp_analysis/io_report.py`**, a new module, run as `uv run python -m fyp_analysis.io_report <run folders...>`. `cli.py` is not changed.
+       - It imports existing functions and never edits them. If it cannot work without editing an existing module, stop and ask.
+       - **Per run:**
+         1. Injection: the `fuse_seen` stamp placed on `t_s`, cross-checked against the Apply event and flagged above 1.5 s. Removal: the `fuse_gone` stamp.
+         2. Validity: D312's check with D316's ceiling, on the 6 evaluations before injection, through `validity.py` by import, with the frozen band and margin.
+         3. Raw `repl_lag` and `write_mean`, as n, median and max: before (`t_s` < injection), during with a full window (injection + 30 s to removal), and after (removal + 30 s onward).
+         4. Score: its maximum during the fault. For 0.25, 0.50 and 0.75, the first evaluation at or above each, in seconds after injection, with the 45 s mark beside it (Volume 4, item 146). A line placed by the anchor is never used for a time; count those lines.
+         5. Failed transfers by status code in the fault window, by `sent_mono_ns`, with rows present but never acknowledged beside them. Data loss, `ROWS BY ID`, `STABLE`. Whether leader, timeline and restarts were unchanged.
+         6. For a `ref`, each part of the prediction in 48.8, marked `PASS` or `FAIL`.
+       - **Two tables:** the ladder and the references. Never one table, and never beside the main runs.
+       - **Tests:** a synthetic run, and gate 1's run `r-20261205T060338Z-ed89` as a fixture. Its injection must come out at `t_s` about 120.71 and its score lines at 0.5.
+
+    8. **The prediction, recorded before the kind rehearsal** (as `p7-freeze.md` did), in `docs/checkpoints/p7-io-prediction.md`. Commit it before 48.10.
+       1. **Raw equivalents** at full precision from `docs/evidence/p7/s5-calibration.json`, through `fyp_control_plane.score` by import:
+          - the `write_mean` at which the score reaches 0.25, and the one at which it reaches 0.50, both with `repl_lag` at its `b`;
+          - the `repl_lag` at which it reaches 0.75, with `write_mean` at its `c`.
+
+          My rounded figures are 112.8 ms, 198.1 ms and 6.99 ms. Report any difference.
+       2. **The prediction, for every `ref` run at the chosen delay:**
+          - P1: `repl_lag` stays at or below its validity ceiling (about 3.0 ms raw) from injection to removal + 30 s.
+          - P2: no evaluation before injection is at or above 0.25.
+          - P3: 0.25 is crossed within 45 s of injection.
+          - P4: the score is at or below 0.5 on every line. Any line above 0.5 is reported as unexpected, with the `repl_lag` values that caused it.
+       3. **The rules in 48.9, copied in full,** so they are fixed before the session.
+
+    9. **The EKS ladder and references.** Fixed now, run in the session, not in this correction.
+       1. **Rung 1:** delay = 80 / k ms (k from 48.3.3), rounded to the nearest 5, within 5 to 200.
+       2. **Each rung is judged on two numbers:** the median of raw `write_mean` with a full window during the fault (48.7), and the failed transfers in the fault window.
+       3. **The band is from 112.8 to 198.1 ms** (48.8.1's exact figures replace these).
+          - **In band, 0 failed:** this delay is chosen and the ladder ends.
+          - **Below the band, 0 failed:** the next delay is twice this one, at most 200.
+          - **Above the band, or 1 or more failed:** the next delay is the midpoint between the largest delay so far that was below the band with 0 failed (0 if none) and this one, rounded to the nearest 5.
+       4. **The ladder ends** after 4 rungs, or when the next delay equals one already run. If no rung was in band, the chosen delay is the largest one with 0 failed transfers. If no rung had 0 failed transfers, no references run.
+       5. **Rung 1 not injected:** if `--watch-io` sees no `fuse` within 10 s, delete, check, and end the session.
+       6. **References:** up to 5 at the chosen delay, back to back, `ref-1` to `ref-5`. A rung never counts as a reference, even at the chosen delay (D302). A reference that fails validity is reported, not repeated and not dropped.
+
+    10. **Kind rehearsal on `fyp`.** Kind timings are not measurements (D59). Nothing here sizes EKS. The Docker rule in `CLAUDE.md` comes first, word for word, and its step 5 record at the start and the end.
+        1. **Tests.** Every suite passes, including 48.4 to 48.7's new ones. `ruff` and `shellcheck` are clean.
+        2. **`iochaos.sh preflight` on `fyp`.** Report its two lines.
+        3. **Run R1:** `io-run.sh 20 rung-1`. This is the method check: does `methods: [fsync]` slow commits on its own?
+           - Approved: gate 1's commit probe as its driver wrote it (20 single-row commits into scratch table `gate1_scratch` in database `postgres`, `track_wal_io_timing` on for its own session only, the table dropped at the end), at `t_s` about 90 and about 180, in R1 only.
+           - Read the WAL sync counter from 48.3.5 before and after the fault. Read-only.
+           - Report `write_mean` raw before and during, the probe's medians, and the counter's change per acknowledged transfer.
+        4. **Run R2:** `io-run.sh 20 ref-1`, with no probe. A full rehearsal of a reference.
+        5. **`io_report`** on R1, R2 and gate 1's run.
+
+        **Stop rules 48.10.** If any holds, stop, leave `fyp` as it is, and report:
+        - a member restarts;
+        - the timeline or the leader changes during a run;
+        - data loss is above 0, or `ROWS BY ID` fails;
+        - `fuse=yes` on any member after a delete;
+        - a `toda` process is left in any chaos-daemon.
+
+        Failed transfers on kind are not a stop, because kind is not sized. Report them by code.
+
+        **End state:** no IOChaos and no NetworkChaos. An empty PodIOChaos may remain.
+
+    11. **The report: `docs/checkpoints/p7-io-gate2.md`.**
+        - Parts numbered 48.1 to 48.11, as this text is.
+        - Line 1: `GATE2 GO`, or `GATE2 NO-GO <reason>`.
+        - Then:
+          - every stop rule as 48.1.2 requires;
+          - 48.3's six answers with sources;
+          - the files added and changed, and the `freeze-kill.sh` diff;
+          - k and rung 1's delay;
+          - R1 and R2's figures and `io_report` tables;
+          - W for one IO run, from kind and marked as such;
+          - anything that would change the session prompt.
+        - **Backup:** evidence to `D:\Projects\FYP\Backup\p7-io-gate2-20261205\`, with a sha256 manifest, re-hashed with 0 mismatches.
+        - Commit, print `CORR48 DONE <commit>`, and wait. No push and no tag.
+
+    **Note on 48.1.1 (added at the user's direction, 7 Dec 2026).** The four items in 48.1.1 do not match correction 47 as committed in `b991429`, the text gate 1 ran:
+    1. 47.3 set one fault of 5 ms for 60 s, with no Run A at 1 ms (line 934 above).
+    2. 47.4's stop rules were a restart, a timeline change, an object that cannot be removed, and a write failing with a disk error. It set no limit on failed transfers (line 938). Gate 1's 646 failures were timeouts, not disk errors.
+    3. 47.3 allowed "read-only queries only, or a scratch table that you then drop" (line 935).
+    4. 47.6 named `docs/checkpoints/p7-io-gate1.md` and the tokens `GATE1 PASS` or `GATE1 FAIL` (line 947). The report's Section 1 used letters a to g for the parts of 47.1, and Sections 2 to 6 for 47.2 to 47.6.
+
+    48.1.1 appears to have been written against a different draft of correction 47. 48.1.2's rules apply from here on, as written.
