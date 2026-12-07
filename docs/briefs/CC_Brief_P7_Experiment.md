@@ -1095,3 +1095,22 @@ Stop C is accepted (`0b8f771`). Its decisions 1 to 11 stand.
     4. 47.6 named `docs/checkpoints/p7-io-gate1.md` and the tokens `GATE1 PASS` or `GATE1 FAIL` (line 947). The report's Section 1 used letters a to g for the parts of 47.1, and Sections 2 to 6 for 47.2 to 47.6.
 
     48.1.1 appears to have been written against a different draft of correction 47. 48.1.2's rules apply from here on, as written.
+
+### 7 Dec 2026, correction 49
+
+49. **The IO latency block is closed (D356's NO-GO rule).**
+    1. **Addenda to `docs/checkpoints/p7-io-gate2.md`,** under a new heading `## Addenda`:
+       1. **A.1 `wal_sync_method`.** After the Docker rule in `CLAUDE.md`, word for word, run `SHOW wal_sync_method;` read-only on `fyp`'s leader. Save the output to `docs/evidence/p7-io-gate2/wal-sync-method.txt` and quote it. The 5 Dec read stays labelled as unrecorded.
+       2. **A.2 Closure.** On 7 Dec 2026 the user closed the IO latency block. Gate 2 is NO-GO because chaos-daemon 2.8.8's arm64 image ships an x86-64 `toda` (48.3.2). IO latency is recorded as attempted and stopped at gate 2. Nothing in correction 48 will be built, no IO session will run on EKS, and `p7-io-prediction.md` will not be written. The arm64 image pulled for 48.3.2 stays in Docker Desktop's store, and no command removes it.
+       3. **A.3 What the report corrected in the brief.** Transfers run at about 35 a second; 50 a second is the total request rate. The designated leader is the session's member, not `patroni-0`. The Docker record is step 6 of `CLAUDE.md`. Record these only. Nothing is rerun.
+    2. **`p7-s9.md`.** Append an addendum, numbered after its last one. Quote, with its line number, the line saying the four earlier blips peaked at 0.5000 to 0.5056, and state that the peaks were 0.5390, 0.5032, 0.5000 and 0.5042 (correction 46.7b). Do not edit the line itself.
+    3. **Correction 46's placeholder.** Under correction 46 in this brief, append one line: "The `<PASTE THE LEFTOVERS LINE HERE>` placeholder above refers to:", then the `LEFTOVERS` line exactly as `p7-s9.md` A.1 quotes it, with that line number. Do not edit correction 46's text.
+    4. **Backup.** Copy the new evidence file and every changed report to `D:\Projects\FYP\Backup\p7-io-close-20261207\` with a sha256 manifest, and re-hash it to 0 mismatches.
+    5. **Commit.** Print `CORR49 DONE <commit>` and wait. No push and no tag.
+
+    Never in this correction:
+    - a write to any database;
+    - a docker command beyond the Docker rule's own checks;
+    - an EKS or AWS call;
+    - a change to any code, script, test, chart or frozen item;
+    - anything under `docs/writeup/`.
