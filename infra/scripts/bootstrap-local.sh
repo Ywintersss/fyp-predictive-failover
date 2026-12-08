@@ -16,8 +16,8 @@
 #      suspended db-reset CronJob, Ingress; db-init hook (D172, D175, D205)
 #  12. Helm release `loadgen`: Load Generator StatefulSet + L1 Ingress (D180, D201)
 #  13. Helm release `control-plane`: the predictive control plane (D266), mode log
-#  14. demo-control: PLACEHOLDER, does nothing until package A5 asks for the
-#      real install step (plan 9.2, 13.3)
+#  14. Helm release `demo-control`: the Experiment Control API (plan 9.2);
+#      skipped, and repeated at the end, while its digest is the placeholder
 #  15. evidence snapshot                       (gate-snapshot.sh, D85)
 #
 # Idempotent: every step skips what already exists. Helm releases are only
@@ -235,14 +235,39 @@ if needs_install control-plane experiment; then
 fi
 kubectl -n experiment rollout status statefulset/control-plane --timeout=300s
 
-# ---------------------------------------------------------------- 14. demo-control (placeholder)
-step "14/15 demo-control (placeholder)"
-# >>> PLACEHOLDER for package A5 (plan 9.2, 13.3): the demo-control install
-# step goes here, after the Load Generator and the control plane, when A5's
-# stop report asks for it. Until then this step installs nothing, whether or
-# not infra/charts/demo-control/ exists.
-echo "demo-control: skipped (placeholder; package A5's install step is not in yet)"
-# <<< PLACEHOLDER for package A5
+# ---------------------------------------------------------------- 14. demo-control
+step "14/15 Helm release 'demo-control'"
+# >>> demo-control functions (package A5; infra/demo/tests/test_bootstrap_step.py cuts this block out)
+# demo_control_step <apply-fn> <manifests-dir> <chart-dir> <values-file> <rollout-timeout> [helm install args...]
+# Release demo-control (plan 9.2), after the Load Generator and the control
+# plane. While <values-file> still holds the all-zero placeholder digest it
+# installs nothing and sets DEMO_CONTROL_SKIPPED, which the closing summary
+# repeats. Otherwise it applies namespace-chaos-mesh.yaml first (the chart has
+# a Role in chaos-mesh, and on EKS Chaos Mesh comes later, at step 15;
+# chaos-mesh-install.sh applies the same manifest again, which changes
+# nothing), installs the release once (never upgraded here, D176) and waits
+# for the rollout. The pod's recovery check reports blocked until Chaos Mesh
+# and the rest of the cluster are ready, then clears within 30 s.
+DEMO_CONTROL_SKIPPED=""
+demo_control_step() {
+  local apply_fn="$1" manifests="$2" chart="$3" values="$4" rollout="$5"
+  shift 5
+  if grep -Eq '^[[:space:]]+digest:[[:space:]]+sha256:0{64}[[:space:]]*$' "${values}"; then
+    DEMO_CONTROL_SKIPPED="SKIPPED: demo-control image digest is the placeholder; pin it first"
+    echo "${DEMO_CONTROL_SKIPPED}"
+    return 0
+  fi
+  "${apply_fn}" "${manifests}/namespace-chaos-mesh.yaml"
+  if needs_install demo-control experiment; then
+    helm install demo-control "${chart}" -n experiment -f "${values}" "$@"
+  fi
+  kubectl -n experiment rollout status deployment/demo-control --timeout="${rollout}"
+}
+# shellcheck disable=SC2317  # the kind apply function; unused in bootstrap-eks.sh (the block is the same in both)
+demo_control_kubectl_apply() { kubectl apply -f "$1"; }
+# <<< demo-control functions
+demo_control_step demo_control_kubectl_apply "${MANIFESTS}" "${REPO_ROOT}/infra/charts/demo-control" \
+  "${REPO_ROOT}/infra/charts/demo-control/values-local.yaml" 300s --timeout 5m
 
 # ---------------------------------------------------------------- 15. evidence
 step "15/15 Evidence snapshot"
@@ -261,3 +286,4 @@ Grafana admin password:
 The public hostnames (plan 10.2): infra/scripts/demo-key.sh new, then
   infra/scripts/tunnel-up.sh kind; tunnel-down.sh kind when done.
 EOF
+[[ -z "${DEMO_CONTROL_SKIPPED}" ]] || printf '\n%s\n' "${DEMO_CONTROL_SKIPPED}"

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake uv for demo-control-local.sh: `uv sync --frozen -q` in infra/demo puts
+# the fake API (fake-api.sh) at .venv/bin/demo-control.
+set -u
+echo "uv $* (in ${PWD##*/})" >> "${FAKE_DIR}/calls.log"
+[[ "$*" == "sync --frozen -q" ]] || { echo "fake uv: unexpected call: $*" >&2; exit 99; }
+[[ -f "${FAKE_DIR}/uv.fail" ]] && exit 1
+mkdir -p .venv/bin
+cp "$(dirname "$0")/fake-api.sh" .venv/bin/demo-control
+chmod 755 .venv/bin/demo-control

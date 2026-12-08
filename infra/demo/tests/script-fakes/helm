@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Fake helm: logs the call.
+set -u
+echo "helm $*" >> "${FAKE_DIR}/calls.log"
+exit 0

@@ -1,0 +1,25 @@
+# Build context: the repository root, for infra/demo/Dockerfile only (BuildKit
+# reads <Dockerfile>.dockerignore beside the Dockerfile). An allow-list: the
+# files the Dockerfile copies, nothing else. Keep it in step with
+# demo_control/selfcheck.py's REQUIRED_FILES (tests/test_image_files.py).
+*
+!infra/scripts/cp-ctl.sh
+!infra/scripts/netchaos.sh
+!infra/scripts/freeze-kill.sh
+!infra/scripts/switchover.sh
+!infra/scripts/pre-run-gate.sh
+!infra/scripts/db-reset.sh
+!infra/scripts/lib/target.sh
+!infra/scripts/lib/copy_out.py
+!infra/scripts/experiment/demo-run.sh
+!infra/scripts/experiment/lib/scenario.py
+!infra/scripts/experiment/scenarios/slow-then-crash.yaml
+!infra/scripts/experiment/scenarios/slow-recovers.yaml
+!infra/charts/control-plane/values-eks.yaml
+!infra/charts/control-plane/values-local.yaml
+!infra/demo/pyproject.toml
+!infra/demo/uv.lock
+!infra/demo/.python-version
+!infra/demo/github_known_hosts
+!infra/demo/demo_control
+infra/demo/demo_control/**/__pycache__

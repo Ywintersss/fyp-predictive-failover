@@ -1,0 +1,96 @@
+{{- include "demoControl.guards" . -}}
+{{- /*
+RBAC for ServiceAccount experiment/demo-control (plan Section 9, ruling P8):
+the union of A3's inventory (demo-a3.md Section 6), demo-run.sh's own calls
+(demo-a4.md Section 6) and the API's recovery checks (netchaos.sh check,
+freeze-kill.sh --check, cp-ctl.sh status; all already in A3's inventory).
+Every change against plan Section 9's table is listed, with its reason, in
+docs/checkpoints/demo-a5.md. tests/test_chart.py compares the rendered rules
+with its own table, rule by rule; infra/scripts/rbac-check-demo.sh checks the
+same rows against a live cluster with kubectl auth can-i (I1).
+
+No Secrets, no ConfigMaps, no watch, patch or update, no cluster-wide pod
+access. Limits RBAC cannot express (plan 9, item 152): exec into chaos-daemon
+is root on the nodes; exec into Patroni is superuser on the database.
+*/ -}}
+{{- $roles := list
+  (dict "ns" "data" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get" "list"))
+    (dict "apiGroups" (list "") "resources" (list "pods/proxy") "verbs" (list "get"))
+    (dict "apiGroups" (list "") "resources" (list "pods/exec") "verbs" (list "get" "create") "resourceNames" (list "patroni-0" "patroni-1" "patroni-2"))
+    (dict "apiGroups" (list "chaos-mesh.org") "resources" (list "networkchaos") "verbs" (list "get" "create" "delete"))
+  ))
+  (dict "ns" "experiment" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get") "resourceNames" (list "control-plane-0" "loadgen-0"))
+    (dict "apiGroups" (list "") "resources" (list "pods/exec") "verbs" (list "get" "create") "resourceNames" (list "control-plane-0" "loadgen-0"))
+  ))
+  (dict "ns" "chaos-mesh" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get" "list"))
+    (dict "apiGroups" (list "") "resources" (list "pods/exec") "verbs" (list "get" "create"))
+  ))
+  (dict "ns" "wallet" "rules" (list
+    (dict "apiGroups" (list "batch") "resources" (list "cronjobs") "verbs" (list "get") "resourceNames" (list "db-reset"))
+    (dict "apiGroups" (list "batch") "resources" (list "jobs") "verbs" (list "get" "list" "create" "delete"))
+    (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get" "list"))
+    (dict "apiGroups" (list "") "resources" (list "pods/log") "verbs" (list "get"))
+  ))
+}}
+{{- range $roles }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: demo-control
+  namespace: {{ .ns }}
+  labels:
+    {{- include "demoControl.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml .rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: demo-control
+  namespace: {{ .ns }}
+  labels:
+    {{- include "demoControl.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: demo-control
+subjects:
+  - kind: ServiceAccount
+    name: demo-control
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: demo-control
+  labels:
+    {{- include "demoControl.labels" . | nindent 4 }}
+rules:
+  # netchaos.sh check and apply: get networkchaos -A (demo-a3.md 6.1).
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["networkchaos"]
+    verbs: ["list"]
+  # demo-run.sh: the zone label of each Patroni member's node (demo-a4.md 6, line 487).
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: demo-control
+  labels:
+    {{- include "demoControl.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: demo-control
+subjects:
+  - kind: ServiceAccount
+    name: demo-control
+    namespace: {{ $.Release.Namespace }}

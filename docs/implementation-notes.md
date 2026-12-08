@@ -1089,3 +1089,21 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - F6: golden stdout for six cases is compared on every run. The golden cases start with no sibling quiet state, because a seeded state mixes in the real monotonic clock.
 - The Control API is package A5, not A3. The fix is stated in Section 13; Sections 4 and 11 are unchanged.
 - tests/demo-run: 83 PASS offline and 85 with FYP_EVIDENCE (was 72 and 74). eks-run passes. shellcheck is clean.
+
+## 2026-12-08 · DEMO-A5 · part 2
+
+- Image `fyp/demo-control`: repo-root context with the allow-list `infra/demo/Dockerfile.dockerignore`; Load Generator base; kubectl v1.36.4 by `ADD --checksum` per arch; contract over the SSH mount; uid 10001; A3's and A4's 14 files under `/opt/fyp`; `demo-control self-check` (one list, `REQUIRED_FILES`, checked against the Dockerfile, the allow-list and the workflow by a test).
+- CI `demo-control-image.yml`: change filter per input path, amd64 + arm64 push, self-check per platform (wallet_contract 0.4.0, kubectl v1.36.4, uid 10001, no missing file).
+- Chart `infra/charts/demo-control`: 1 replica, Recreate, grace 280 s (40 + 210 + 30), read-only root with emptyDirs, Secret demo-key optional, kind on the control-plane node, EKS on instruments; placeholder digest until CI.
+- RBAC: 12 Role rules in data, experiment, chaos-mesh, wallet and a ClusterRole (networkchaos list, nodes get); against plan 9: data networkchaos `list` dropped, experiment pods narrowed to two names, wallet pods/log get only. `rbac-check-demo.sh kind|eks`: 33 allow and 43 refuse rows.
+- Bootstrap step 14 in both scripts: skips with "SKIPPED: demo-control image digest is the placeholder; pin it first" (repeated at the end) until pinned; pinned applies namespace-chaos-mesh.yaml, installs, waits. `check-eks-values.sh` checks eight releases.
+- `demo-control-local.sh` (laptop API on 127.0.0.1:8090 with cloudflared; refuses while the in-cluster API has replicas; stops the API first) and `demo-fetch.sh` (pod run folders to `docs/evidence/demo/`, never overwrites).
+- Correction to part 1: a recovery round on eks makes 10 AWS API calls and 11 local `aws eks get-token` runs (no network).
+- Local amd64 build with a stub demo-run.sh: self-check ok; incluster check passes after a kubectl run. Tests 153 passed, 1 skipped; shellcheck clean; the 26 existing suites unchanged. Stop report `docs/checkpoints/demo-a5.md` Sections 6 to 14.
+
+## 2026-12-08 · DEMO-A5 · part 2, seam test and second build
+
+- main (A2, A4) merged into `demo/a5` at the user's request (`1bf911e`); the dev notes conflict kept both entries.
+- Seam test `tests/test_seam_demo_run.py` (P11): A4's six golden files, each line by line through the parser (none refused, phases as listed) and end to end through Start with the case's exit code (no ignored line, milestones, t_inj_s from the file's own times, DemoReport, end reason). 13 passed; a mutation fails the 3 files it touches.
+- Second local amd64 build with the real demo-run.sh: self-check ok; demo-run.sh and scenario.py byte-identical to the repo; scenario.py imports only the standard library; demo-run.sh refuses in a plain container (not a pod) and without FYP_CLUSTER. Image deleted.
+- infra/demo: 167 passed. Stop report `docs/checkpoints/demo-a5.md` Sections 15 to 17.

@@ -26,6 +26,7 @@ done
   printf 'FYP_CLUSTER=%s\n' "${FYP_CLUSTER:-<unset>}"
   printf 'cwd=%s\n' "$(pwd)"
 } > "${DIR}/args.txt"
+# shellcheck disable=SC2317  # called only from the TERM trap
 on_term() {
   printf '{"type": "phase", "phase": "resetting", "at": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
   exit "${FAKE_ABORT_RC:-3}"

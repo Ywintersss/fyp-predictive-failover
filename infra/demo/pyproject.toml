@@ -31,9 +31,11 @@ packages = ["demo_control"]
 wallet-contract = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git", subdirectory = "contract", rev = "contract-v0.4.0" }
 
 [dependency-groups]
-# pytest at the contract's pin, as the Load Generator; ruff at the analysis package's pin.
+# pytest at the contract's pin, as the Load Generator; ruff at the analysis package's pin;
+# PyYAML only for tests/test_chart.py, which parses `helm template` output (dev only, never in the image).
 dev = [
     "pytest==9.1.1",
+    "pyyaml==6.0.4",
     "ruff==0.17.6",
 ]
 

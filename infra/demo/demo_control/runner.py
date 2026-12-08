@@ -16,7 +16,9 @@ Exit codes: 0 completed, 1 error, 2 gate_failed, 3 aborted, anything else
 check runs once before the phase leaves the run (ruling of 8 Dec, item 5).
 
 The API never sends SIGKILL. Abort is SIGTERM to the run's process group; on
-shutdown a running group gets SIGTERM and up to 30 s to finish.
+shutdown a running group gets SIGTERM and up to 210 s to finish: demo-run.sh's
+trap lets a freeze and kill run out and then resets, up to about 3 min
+(demo-a4.md Section 11; ruling P6 of 8 Dec).
 """
 
 import asyncio
@@ -51,7 +53,7 @@ LIVE_PHASES = ("warming_up", "fault_armed", "observing", "reporting")
 MILESTONE_KINDS: tuple[str, ...] = get_args(MilestoneKind)
 RUN_ID_RE = re.compile(r"^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$")
 EXIT_REASON = {0: "completed", 1: "error", 2: "gate_failed", 3: "aborted"}
-SHUTDOWN_WAIT_S = 30.0
+SHUTDOWN_WAIT_S = 210.0
 STARTUP_MESSAGE = "Startup check in progress"
 NO_KEY_MESSAGE = "No demo key is configured, so the controls are refused."
 

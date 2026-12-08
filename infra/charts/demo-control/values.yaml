@@ -1,0 +1,37 @@
+# Defaults shared by every environment. Environment-specific values (the
+# digest, FYP_CLUSTER, placement) live in values-local.yaml and
+# values-eks.yaml (standalone, D223).
+#
+# The chart refuses to render unless:
+#   - the release namespace is `experiment` (D79 pattern),
+#   - demoControl.image.digest is `sha256:` followed by 64 hex characters (D64 pattern),
+#   - cluster is kind or eks (FYP_CLUSTER for demo-run.sh, D383).
+#
+# The RBAC rules are in templates/rbac.yaml, not here, so they cannot change
+# per environment (plan Section 9; the table in docs/checkpoints/demo-a5.md).
+
+demoControl:
+  image:
+    # In-house image, built by .github/workflows/demo-control-image.yml.
+    repository: public.ecr.aws/i6w7o2q3/fyp/demo-control
+    # Set per environment; empty here so a missing digest fails at render.
+    digest: ""
+  # The image's user (infra/demo/Dockerfile), set explicitly (as D83).
+  uid: 10001
+  gid: 10001
+  # No CPU limit (P2 pattern). Memory: the API plus a few kubectl, jq and
+  # python3 processes at once during a run's checks.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      memory: 512Mi
+
+# kind or eks: passed to demo-run.sh as FYP_CLUSTER (demo-a4.md answer 2, D383).
+cluster: ""
+
+# Pod placement. Empty by default; set in each values file (D388).
+placement:
+  nodeSelector: {}
+  tolerations: []

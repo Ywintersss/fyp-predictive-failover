@@ -1,0 +1,27 @@
+# kind cluster values for the demo-control chart (plan 9.2). Install with:
+#   helm install demo-control infra/charts/demo-control \
+#     -n experiment -f infra/charts/demo-control/values-local.yaml --timeout 5m
+# (bootstrap-local.sh step 14 does this once the digest is pinned).
+#
+# Digests are written only by infra/scripts/pin-image.sh (D131), never by hand.
+# Until CI has built fyp/demo-control the digest below is a placeholder of the
+# right form (all zeros): pin-image.sh fyp/demo-control <tag> replaces it, and
+# the bootstrap scripts skip the install while it is the placeholder.
+
+# PLACEHOLDER digest until the first CI build of fyp/demo-control.
+demoControl:
+  image:
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+# FYP_CLUSTER for demo-run.sh: the kind cluster's values (D383).
+cluster: kind
+
+# On kind, the instruments-equivalent node is fyp-control-plane, as the other
+# in-house charts (loadgen, control-plane values-local.yaml; D388).
+placement:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
