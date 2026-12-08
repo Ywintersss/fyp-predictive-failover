@@ -1036,3 +1036,26 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
   - apply 5 30: `p6kind-delay-5ms-20261128t124000z`, apply_rc 0, creationTimestamp 12:40:00Z, event Apply Succeeded 12:40:01Z (confirms the field and the values), injected_at 12:40:01Z. qdisc patroni-2: `qdisc netem 1: root refcnt 17 limit 1000 delay 5ms`.
   - delete: delete_rc 0, gone on the first read (0.31 s wall after delete_before), qdisc `noqueue`, DELETE: CLEAN. check: 0 NetworkChaos, exit 0. Afterwards sch_netem is `Live` in /proc/modules (autoloaded by the injection; one extra read-only kernel-check).
   - Evidence (git-ignored, on disk): `docs/evidence/p6/p6kind-delay-5ms-20261128t124000z{.yaml,-apply.txt,-delete.txt}`. Nothing else changed on `fyp`.
+
+## 2026-12-08 · DEMO-A4 · build
+
+- `infra/scripts/experiment/demo-run.sh` (`9ada8e4`, `33004ad`): one demo console run (plan 5.3, 6), with the six leaf scripts only. It is in `eks-run.sh` ALLOWED, with a header line. stdout carries only the 5.3 JSON lines, through fd 3. Exit codes: 0 completed, 1 error, 2 gate, 3 aborted. The trap never thaws and deletes only `data/demo-delay-*`.
+- User answers 1-8 (7 Dec) are applied as stated:
+  - the run ID is the Load Generator's;
+  - `FYP_CLUSTER=kind|eks` is required in incluster mode;
+  - the issuer starts just before the apply, with `--timeout 60`;
+  - act from `cp-ctl.sh fetch` at wall_ns;
+  - `EV_DIR_NAME=demo/<folder>`;
+  - experiment/lib/scenario.py;
+  - the quiet state is `<dir>/demo-run.state`, seeded from the newest sibling;
+  - non-stale evaluations exclude skip_stale and action_result (loop.py:77/123/140, D312).
+- Deviations, listed in the stop report section 3:
+  - `fault_ready` comes with the `fault_armed` phase;
+  - two promotion milestones, live and history;
+  - a drain wait before `loadgen summary` (A2's report 4.1);
+  - SIGPIPE ignored;
+  - background leaf calls are waited for, not killed.
+- Tests: `infra/scripts/tests/demo-run/run.sh` (`0ad0fc2`) gives 72 PASS offline, and 74 with FYP_EVIDENCE. The act time on a87c and 90b8 equals the near-placed act to 0.000 ms. Every other suite has the same exit code and PASS count before and after.
+- A2 is not merged (main `a3f3f1e`). The tests were not rerun against merged A2. The CLI was checked by reading `demo/a2` `aa4ecc4`.
+- Expected delay from fault_pressed to injection on EKS is about 8.5-11 s: issuer start 6.1-6.5 s plus apply to netem-seen 1.9-4.5 s.
+- Stop report: `docs/checkpoints/demo-a4.md`.
