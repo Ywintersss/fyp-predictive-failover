@@ -799,3 +799,24 @@ exit 1
   line). Still for I1: `infra/iam/ecr-public-push-policy.json` in the repo
   does not list `fyp/demo-control` (Section 13 item 1; the push worked, so
   the policy in AWS allows it); `rbac-check-demo.sh kind` after the install.
+
+## 19. Addendum: policy copy and first RBAC check on kind (8 Dec)
+
+- `infra/iam/ecr-public-push-policy.json`: `fyp/demo-control` added to the
+  push statement's Resource list (commit `f26ac2c`); README row updated.
+  `check-drift.sh` not run (it calls AWS).
+- `infra/scripts/rbac-check-demo.sh kind` at the user's request, read-only.
+  Docker rule checks first; kind-fyp server `https://127.0.0.1:37191`.
+  demo-control is not installed on kind yet (no ServiceAccount, RoleBinding
+  or ClusterRole `demo-control`), so no grant exists:
+
+| Rows | Result |
+|---|---|
+| ALLOW (33) | 0 PASS, 33 FAIL (answer no: the chart is not installed) |
+| REFUSE (43) | 43 PASS |
+| ERROR | 0 (every resource name resolves on the real API server) |
+| Last line | `RBAC-CHECK: FAIL (33 of 76 rows)`, exit 1 |
+
+- Still for I1: install demo-control on kind (bootstrap-local.sh step 14, now
+  pinned), then `rbac-check-demo.sh kind` again; expected
+  `RBAC-CHECK: PASS (76 rows)`.
