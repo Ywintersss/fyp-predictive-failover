@@ -74,7 +74,7 @@ def run_step(tmp: Path, which: str, digest: str, installed: bool = False, rollou
     shutil.copytree(REPO / "infra/charts/demo-control", chart)
     values = chart / VALUES[which]
     text = values.read_text()
-    values.write_text(re.sub(r"digest: sha256:0{64}", f"digest: {digest}", text))
+    values.write_text(re.sub(r"digest: sha256:[0-9a-f]{64}", f"digest: {digest}", text))
     apply_fn = "demo_control_kubectl_apply" if which == "local" else "fake_eks_apply"
     extra = "--timeout 5m" if which == "local" else "--timeout 10m --disable-openapi-validation"
     harness = f"""set -euo pipefail

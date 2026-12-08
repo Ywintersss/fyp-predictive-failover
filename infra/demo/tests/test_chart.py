@@ -186,9 +186,14 @@ def test_placement(rendered: tuple[str, list[dict]]) -> None:
         ]
 
 
-@pytest.mark.parametrize("values", ["values-local.yaml", "values-eks.yaml"])
-def test_values_files_hold_the_placeholder_until_ci(values: str) -> None:
-    assert re.search(r"^    digest: sha256:0{64}$", (CHART / values).read_text(), re.M)
+def test_values_files_hold_the_same_pinned_digest() -> None:
+    """Pinned from CI (pin-image.sh writes values-local.yaml; values-eks.yaml is a copy)."""
+    found = {}
+    for values in ("values-local.yaml", "values-eks.yaml"):
+        (d,) = re.findall(r"^    digest: (sha256:[0-9a-f]{64})$", (CHART / values).read_text(), re.M)
+        assert d != "sha256:" + "0" * 64, f"{values} still holds the placeholder"
+        found[values] = d
+    assert found["values-local.yaml"] == found["values-eks.yaml"]
 
 
 @pytest.mark.parametrize(

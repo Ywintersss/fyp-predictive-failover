@@ -773,3 +773,29 @@ exit 1
   happen in the pod.
 - Docker record at the end: `docker-desktop | Docker Desktop`; `fyp`;
   kind-fyp server `https://127.0.0.1:37191`.
+
+## 18. Addendum: first CI build pinned (8 Dec)
+
+- Merge of `demo/a5` into main `cdd5304`, pushed by request (origin
+  `5b820a3..cdd5304`, also carrying A2 and A4's merge `d22393e`). ECR Public
+  repository `fyp/demo-control` added by the user.
+- Workflow `demo-control-image.yml` on `cdd5304` (build summary from the
+  user): tag `0.1.0-cdd5304`; index digest
+  `sha256:9b358db4ba04861767b820dcb07477f37e111585cb70ff5d7f47b0e1de83994b`;
+  linux/amd64 `sha256:bec591aedcb9...` and linux/arm64
+  `sha256:2181065f18c4...`, self-check `ok: true` on both (python 3.13.18,
+  wallet_contract 0.4.0, kubectl v1.36.4, uid 10001, 14 files, none missing,
+  fyp_image_rev `cdd5304cf994...`).
+- `infra/scripts/pin-image.sh fyp/demo-control 0.1.0-cdd5304` (Docker rule
+  checks first): index digest as above, lists linux/amd64 + linux/arm64;
+  wrote values-local.yaml. values-eks.yaml: the same digest copied by hand
+  (as loadgen). The placeholder notes are removed from both files.
+- `check-eks-values.sh`: demo-control IMAGES SAME, PLACEMENT PASS;
+  `CHECK-EKS-VALUES: PASS`. tests/tunnel: exit 0, 84 PASS.
+- Tests changed: the placeholder test is now "both values files hold the same
+  pinned digest" (test_chart.py); the bootstrap step test sets the digest of
+  its scratch copy whatever it is. infra/demo: 166 passed; ruff clean.
+- Effect: the next bootstrap installs demo-control at step 14 (no SKIPPED
+  line). Still for I1: `infra/iam/ecr-public-push-policy.json` in the repo
+  does not list `fyp/demo-control` (Section 13 item 1; the push worked, so
+  the policy in AWS allows it); `rbac-check-demo.sh kind` after the install.

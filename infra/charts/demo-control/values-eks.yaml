@@ -8,8 +8,8 @@
 
 demoControl:
   image:
-    # Same as values-local.yaml demoControl.image.digest (PLACEHOLDER until the first CI build).
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Same as values-local.yaml demoControl.image.digest (demo-control:0.1.0-cdd5304 index).
+    digest: sha256:9b358db4ba04861767b820dcb07477f37e111585cb70ff5d7f47b0e1de83994b
 
 # FYP_CLUSTER for demo-run.sh: eks-cal-1 from values-eks.yaml (D383).
 cluster: eks
