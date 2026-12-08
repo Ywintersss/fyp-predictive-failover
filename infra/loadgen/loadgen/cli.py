@@ -5,6 +5,7 @@
   loadgen status | stop
   loadgen self-check
   loadgen report <run_dir> [--json]
+  loadgen summary --run RUN_ID --from ISO --promotion ISO|none
 
 start, status and stop talk to the server in the same pod at 127.0.0.1:8080
 (through `kubectl exec`), so a run belongs to the server, not to the terminal.
@@ -136,6 +137,18 @@ def _report(a: argparse.Namespace) -> int:
     return 1 if result["validation_errors"] else 0
 
 
+def _summary(a: argparse.Namespace) -> int:
+    from loadgen.summary import SummaryError, summary_for
+
+    try:
+        result = summary_for(s.Settings.from_env().runs_dir, a.run, a.from_, a.promotion)
+    except SummaryError as exc:
+        print(f"summary: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="loadgen")
     sub = p.add_subparsers(dest="command", required=True)
@@ -157,6 +170,11 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("run_dir")
     rp.add_argument("--json", action="store_true")
     rp.set_defaults(func=_report)
+    sm = sub.add_parser("summary", help="a demo run's failed transfers and MTTR estimate from its acks.jsonl")
+    sm.add_argument("--run", required=True, help="run ID under the runs folder (LOADGEN_RUNS_DIR, default /runs)")
+    sm.add_argument("--from", dest="from_", required=True, help="window start, ISO 8601 with Z or an offset")
+    sm.add_argument("--promotion", required=True, help="promotion time, ISO 8601, or none")
+    sm.set_defaults(func=_summary)
     return p
 
 
