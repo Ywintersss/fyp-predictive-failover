@@ -1,0 +1,111 @@
+{{- include "demoControl.guards" . -}}
+# The Experiment Control API (plan 5, 9.2). One replica and strategy Recreate:
+# the run lock is in-process, so two pods must never run at once (plan 5.2
+# rule 3). The pod runs demo-run.sh and the A3 scripts with its own
+# ServiceAccount (FYP_TARGET=incluster, set in the image).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-control
+  labels:
+    {{- include "demoControl.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "demoControl.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "demoControl.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: demo-control
+      # The only in-house pod that talks to the Kubernetes API: its token is
+      # mounted here and nowhere else (plan Section 9).
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.demoControl.uid }}
+        runAsGroup: {{ .Values.demoControl.gid }}
+        fsGroup: {{ .Values.demoControl.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      # On SIGTERM: uvicorn's 40 s, then SIGTERM to a running demo-run.sh group
+      # and up to 210 s for its trap (freeze and kill run out, then the reset).
+      terminationGracePeriodSeconds: {{ include "demoControl.gracePeriod" . }}
+      containers:
+        - name: demo-control
+          image: {{ include "demoControl.image" .Values.demoControl.image }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DEMO_TARGET
+              value: incluster
+            - name: FYP_TARGET
+              value: incluster
+            - name: FYP_CLUSTER
+              value: {{ .Values.cluster | quote }}
+            - name: DEMO_KEY_FILE
+              value: {{ printf "%s/key" (include "demoControl.keyDir" .) | quote }}
+          ports:
+            - name: http
+              containerPort: {{ include "demoControl.port" . }}
+          # /healthz answers 200 always, also while blocked or during a run.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.demoControl.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Writable: the evidence folder, HOME (kubectl's ~/.kube/cache) and
+            # /tmp (TMPDIR), each an emptyDir. HOME never holds ~/.kube/config.
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: evidence
+              mountPath: {{ include "demoControl.evidenceDir" . }}
+            - name: home
+              mountPath: /home/demo
+            - name: tmp
+              mountPath: /tmp
+            - name: demo-key
+              mountPath: {{ include "demoControl.keyDir" . }}
+              readOnly: true
+      volumes:
+        # Run folders; copied to the laptop with infra/scripts/demo-fetch.sh.
+        - name: evidence
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        # Created by tunnel-up.sh (Secret experiment/demo-key, data key `key`),
+        # never by this chart. Optional: the pod starts without it, and the API
+        # reads the file on every keyed request (plan 5.2 rule 1).
+        - name: demo-key
+          secret:
+            secretName: demo-key
+            optional: true
+            defaultMode: 0440

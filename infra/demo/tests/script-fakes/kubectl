@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/test_scripts.py and tests/test_bootstrap_step.py.
+# Logs `kubectl <cluster> <args>` to ${FAKE_DIR}/calls.log (<cluster>: eks when
+# KUBECONFIG is $HOME/.kube/fyp-eks, kind for the fake kind kubeconfig, else
+# none). Answers from files in ${FAKE_DIR}:
+#   can-i.yes / can-i.err  rows (`verb resource ns sub`, ns "-" or "*") answered
+#                          yes / with an error; every other row: no
+#   deploy                 `<spec> <status>` replicas of deploy/demo-control
+#                          (absent: not installed); deploy.fail: the read fails
+#   pods                   Running demo-control pod names, one per line
+#   poddir/                the pod's /opt/fyp/docs/evidence/demo
+#   rollout.fail           rollout status fails
+set -u
+if [[ "${KUBECONFIG:-}" == "${HOME}/.kube/fyp-eks" ]]; then c=eks
+elif [[ -n "${KUBECONFIG:-}" && -f "${KUBECONFIG}" ]] && grep -q 'fake kind kubeconfig' "${KUBECONFIG}"; then c=kind
+else c=none; fi
+echo "kubectl ${c} $*" >> "${FAKE_DIR}/calls.log"
+F="${FAKE_DIR}"
+case " $* " in
+  *" config current-context "*) [[ "${c}" == eks ]] && echo fyp-eks || echo kind-fyp; exit 0 ;;
+  *" config view "*)
+    [[ "${c}" == eks ]] && echo "https://6CEC0000000000000000000000000000.gr7.us-east-1.eks.amazonaws.com" || echo "https://127.0.0.1:37191"
+    exit 0 ;;
+esac
+if [[ "${1:-}" == auth && "${2:-}" == can-i ]]; then
+  verb="$3" res="$4" ns="-" sub="" as=""
+  shift 4
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -n) ns="$2"; shift 2 ;;
+      --all-namespaces) ns="*"; shift ;;
+      --subresource=*) sub="${1#--subresource=}"; shift ;;
+      --as=*) as="${1#--as=}"; shift ;;
+      *) echo "fake kubectl: unexpected can-i argument $1" >&2; exit 98 ;;
+    esac
+  done
+  [[ "${as}" == system:serviceaccount:experiment:demo-control ]] || { echo "fake kubectl: --as missing" >&2; exit 97; }
+  row="${verb} ${res} ${ns}${sub:+ ${sub}}"
+  if [[ -f "${F}/can-i.err" ]] && grep -qxF -- "${row}" "${F}/can-i.err"; then
+    echo "error: the server doesn't have a resource type" >&2; exit 1
+  fi
+  if [[ -f "${F}/can-i.yes" ]] && grep -qxF -- "${row}" "${F}/can-i.yes"; then echo yes; exit 0; fi
+  echo no; exit 1
+fi
+case " $* " in
+  *" get deployment demo-control "*)
+    [[ -f "${F}/deploy.fail" ]] && { echo "Unable to connect to the server" >&2; exit 1; }
+    [[ -f "${F}/deploy" ]] && printf '%s' "$(cat "${F}/deploy")"
+    exit 0 ;;
+  *" get pods -l app.kubernetes.io/name=demo-control "*)
+    [[ -f "${F}/pods" ]] && cat "${F}/pods"
+    exit 0 ;;
+  *" exec "*" -- ls -1A /opt/fyp/docs/evidence/demo "*)
+    ls -1A "${F}/poddir"; exit $? ;;
+  *" exec "*" -- tar -C /opt/fyp/docs/evidence/demo -cf - -- "*)
+    shift_to=0; args=("$@")
+    for i in "${!args[@]}"; do [[ "${args[$i]}" == "-cf" ]] && shift_to=$((i + 3)); done
+    tar -C "${F}/poddir" -cf - -- "${args[@]:${shift_to}}"; exit $? ;;
+  *" rollout status "*)
+    [[ -f "${F}/rollout.fail" ]] && { echo "error: timed out waiting for the condition" >&2; exit 1; }
+    echo 'deployment "demo-control" successfully rolled out'; exit 0 ;;
+  *" apply -f "*) echo "namespace/chaos-mesh configured"; exit 0 ;;
+esac
+echo "fake kubectl: unexpected call: $*" >&2
+exit 99

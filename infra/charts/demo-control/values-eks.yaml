@@ -1,0 +1,26 @@
+# EKS values for the demo-control chart (plan 9.2).
+# Standalone: used with this chart's values.yaml and nothing else (D223); never
+# layered over values-local.yaml. Installed by infra/scripts/bootstrap-eks.sh
+# step 14 once the digest is pinned.
+#
+# Image: copied from values-local.yaml, the source (pin-image.sh writes only
+# there, D131). check-eks-values.sh refuses an install when the two differ.
+
+demoControl:
+  image:
+    # Same as values-local.yaml demoControl.image.digest (PLACEHOLDER until the first CI build).
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+# FYP_CLUSTER for demo-run.sh: eks-cal-1 from values-eks.yaml (D383).
+cluster: eks
+
+# The instruments node (tainted fyp.io/role=instruments:NoSchedule), with the
+# Load Generator and the control plane (D388).
+placement:
+  nodeSelector:
+    fyp.io/role: instruments
+  tolerations:
+    - key: fyp.io/role
+      operator: Equal
+      value: instruments
+      effect: NoSchedule

@@ -1,0 +1,7 @@
+apiVersion: v2
+name: demo-control
+description: The Experiment Control API (plan 9.2, D365) as a one-replica Deployment with its Service, ServiceAccount and RBAC (plan Section 9). Written in-house; one image pinned by index digest.
+type: application
+version: 0.1.0
+# Informational only: the digest in the values files decides what actually runs.
+appVersion: "demo-control-0.1.0"

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake kind: logs the call; `get kubeconfig --name fyp` prints a marked kubeconfig.
+set -u
+echo "kind $*" >> "${FAKE_DIR}/calls.log"
+case "$*" in
+  "get kubeconfig --name fyp") printf 'apiVersion: v1\nkind: Config\n# fake kind kubeconfig\n'; exit 0 ;;
+  "get clusters") echo fyp; exit 0 ;;
+esac
+echo "fake kind: unexpected call: $*" >&2
+exit 99

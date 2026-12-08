@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake cloudflared: logs its argv and whether TUNNEL_TOKEN equals the expected
+# token (never the token itself), then waits until SIGTERM.
+set -u
+L="${FAKE_DIR}/events.log"
+echo "cloudflared argv: $*" >> "${L}"
+if [[ "${TUNNEL_TOKEN:-}" == "${FAKE_EXPECT_TOKEN:-}" ]]; then echo "cloudflared token=match" >> "${L}"; else echo "cloudflared token=mismatch" >> "${L}"; fi
+echo $$ > "${FAKE_DIR}/cf.pid"
+trap 'echo "cloudflared term $(date +%s.%N)" >> "${L}"; exit 0' TERM
+[[ -n "${FAKE_CF_EXIT_AFTER_S:-}" ]] && { sleep "${FAKE_CF_EXIT_AFTER_S}"; echo "cloudflared exit by itself" >> "${L}"; exit 1; }
+while :; do sleep 0.1; done
