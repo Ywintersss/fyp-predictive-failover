@@ -18,11 +18,15 @@ one evaluation every 5 s (all skip_stale with FAKE_STALE=1); FAKE_ACT_S puts
 an act line that many seconds after netem-seen in an act-mode fetch.
 
 Failures and holds (FAKE_FAIL, FAKE_BLOCK, comma lists): fail fk-check,
-pre-run-gate, loadgen-start, apply, issuer; block pre-run-gate (touch
+pre-run-gate, loadgen-start, apply, issuer; block pre-run-gate or
+config-view (kubectl config view, before preparing) (touch
 FAKE_STATE/held, then sleep for real until killed). FAKE_BLOCK_CLUSTER_S: the
 first /cluster read at or after netem-seen + that many seconds blocks the same
 way. FAKE_FOREIGN_NC: more NetworkChaos objects ("ns/name,...") that check
 lists once an apply was called; delete removes those in data.
+FAKE_SUMMARY=cancel: loadgen summary gives 0 failed transfers with a run-end
+cancellation as first_failed_at and no MTTR; =negative (with a promotion): 3
+failed, the first after the first ack, MTTR -3.29 (A2's report 3 item 3).
 """
 
 import fcntl
@@ -172,6 +176,8 @@ def kubectl(d, a):
     t = now()
     s = " ".join(a)
     if a[:2] == ["config", "view"]:
+        if "config-view" in flags("FAKE_BLOCK") and hold(d, "config-view"):
+            return "block"
         print(env("FAKE_SERVER", "https://127.0.0.1:37191"))
         return 0
     if "get" in a and "--raw" in a:
@@ -235,6 +241,21 @@ def kubectl(d, a):
             f_ns = int(datetime.fromisoformat(fr).timestamp() * 1e6) * 1000
             p_ns = None if pr == "none" else int(datetime.fromisoformat(pr).timestamp() * 1e6) * 1000
             fails = p_ns is not None or env("FAKE_FAILS_WITHOUT_PROMO") == "1"
+            # FAKE_SUMMARY=cancel: no failed transfer, but first_failed_at is a
+            # run-end cancellation (A2 3 item 3); =negative: a failure after the
+            # first ack after promotion, so a negative MTTR.
+            if env("FAKE_SUMMARY") == "cancel":
+                print(json.dumps({"run_id": a[a.index("--run") + 1], "failed_transfers": 0,
+                                  "first_failed_at": iso(f_ns + 83_041_000_000) + "Z",
+                                  "first_ack_after_promotion_at": None if p_ns is None else iso(p_ns + 1_710_000_000) + "Z",
+                                  "mttr_estimate_s": None}))
+                return 0
+            if env("FAKE_SUMMARY") == "negative" and p_ns is not None:
+                print(json.dumps({"run_id": a[a.index("--run") + 1], "failed_transfers": 3,
+                                  "first_failed_at": iso(p_ns + 5_000_000_000) + "Z",
+                                  "first_ack_after_promotion_at": iso(p_ns + 1_710_000_000) + "Z",
+                                  "mttr_estimate_s": -3.29}))
+                return 0
             print(json.dumps({
                 "run_id": a[a.index("--run") + 1],
                 "failed_transfers": 124 if fails else 0,

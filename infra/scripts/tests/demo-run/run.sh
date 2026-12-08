@@ -71,7 +71,15 @@ printf '#!/bin/sh\nexec python3 -I "%s" kubectl "$@"\n' "${FAKE}" > "${TMP}/bin/
 forbidden aws "${TMP}/bin/aws"; forbidden kind "${TMP}/bin/kind"
 cat > "${TMP}/bin/date" <<EOF
 #!/usr/bin/env bash
-if [[ \$# -eq 1 && "\$1" == "+%s%N" ]]; then cat "\${FAKE_STATE}/clock"; exit 0; fi
+if [[ \$# -eq 1 && "\$1" == "+%s%N" ]]; then
+  # FAKE_INJECT_ON_DATE_AFTER_S: the inject file appears on the first clock
+  # read after that many seconds of 0.2 s polls, between two checks (F4).
+  if [[ -n "\${FAKE_INJECT_ON_DATE_AFTER_S:-}" && -n "\${FAKE_INJECT_FILE:-}" ]]; then
+    n=\$(cat "\${FAKE_STATE}/inject-polls" 2>/dev/null || echo 0)
+    (( n * 2 >= FAKE_INJECT_ON_DATE_AFTER_S * 10 )) && : > "\${FAKE_INJECT_FILE}"
+  fi
+  cat "\${FAKE_STATE}/clock"; exit 0
+fi
 exec "${REAL_DATE}" "\$@"
 EOF
 cat > "${TMP}/bin/sleep" <<EOF
@@ -85,7 +93,7 @@ if [[ -n "\${FAKE_HOLD_SLEEP:-}" && "\${a}" == "\${FAKE_HOLD_SLEEP}" && ! -e "\$
 fi
 if [[ "\${a}" == 0.2 && -n "\${FAKE_INJECT_FILE:-}" ]]; then
   n=\$(( \$(cat "\${FAKE_STATE}/inject-polls" 2>/dev/null || echo 0) + 1 )); echo "\${n}" > "\${FAKE_STATE}/inject-polls"
-  (( n * 2 >= \${FAKE_INJECT_AFTER_S:-3} * 10 )) && : > "\${FAKE_INJECT_FILE}"
+  [[ -n "\${FAKE_INJECT_ON_DATE_AFTER_S:-}" ]] || (( n * 2 < \${FAKE_INJECT_AFTER_S:-3} * 10 )) || : > "\${FAKE_INJECT_FILE}"
 fi
 w="\${a%%.*}"; f=""; [[ "\${a}" == *.* ]] && f="\${a#*.}"; f="\${f}000000000"; f="\${f:0:9}"
 ns=\$(( 10#\${w:-0} * 1000000000 + 10#\${f} ))
@@ -100,12 +108,15 @@ KIND_VALUES="${R}/infra/charts/control-plane/values-local.yaml"
 # start NAME env... -- args...: demo-run.sh in its own session and process
 # group, with a fresh virtual cluster; PID in DPID, state in S, folder in D.
 # CLOSE_AFTER_FIRST=1: stdout is a FIFO whose reader leaves after one line
-# (the API dying).
+# (the API dying). FRESH_STATE=1: no sibling demo-run.state to seed from. The
+# quiet window mixes the real monotonic clock (scenario.py state-set) into a
+# seeded state, so the golden cases (F6) start without one.
 start() {
   local name="$1" envs=(); shift
   while [[ "$1" != -- ]]; do envs+=("$1"); shift; done; shift
   S="${TMP}/s-${name}"; D="${R}/docs/evidence/demo/${name}"
   mkdir -p "${S}" "${D}"; echo "${T0}" > "${S}/clock"; : > "${S}/calls.log"
+  [[ "${FRESH_STATE:-}" != 1 ]] || rm -f "${R}"/docs/evidence/demo/*/demo-run.state
   touch "${S}/marker"; "${REAL_SLEEP}" 0.01
   cd "${TMP}" || return 1
   local o="${S}/out"
@@ -160,7 +171,7 @@ calls_after() { tail -n +$(( ${1:-0} + 1 )) "${S}/calls.log"; }
 inj() { echo "FAKE_INJECT_FILE=${R}/docs/evidence/demo/$1/inject"; }
 
 # ---------------------------------------------------------------- A1. kind, slow-then-crash, proactive
-run a1 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_LEADER0=patroni-1 FAKE_PROMO_S=17.810 FAKE_ACT_S=14.290 "$(inj a1)" FAKE_INJECT_AFTER_S=3 \
+FRESH_STATE=1 run a1 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_LEADER0=patroni-1 FAKE_PROMO_S=17.810 FAKE_ACT_S=14.290 "$(inj a1)" FAKE_INJECT_AFTER_S=3 \
   -- --arm proactive --scenario slow-then-crash --dir "${R}/docs/evidence/demo/a1"
 if [[ "${RC}" -eq 0 && -z "${ERRORS}" ]]; then ok "A1 kind slow-then-crash proactive: exit 0, no error line"; else bad "A1 exit ${RC}"; show; fi
 why="$(ev_order phase:preparing phase:warming_up run_id milestone:load_started phase:fault_armed milestone:fault_ready \
@@ -197,7 +208,7 @@ out="$(written_outside)"; ls "${D}"/demo-delay-5ms-*.yaml >/dev/null 2>&1 && [[ 
 grep -q 'thaw\|--blip\|--kill-frozen' "${S}/calls.log" && bad "A1 a thaw-capable call" || ok "A1 no --blip, --kill-frozen or thaw call"
 
 # ---------------------------------------------------------------- A2. incluster (eks), slow-recovers, reactive
-run a2 FYP_TARGET=incluster KUBERNETES_SERVICE_HOST=10.100.0.1 FYP_CLUSTER=eks FAKE_VALUES="${EKS_VALUES}" FAKE_LEADER0=patroni-1 \
+FRESH_STATE=1 run a2 FYP_TARGET=incluster KUBERNETES_SERVICE_HOST=10.100.0.1 FYP_CLUSTER=eks FAKE_VALUES="${EKS_VALUES}" FAKE_LEADER0=patroni-1 \
   FAKE_ZONES=patroni-0=us-east-1a,patroni-1=us-east-1b,patroni-2=us-east-1c "$(inj a2)" FAKE_INJECT_AFTER_S=5 \
   -- --arm reactive --scenario slow-recovers --dir "${R}/docs/evidence/demo/a2"
 if [[ "${RC}" -eq 0 && -z "${ERRORS}" ]]; then ok "A2 incluster (FYP_CLUSTER=eks) slow-recovers reactive: exit 0"; else bad "A2 exit ${RC}"; show; fi
@@ -219,7 +230,7 @@ grep -q 'params_id' "${D}/gate-a-cp-status.json" && grep -q '"params_id": "eks-c
   && ok "A2 FYP_CLUSTER=eks: the gate takes values-eks.yaml (eks-cal-1)" || bad "A2 params"
 
 # ---------------------------------------------------------------- A3. eks, slow-recovers, proactive, --designated
-run a3 FYP_TARGET=eks KUBECONFIG="${TMP}/kc" FAKE_SERVER=https://ABC123.gr7.us-east-1.eks.amazonaws.com FAKE_VALUES="${EKS_VALUES}" \
+FRESH_STATE=1 run a3 FYP_TARGET=eks KUBECONFIG="${TMP}/kc" FAKE_SERVER=https://ABC123.gr7.us-east-1.eks.amazonaws.com FAKE_VALUES="${EKS_VALUES}" \
   FAKE_ZONES=patroni-0=us-east-1a,patroni-1=us-east-1c,patroni-2=us-east-1b FAKE_LEADER0=patroni-2 FAKE_PROMO_S=24.797 FAKE_ACT_S=21.344 \
   "$(inj a3)" FAKE_INJECT_AFTER_S=2 -- --arm proactive --scenario slow-recovers --designated patroni-0 --dir "${R}/docs/evidence/demo/a3"
 if [[ "${RC}" -eq 0 && -z "${ERRORS}" ]]; then ok "A3 eks slow-recovers proactive: exit 0"; else bad "A3 exit ${RC}"; show; fi
@@ -239,7 +250,7 @@ CLOSE_AFTER_FIRST=1 run a4 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_PROMO_S=6
   || { bad "A4 rc ${RC}"; show; }
 
 # ---------------------------------------------------------------- B. the fault timeout
-run b1 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" -- --arm reactive --scenario slow-recovers --fault-timeout-s 30 --dir "${R}/docs/evidence/demo/b1"
+FRESH_STATE=1 run b1 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" -- --arm reactive --scenario slow-recovers --fault-timeout-s 30 --dir "${R}/docs/evidence/demo/b1"
 r="$(ns_of "$(at fault_ready)")"
 last_phase="$(grep '"phase"' "${S}/out" | tail -n 1)"
 [[ "${RC}" -eq 3 && "${last_phase}" == *'"resetting"'* && "${last_phase}" == *"Inject fault not pressed within 30 s"* ]] \
@@ -276,7 +287,7 @@ grep -q 'freeze-kill.sh --watch\|freeze-kill.sh --result\|netchaos.sh' <(calls_a
   && bad "C fault_armed: an issuer or NetworkChaos call (none exists before the press)" || ok "C fault_armed: no issuer exists, no NetworkChaos call"
 
 for c in "before:10" "after:60"; do
-  start "c-${c%%:*}" FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_PROMO_S=66.579 FAKE_BLOCK_CLUSTER_S="${c##*:}" "$(inj "c-${c%%:*}")" \
+  FRESH_STATE=1 start "c-${c%%:*}" FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_PROMO_S=66.579 FAKE_BLOCK_CLUSTER_S="${c##*:}" "$(inj "c-${c%%:*}")" \
     FAKE_FOREIGN_NC=chaos-testing/other-x,data/demo-delay-5ms-old -- --arm reactive --scenario slow-then-crash --dir "${R}/docs/evidence/demo/c-${c%%:*}"
   trap_case "observing ${c%%:*} the freeze (injection + ${c##*:} s)" "loadgen stop" "netchaos.sh delete demo-delay-5ms-2" "netchaos.sh check" \
     "netchaos.sh delete demo-delay-5ms-old" "netchaos.sh check" "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result d" "switchover.sh --candidate patroni-0"
@@ -339,6 +350,59 @@ grep -q 'KUBERNETES_SERVICE_HOST is not set' "${TMP}/s-e-incluster-without-KUBER
   && ok "E incluster: lib/target.sh's fyp_incluster_check gave the reason" || bad "E target.sh reason"
 : > "${R}/docs/evidence/demo/x/inject"
 refuse "stale inject" "inject exists before the run"          FYP_TARGET=kind KUBECONFIG=x -- --arm reactive --scenario slow-recovers --dir "${R}/docs/evidence/demo/x"
+
+# ---------------------------------------------------------------- H. follow-up (review of demo-a4.md)
+# F1: summary without an MTTR (A2's report 3 item 3). A run-end cancellation
+# as first_failed_at with no failed transfer, promotion none.
+run h1 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_SUMMARY=cancel "$(inj h1)" -- --arm reactive --scenario slow-recovers --dir "${R}/docs/evidence/demo/h1"
+[[ "${RC}" -eq 0 && -z "${ERRORS}" && " ${EVENTS} " != *"first_failed_write"* && " ${EVENTS} " != *"first_ack_after_promotion"* ]] \
+  && jq -e '.failed_transfers == 0 and .first_failed_at == null and .first_ack_after_promotion_at == null and .mttr_estimate_s == null
+            and .outcome == "no_failover"' <<< "${REPORT}" >/dev/null && jq -e '.first_failed_at != null' "${D}/summary.json" >/dev/null \
+  && grep -q 'summary: no MTTR (mttr_estimate_s null, failed_transfers 0).*first_failed_at .* left out' "${S}/err" \
+  && ok "H F1 summary with 0 failed and a run-end first_failed_at: no failure milestones, report first_failed_at null, mttr null; one stderr line, no error line" \
+  || { bad "H F1 cancel: rc ${RC}, report ${REPORT}"; show; }
+# A negative MTTR: a promotion, a failure after the first ack after it.
+run h2 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_PROMO_S=66.579 FAKE_SUMMARY=negative "$(inj h2)" -- --arm reactive --scenario slow-then-crash --dir "${R}/docs/evidence/demo/h2"
+p="$(ns_of "$(at promotion)")"
+[[ "${RC}" -eq 0 && -z "${ERRORS}" && " ${EVENTS} " == *" milestone:promotion "* && " ${EVENTS} " != *"first_failed_write"* && " ${EVENTS} " != *"first_ack_after_promotion"* ]] \
+  && jq -e '.failed_transfers == 3 and .mttr_estimate_s == null and .outcome == "failover" and .first_failed_at != null and .first_ack_after_promotion_at != null' <<< "${REPORT}" >/dev/null \
+  && [[ $(( $(ns_of "$(jq -r .first_failed_at <<< "${REPORT}")") - p )) -eq 5000 && $(( $(ns_of "$(jq -r .first_ack_after_promotion_at <<< "${REPORT}")") - p )) -eq 1710 ]] \
+  && grep -q 'summary: no MTTR (mttr_estimate_s -3.29, failed_transfers 3)' "${S}/err" \
+  && ok "H F1 negative MTTR: no failure milestones; report mttr null, first_failed_at (promotion + 5.000) and first_ack_after_promotion_at (+ 1.710) as summary gives them" \
+  || { bad "H F1 negative: rc ${RC}, report ${REPORT}"; show; }
+# F4: the inject file appears between the poll's check and the deadline check.
+run h3 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" "$(inj h3)" FAKE_INJECT_ON_DATE_AFTER_S=30 -- --arm reactive --scenario slow-recovers --fault-timeout-s 30 --dir "${R}/docs/evidence/demo/h3"
+[[ "${RC}" -eq 0 && $(( $(ns_of "$(at fault_pressed)") - $(ns_of "$(at fault_ready)") )) -eq 30000 ]] && grep -q 'inject found at the deadline: pressed' "${S}/err" \
+  && ok "H F4 inject created at fault_ready + 30.000 s, after the last poll's check: taken as pressed at the deadline, exit 0" \
+  || { bad "H F4: rc ${RC}, ready $(at fault_ready) pressed $(at fault_pressed)"; show; }
+# F5: I1's configuration, in the pod on kind.
+FRESH_STATE=1 run h4 FYP_TARGET=incluster KUBERNETES_SERVICE_HOST=10.96.0.1 FYP_CLUSTER=kind FAKE_PROMO_S=24.797 FAKE_ACT_S=21.344 "$(inj h4)" \
+  -- --arm proactive --scenario slow-recovers --dir "${R}/docs/evidence/demo/h4"
+[[ "${RC}" -eq 0 && -z "${ERRORS}" ]] && grep -q '"params_id": "kind-placeholder-3"' "${D}/gate-a-cp-status.json" && ! grep -q 'get node\|config view' "${S}/calls.log" \
+  && jq -e '.outcome == "false_failover" and .theta == 0.25 and .promoted_member == "patroni-1"' <<< "${REPORT}" >/dev/null \
+  && ev_order phase:preparing phase:warming_up run_id phase:fault_armed milestone:fault_ready phase:observing milestone:fault_pressed injection \
+       phase:reporting milestone:act milestone:promotion report phase:resetting >/dev/null \
+  && ok "H F5 incluster, FYP_CLUSTER=kind, slow-recovers proactive: gate on kind-placeholder-3, designated patroni-0, false_failover, exit 0" \
+  || { bad "H F5: rc ${RC}"; show; }
+# F2: SIGTERM before preparing (held in kubectl config view).
+start h5 FYP_TARGET=kind KUBECONFIG="${TMP}/kc" FAKE_BLOCK=config-view -- --arm proactive --scenario slow-then-crash --dir "${R}/docs/evidence/demo/h5"
+if kill_at_hold; then
+  finish
+  [[ "${RC}" -eq 3 && "$(wc -l < "${S}/out")" -eq 1 ]] && grep -q '"phase":"resetting".*aborted: SIGTERM before preparing: nothing started' "${S}/out" \
+    && [[ "$(grep -vc 'config view' "${S}/calls.log")" -eq 0 ]] \
+    && ok "H F2 SIGTERM before preparing (in the target check): the early trap; one resetting line, exit 3, nothing called" \
+    || { bad "H F2: rc ${RC}"; show; }
+else bad "H F2: never reached the hold"; fi
+
+# F6: golden stdout for A5's seam test. The virtual clock makes every line
+# deterministic; FYP_GOLDEN_WRITE=1 rewrites the files.
+GOLD="${HERE}/golden"
+for g in a1:a1 a2:a2 a3:a3 b1:b-fault-timeout h4:incluster-kind c-after:sigterm-observing-after-freeze; do
+  src="${TMP}/s-${g%%:*}/out"; dst="${GOLD}/${g##*:}.jsonl"
+  if [[ "${FYP_GOLDEN_WRITE:-}" == 1 ]]; then mkdir -p "${GOLD}"; cp "${src}" "${dst}"; echo "WROTE ${dst#"${SCRIPTS}"/}"; continue; fi
+  if cmp -s "${src}" "${dst}"; then ok "H F6 golden/${g##*:}.jsonl: stdout identical ($(wc -l < "${dst}") lines)"
+  else bad "H F6 golden/${g##*:}.jsonl differs"; diff "${dst}" "${src}" | head -6 | sed 's/^/    /'; fi
+done
 
 # ---------------------------------------------------------------- F. every run
 [[ "${ALL_OUT_OK}" == true ]] && ok "F every stdout line of every run ($(cat "${TMP}"/s-*/out | wc -l) lines, $(find "${TMP}" -maxdepth 1 -name "s-*" -type d | wc -l) runs) is JSON of a 5.3 type" \
