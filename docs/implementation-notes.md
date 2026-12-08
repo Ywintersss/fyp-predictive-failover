@@ -1100,3 +1100,10 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - `demo-control-local.sh` (laptop API on 127.0.0.1:8090 with cloudflared; refuses while the in-cluster API has replicas; stops the API first) and `demo-fetch.sh` (pod run folders to `docs/evidence/demo/`, never overwrites).
 - Correction to part 1: a recovery round on eks makes 10 AWS API calls and 11 local `aws eks get-token` runs (no network).
 - Local amd64 build with a stub demo-run.sh: self-check ok; incluster check passes after a kubectl run. Tests 153 passed, 1 skipped; shellcheck clean; the 26 existing suites unchanged. Stop report `docs/checkpoints/demo-a5.md` Sections 6 to 14.
+
+## 2026-12-08 · DEMO-A5 · part 2, seam test and second build
+
+- main (A2, A4) merged into `demo/a5` at the user's request (`1bf911e`); the dev notes conflict kept both entries.
+- Seam test `tests/test_seam_demo_run.py` (P11): A4's six golden files, each line by line through the parser (none refused, phases as listed) and end to end through Start with the case's exit code (no ignored line, milestones, t_inj_s from the file's own times, DemoReport, end reason). 13 passed; a mutation fails the 3 files it touches.
+- Second local amd64 build with the real demo-run.sh: self-check ok; demo-run.sh and scenario.py byte-identical to the repo; scenario.py imports only the standard library; demo-run.sh refuses in a plain container (not a pod) and without FYP_CLUSTER. Image deleted.
+- infra/demo: 167 passed. Stop report `docs/checkpoints/demo-a5.md` Sections 15 to 17.

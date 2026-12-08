@@ -688,9 +688,88 @@ that exists only in the main folder; the same in both runs.
 
 ## 14. What remains
 
-1. Waiting for the user (P10): merge main (A2, A4) into `demo/a5`.
-2. Then: the seam test `tests/test_seam_demo_run.py` (P11) against A4's
-   `infra/scripts/tests/demo-run/golden/*.jsonl`.
-3. Then: a second local build with the real `demo-run.sh`, and the same
-   image checks; the skipped presence test then runs.
-4. I1: Section 13 items 1 to 3.
+1. Done after this section was written: the merge of main (Section 15), the
+   seam test (Section 16), the second local build (Section 17).
+2. I1: Section 13 items 1 to 3.
+
+## 15. Merge of main into demo/a5 (user request, 8 Dec)
+
+- `git merge --no-ff main` (main at `d22393e`, A2 and A4 merged): 28 files.
+  Merge commit `1bf911e`.
+- Conflict: `docs/implementation-notes.md` only (both sides appended after A5
+  part 1). Kept both: A4's review follow-up (from main), then A5 part 2.
+- After the merge, before the merge commit: infra/demo 154 passed (the
+  `demo-run.sh` presence test runs now).
+
+## 16. Seam test (P11)
+
+`infra/demo/tests/test_seam_demo_run.py`, commit `0d3ef20`. Reads A4's
+`infra/scripts/tests/demo-run/golden/*.jsonl` (read only; the table must name
+every file there).
+
+| Golden file | Exit | Arm at Start | Phases | Milestones at the end | Report | End reason |
+|---|---|---|---|---|---|---|
+| a1 | 0 | proactive | preparing, warming_up, fault_armed, observing, reporting, resetting | 11: all but false_failover (kinds as in the file) | yes | completed |
+| a2 | 0 | reactive | the same six | load_started, fault_ready, fault_pressed, fault_injected, window_closed, load_stopped | yes | completed |
+| a3 | 0 | proactive | the same six | a1's less primary_frozen (10) | yes | completed |
+| b-fault-timeout | 3 | reactive | preparing, warming_up, fault_armed, resetting | load_started, fault_ready, load_stopped | no | aborted |
+| incluster-kind | 0 | proactive | the same six | as a3 (10) | yes | completed |
+| sigterm-observing-after-freeze | 3 | reactive | preparing, warming_up, fault_armed, observing, resetting | load_started, fault_ready, fault_pressed, fault_injected, load_stopped, primary_frozen | no | aborted |
+
+- Part 1, per file: every line through `Controller.handle_line`, none
+  refused; after each phase line, phase and phase_since as the line says;
+  the phase sequence as the table.
+- Part 2, per file: Start through the API, the fake `demo-run.sh` replaying
+  the file as the child's stdout and exiting with the case's code; then
+  `ignored_lines == 0` and no "ignored stdout line" in `demo-run.log`; run ID;
+  each milestone's `at` and `t_inj_s = round(at - injection.at, 3)` computed
+  from the file itself (all null without an injection line); `fault_injected`
+  0.0; `fault_deadline` = fault_ready + 180 s; report equal to the file's
+  report, both validated as `DemoReport`; end reason; last message (b: the
+  resetting message; sigterm: the last `error` line).
+- Result: 13 passed (6 + 6 + the table check).
+- Mutation check (not committed): `"act"` changed to `"acted"` in every
+  line; the 3 files with an act milestone (a1, a3, incluster-kind) fail
+  part 1, the other 3 pass.
+- infra/demo after the seam test: 167 passed, 0 skipped; ruff clean.
+
+## 17. Second local build (real demo-run.sh)
+
+- Docker rule: both checks before the build and before the delete, same
+  engine. Build at `0d3ef20`, same command as Section 9
+  (`-t fyp/demo-control:local-a5b`), exit 0; image `sha256:a0768a00e0f7...`,
+  67563958 bytes, amd64. Deleted after the checks; 0 demo-control images
+  left.
+- Same checks as Section 9, same results: uid 10001; kubectl v1.36.4; jq-1.7;
+  wallet_contract 0.4.0; self-check `ok: true`, `files_checked: 14`,
+  `files_missing: []`, `fyp_image_rev` `0d3ef201d704...`; pod-like
+  `fyp_incluster_check` exit 0 before and after one kubectl run, no
+  `~/.kube/config`.
+- New checks with the real script:
+
+```
+$ sha256sum (image)
+639d24caa9b00b6b25987955b5c690d8935e0409e98b59c012cdf2ee37d72052  /opt/fyp/infra/scripts/experiment/demo-run.sh
+c88a2d92df71e987674f47cb9b463f5a787acd8cc6cb4d46ce962803a5ac3091  /opt/fyp/infra/scripts/experiment/lib/scenario.py
+$ sha256sum (repo, 0d3ef20): the same two values
+$ ls -l demo-run.sh
+-rwxr-xr-x 1 root root 43674 ... /opt/fyp/infra/scripts/experiment/demo-run.sh
+$ scenario.py imports (ast, checked against sys.stdlib_module_names)
+imports: hashlib json re shlex sys
+non-stdlib: none
+$ demo-run.sh (no arguments)
+{"type":"error","message":"usage: --arm must be reactive or proactive (...)"}
+exit 1
+$ demo-run.sh --arm reactive --scenario slow-then-crash --dir <existing> (plain container)
+ERROR: FYP_TARGET=incluster but KUBERNETES_SERVICE_HOST is not set: this is not a pod; nothing done
+{"type":"error","message":"FYP_TARGET=incluster refused (see stderr)"}
+exit 1   (run folder left empty)
+$ the same, pod-like, FYP_CLUSTER unset
+{"type":"error","message":"FYP_TARGET=incluster needs FYP_CLUSTER=kind or eks, got ''"}
+exit 1
+```
+
+- The chart sets `FYP_CLUSTER` (Section 7.3), so the last refusal does not
+  happen in the pod.
+- Docker record at the end: `docker-desktop | Docker Desktop`; `fyp`;
+  kind-fyp server `https://127.0.0.1:37191`.
