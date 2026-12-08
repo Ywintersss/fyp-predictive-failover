@@ -1045,3 +1045,14 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - Runner: folder `docs/evidence/demo/<UTC stamp>-<4 hex>/`, `demo-run.sh` in its own process group, stdout parsed per plan 5.3, stderr to `demo-run.log`, abort SIGTERM to the group, never SIGKILL; exit not 0 or 2 runs one recovery check before idle (answer 5).
 - Recovery: `netchaos.sh check`, `freeze-kill.sh --check patroni-0..2`, `cp-ctl.sh status`, L1 over HTTP, concurrently; blocked "Startup check in progress" until the first round ends (answer 6); every 30 s while blocked. eks mode: 21 AWS CLI calls a round (10 from `lab_guard` in 5 `eks-run.sh` calls, 11 `aws eks get-token`).
 - Tests: 50 passed (fake demo-run.sh, fake A3 scripts, fake kubectl and kind, httpx2 MockTransport); ruff clean. Stop report `docs/checkpoints/demo-a5.md` (Part 1).
+
+## 2026-12-08 · DEMO-A5 · part 2
+
+- Image `fyp/demo-control`: repo-root context with the allow-list `infra/demo/Dockerfile.dockerignore`; Load Generator base; kubectl v1.36.4 by `ADD --checksum` per arch; contract over the SSH mount; uid 10001; A3's and A4's 14 files under `/opt/fyp`; `demo-control self-check` (one list, `REQUIRED_FILES`, checked against the Dockerfile, the allow-list and the workflow by a test).
+- CI `demo-control-image.yml`: change filter per input path, amd64 + arm64 push, self-check per platform (wallet_contract 0.4.0, kubectl v1.36.4, uid 10001, no missing file).
+- Chart `infra/charts/demo-control`: 1 replica, Recreate, grace 280 s (40 + 210 + 30), read-only root with emptyDirs, Secret demo-key optional, kind on the control-plane node, EKS on instruments; placeholder digest until CI.
+- RBAC: 12 Role rules in data, experiment, chaos-mesh, wallet and a ClusterRole (networkchaos list, nodes get); against plan 9: data networkchaos `list` dropped, experiment pods narrowed to two names, wallet pods/log get only. `rbac-check-demo.sh kind|eks`: 33 allow and 43 refuse rows.
+- Bootstrap step 14 in both scripts: skips with "SKIPPED: demo-control image digest is the placeholder; pin it first" (repeated at the end) until pinned; pinned applies namespace-chaos-mesh.yaml, installs, waits. `check-eks-values.sh` checks eight releases.
+- `demo-control-local.sh` (laptop API on 127.0.0.1:8090 with cloudflared; refuses while the in-cluster API has replicas; stops the API first) and `demo-fetch.sh` (pod run folders to `docs/evidence/demo/`, never overwrites).
+- Correction to part 1: a recovery round on eks makes 10 AWS API calls and 11 local `aws eks get-token` runs (no network).
+- Local amd64 build with a stub demo-run.sh: self-check ok; incluster check passes after a kubectl run. Tests 153 passed, 1 skipped; shellcheck clean; the 26 existing suites unchanged. Stop report `docs/checkpoints/demo-a5.md` Sections 6 to 14.
