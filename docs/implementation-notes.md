@@ -1036,3 +1036,12 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
   - apply 5 30: `p6kind-delay-5ms-20261128t124000z`, apply_rc 0, creationTimestamp 12:40:00Z, event Apply Succeeded 12:40:01Z (confirms the field and the values), injected_at 12:40:01Z. qdisc patroni-2: `qdisc netem 1: root refcnt 17 limit 1000 delay 5ms`.
   - delete: delete_rc 0, gone on the first read (0.31 s wall after delete_before), qdisc `noqueue`, DELETE: CLEAN. check: 0 NetworkChaos, exit 0. Afterwards sch_netem is `Live` in /proc/modules (autoloaded by the injection; one extra read-only kernel-check).
   - Evidence (git-ignored, on disk): `docs/evidence/p6/p6kind-delay-5ms-20261128t124000z{.yaml,-apply.txt,-delete.txt}`. Nothing else changed on `fyp`.
+
+## 2026-12-08 · DEMO-A2 · build
+
+- Load Generator 0.3.0 on contract `contract-v0.4.0` (`9ab12cb`), branch `demo/a2` (`c9458d5`, `324e9a2`); stop report `docs/checkpoints/demo-a2.md`.
+- `mode` (D368): `StartRequest`, `RunParams`, the manifest (default evaluation, so 0.2.0 manifests still load; `schema_version` 1) and `Controller.status()`; L1 null while idle. `loadgen start --mode demo|evaluation`. An evaluation run's outputs differ from 0.2.0 only by the new field (before/after diff in the stop report). `/healthz` adds `version` from package metadata.
+- Live feed (D372): `GET /api/loadgen/live?after_s=`, any client, 404 `DEMO_NOT_RUNNING` in the contract envelope unless a demo run is active. Only demo runs keep `LiveState` (`loadgen/live.py`): per-second buckets keyed by `(done_mono_ns - schedule_start_mono_ns) // 1e9` and a `deque(maxlen=20)`; closed seconds only, zero-filled; `totals.t_s` -1 until the first second closes. Single event loop, synchronous reads, no lock.
+- `loadgen summary --run --from --promotion`: copies (does not import) `outcome.py`'s window count, `metrics.first_failed_transfer`, `fault_timing.compute`'s end point and MTTR, and `issue_time.Placer.locate`'s near placement with the anchor fallback; adds `placement` and `placement_gap_ms`. Parity on 038d (781, 19.276938258 s) and a87c (124, 3.084783233 s): exact (test skips unless `FYP_EVIDENCE`).
+- Copied on purpose: `first_failed_transfer` keeps `CancelledAtRunEnd` while the window count drops it, so a run with only a run-end cancellation gives a negative MTTR estimate. The live feed counts every non-ack as failed.
+- Tests 37 -> 58 passed, 2 skipped (60 with evidence). ruff 0.17.6: no new findings; pre-existing 5 lint findings and 6 unformatted files at length 120 left alone. Value-file pins stay at 0.2.0 until the CI build.
