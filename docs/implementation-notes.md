@@ -1068,3 +1068,12 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - A2 is not merged (main `a3f3f1e`). The tests were not rerun against merged A2. The CLI was checked by reading `demo/a2` `aa4ecc4`.
 - Expected delay from fault_pressed to injection on EKS is about 8.5-11 s: issuer start 6.1-6.5 s plus apply to netem-seen 1.9-4.5 s.
 - Stop report: `docs/checkpoints/demo-a4.md`.
+
+## 2026-12-08 · DEMO-A5 · part 1
+
+- Experiment Control API in `infra/demo/` (uv, Python 3.13, `fyp-demo-control` 0.1.0): contract `contract-v0.4.0`, starlette 1.7.0, httpx2 2.13.1, uvicorn 0.54.0 (loadgen's pins); dev pytest 9.1.1, ruff 0.17.6. No dependency log in this repository; reasons are in `pyproject.toml`.
+- Routes as plan 5.2, decorators copied from the contract's stubs; `tests/test_openapi.py` checks the six demo path items and every schema component equal the contract app's.
+- Key file read per request, stripped, `hmac.compare_digest`; 5 wrong keys in 60 s lock every keyed route for 60 s; missing header 422, no key file 401, neither counted.
+- Runner: folder `docs/evidence/demo/<UTC stamp>-<4 hex>/`, `demo-run.sh` in its own process group, stdout parsed per plan 5.3, stderr to `demo-run.log`, abort SIGTERM to the group, never SIGKILL; exit not 0 or 2 runs one recovery check before idle (answer 5).
+- Recovery: `netchaos.sh check`, `freeze-kill.sh --check patroni-0..2`, `cp-ctl.sh status`, L1 over HTTP, concurrently; blocked "Startup check in progress" until the first round ends (answer 6); every 30 s while blocked. eks mode: 21 AWS CLI calls a round (10 from `lab_guard` in 5 `eks-run.sh` calls, 11 `aws eks get-token`).
+- Tests: 50 passed (fake demo-run.sh, fake A3 scripts, fake kubectl and kind, httpx2 MockTransport); ruff clean. Stop report `docs/checkpoints/demo-a5.md` (Part 1).

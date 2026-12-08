@@ -1,0 +1,5 @@
+# Local uv, pytest, ruff and Python artefacts. Never part of the image or the repository.
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
