@@ -133,7 +133,7 @@ def manifest(run_id: str = "r-20261105T120000Z-abcd") -> Manifest:
                    "keepalive_expiry_s": 2.0, "server_keepalive_s": 5.0, "trust_env": False, "retries": 0,
                    "http_library": "x"},
         "provenance": {"loadgen_version": "0.1.0", "loadgen_revision": "t", "python": "3.13",
-                       "wallet_contract": {"version": "0.3.0", "commit": None, "requested_revision": None,
+                       "wallet_contract": {"version": "0.4.0", "commit": None, "requested_revision": None,
                                            "url": None}, "meta": None},
         "clocks": {"start": reading, "schedule_start_mono_ns": 2},
     })
@@ -246,8 +246,9 @@ def test_send_rate_counts_intervals_not_sends(tmp_path: Path) -> None:
     assert report["rows_match_manifest"] and report["seq_contiguous"]
 
 
-def test_l1_answers_any_client_with_the_four_contract_fields(tmp_path: Path) -> None:
+def test_l1_answers_any_client_with_the_contract_fields(tmp_path: Path) -> None:
     # D201: L1 has no Local dependency and leaves RunStatus's extras out.
+    # 0.3.0: contract 0.4.0 adds mode (D368), evaluation here because the body has none.
     async def go() -> tuple[dict, dict, str, tuple[int, int, int]]:
         async with Stub(delay_s=0.01) as stub:
             app = create_app(cfg(tmp_path, stub))
@@ -273,9 +274,10 @@ def test_l1_answers_any_client_with_the_four_contract_fields(tmp_path: Path) -> 
                 return idle, running, run_id, denied
 
     idle, running, run_id, denied = asyncio.run(go())
-    fields = {"state", "run_id", "ends_at", "checked_at"}
-    assert set(idle) == fields and idle["state"] == "idle" and idle["run_id"] is None
+    fields = {"state", "run_id", "ends_at", "checked_at", "mode"}
+    assert set(idle) == fields and idle["state"] == "idle" and idle["run_id"] is None and idle["mode"] is None
     assert set(running) == fields and running["state"] == "running" and running["run_id"] == run_id
+    assert running["mode"] == "evaluation"
     assert denied == (403, 403, 403)
 
 

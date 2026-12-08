@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer
+from wallet_contract.models.loadgen import RunMode
 
 from loadgen.workload import Op
 
@@ -135,6 +136,9 @@ class Manifest(Strict):
     pair: str | None = None
     arm: str = "none"
     scenario: str
+    # 0.3.0 (D368). The default reads a 0.2.0 manifest, which has no mode and
+    # was always an evaluation run; schema_version stays 1.
+    mode: RunMode = RunMode.EVALUATION
     fault_class: str | None = None
     threshold: str | None = None
     repeat: int | None = None

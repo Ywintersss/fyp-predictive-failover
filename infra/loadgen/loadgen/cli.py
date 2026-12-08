@@ -1,7 +1,7 @@
 """Command line (A2).
 
   loadgen serve
-  loadgen start --seconds N --rate R --seed S --scenario NAME [--meta-stdin]
+  loadgen start --seconds N --rate R --seed S --scenario NAME [--mode demo|evaluation] [--meta-stdin]
   loadgen status | stop
   loadgen self-check
   loadgen report <run_dir> [--json]
@@ -63,7 +63,9 @@ def _start(a: argparse.Namespace) -> int:
             print("--meta-stdin needs a JSON object", file=sys.stderr)
             return 2
     status, data = _control(
-        "POST", "/runs", {"seconds": a.seconds, "rate": a.rate, "seed": a.seed, "scenario": a.scenario, "meta": meta}
+        "POST",
+        "/runs",
+        {"seconds": a.seconds, "rate": a.rate, "seed": a.seed, "scenario": a.scenario, "meta": meta, "mode": a.mode},
     )
     if status != 201:
         print(f"start refused ({status}): {data}", file=sys.stderr)
@@ -107,7 +109,7 @@ def self_check() -> tuple[bool, dict[str, Any]]:
     failed = []
     if not report["python"].startswith("3.13."):
         failed.append("python")
-    if report["wallet_contract"] != "0.3.0":
+    if report["wallet_contract"] != "0.4.0":
         failed.append("wallet_contract")
     if report["seed_account_1"] != SEED_1_ID:
         failed.append("seed_account_1")
@@ -143,6 +145,9 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--rate", type=int, required=True)
     st.add_argument("--seed", type=int, required=True)
     st.add_argument("--scenario", choices=["steady", "switchover"], required=True)
+    st.add_argument(
+        "--mode", choices=["demo", "evaluation"], default="evaluation", help="demo runs serve the live feed (D368)"
+    )
     st.add_argument("--meta-stdin", action="store_true", help="read the run's meta object as JSON on stdin")
     st.set_defaults(func=_start)
     sub.add_parser("status").set_defaults(func=_status)
