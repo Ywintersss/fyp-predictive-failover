@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+echo "kind $*" >> "${FAKE_CALLS:-/dev/null}"
+[[ "$*" == "get kubeconfig --name fyp" ]] || exit 97
+echo "apiVersion: v1"
+echo "kind: Config"

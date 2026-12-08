@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake kubectl for the port-forward tests. Logs every call with KUBECONFIG.
+#   config view --minify ...   prints $FAKE_SERVER (default https://127.0.0.1:37191)
+#   ... port-forward ...       exits at once with 1 (so the API restarts it)
+echo "kubectl $* KUBECONFIG=${KUBECONFIG:-<unset>}" >> "${FAKE_CALLS:-/dev/null}"
+case " $* " in
+  *" config view "*) printf '%s' "${FAKE_SERVER:-https://127.0.0.1:37191}" ;;
+  *" port-forward "*) exit 1 ;;
+  *) exit 97 ;;
+esac
