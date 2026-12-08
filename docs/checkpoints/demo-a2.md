@@ -304,3 +304,76 @@ kubectl exec -n experiment loadgen-0 -- loadgen summary --run <run_id> --from <i
 - User (follow-up after the CI build): pin the 0.3.0 digest in `infra/charts/loadgen/values-local.yaml`
   and `values-eks.yaml` with `infra/scripts/pin-image.sh` (its table has `fyp/loadgen`, line 29), run `check-eks-values.sh`; the CI self-check step now
   expects `wallet_contract == "0.4.0"`.
+
+## Addendum, 8 Dec 2026: image pin (follow-up)
+
+Work in `../fyp-predictive-failover-a2` on `demo/a2`. No cluster use.
+
+### A.1 Records
+
+- `git worktree list`: main `5b820a3`, `-a1` `c6357d6` [demo/a1], `-a2` `aa4ecc4` [demo/a2],
+  `-a4` `5b820a3` [demo/a4], `-a5` `f441cba` [demo/a5], `-c1` `2159396` [demo/c1].
+- `git merge-base --is-ancestor demo/a2 main`: true (merged as `31157bb`; main and origin/main at
+  `5b820a3`).
+- Docker rule before `pin-image.sh` (which runs `docker buildx imagetools inspect`): Docker Desktop
+  process pid 1010; `docker-desktop | Docker Desktop`; `kind get clusters` `fyp`; kind-fyp server
+  `https://127.0.0.1:37191`. The same at the end.
+
+### A.2 Tag and digest
+
+- CI build summary: commit `5b820a3a392c0fbb69cb3b6743965905dae9ccc4`, tag `0.3.0-5b820a3`
+  (`0.3.0-<sha7>` of the commit CI built: yes), `project.version` 0.3.0.
+- Index digest: `sha256:86dd4f3498f990044948b6c977484a3c796dfef25da6654a7535e653e6845ac1`.
+  `pin-image.sh fyp/loadgen 0.3.0-5b820a3` resolved the same digest from the registry and found
+  linux/amd64 and linux/arm64 in the index. CI's per-platform self-checks: `ok true`, loadgen 0.3.0,
+  wallet_contract 0.4.0 (`9ab12cbf...`), python 3.13.18, on x86_64 and aarch64.
+- `git diff aa4ecc4 5b820a3 -- infra/loadgen .github/workflows/loadgen-image.yml infra/charts/loadgen`:
+  empty, so the image holds this package's code unchanged.
+
+### A.3 Before and after
+
+`pin-image.sh` writes only `values-local.yaml` (D131); `values-eks.yaml` copies its digest by hand,
+as that file's header says, and `check-eks-values.sh` compares the two renders.
+
+```
+values-local.yaml:8-10
+-    # public.ecr.aws/i6w7o2q3/fyp/loadgen:0.2.0-78bfa5a, index lists linux/amd64 + linux/arm64.
+-    # Checked with `docker buildx imagetools inspect` on 14 Nov 2026.
+-    digest: sha256:3f0bf206f9e13a381be8c9c25a4e9c79ad93fde793630c3ceeaf3ab6f68ed3ce
++    # public.ecr.aws/i6w7o2q3/fyp/loadgen:0.3.0-5b820a3, index lists linux/amd64 + linux/arm64.
++    # Checked with `docker buildx imagetools inspect` on 8 Dec 2026.
++    digest: sha256:86dd4f3498f990044948b6c977484a3c796dfef25da6654a7535e653e6845ac1
+
+values-eks.yaml:14-15
+-    # Same as values-local.yaml loadgen.image.digest (loadgen:0.2.0-78bfa5a index).
+-    digest: sha256:3f0bf206f9e13a381be8c9c25a4e9c79ad93fde793630c3ceeaf3ab6f68ed3ce
++    # Same as values-local.yaml loadgen.image.digest (loadgen:0.3.0-5b820a3 index).
++    digest: sha256:86dd4f3498f990044948b6c977484a3c796dfef25da6654a7535e653e6845ac1
+```
+
+Commit `e7ed355` (demo-a2/4), the two value files only.
+
+### A.4 check-eks-values.sh (offline), exit 0
+
+```
+== loadgen (release loadgen, namespace experiment, role instruments)
+IMAGES: SAME (1 containers)
+  StatefulSet/loadgen loadgen public.ecr.aws/i6w7o2q3/fyp/loadgen@sha256:86dd4f3498f990044948b6c977484a3c796dfef25da6654a7535e653e6845ac1
+PLACEMENT: PASS  StatefulSet/loadgen: nodeSelector {'fyp.io/role': 'instruments'}, tolerations [... instruments NoSchedule] (want the same)
+CONTROL-PLANE: PASS  node-role.kubernetes.io/control-plane appears 0 times
+STORAGE-CLASS: PASS  storageClassName set 0 times
+CHART: PASS
+...
+CHECK-EKS-VALUES: PASS
+```
+
+Every other section (data-layer, db-routing, observability, wallet, control-plane, tunnel, traefik)
+reports `IMAGES: SAME` (traefik: `IMAGE: PASS`) and `CHART: PASS`, with images unchanged. The check
+ran on `demo/a2`, whose `check-eks-values.sh` is the same as main's (`git diff aa4ecc4 5b820a3`
+of that file: empty).
+
+### A.5 Note
+
+`demo/a2` (now `e7ed355` and this addendum) is behind main by the A4 and A5 merges; the pin reaches
+main when the user merges `demo/a2` again. Neither cluster runs 0.3.0 until the loadgen release is
+upgraded (I1 on kind, E1 on EKS).
