@@ -8,20 +8,29 @@ answer only clients at 127.0.0.1, which is where
   POST /runs                 start a run; 409 if one is active
   GET  /runs/current         RunStatus (the contract's LoadgenStatus plus progress)
   POST /runs/current/stop    ask the active run to stop; 409 if none
+GET /api/loadgen/live is the live feed of a demo run (0.3.0, D372): the
+contract's LiveFeed to any client in the cluster (the Control API reads it
+over the loadgen Service), and 404 DEMO_NOT_RUNNING in the contract's error
+envelope unless a run with mode demo is active. No Ingress rule routes it.
 The server process owns the run, so a dropped terminal cannot end it.
 """
 
 import asyncio
+import importlib.metadata
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
-from wallet_contract.models.loadgen import LoadgenStatus, RunState
+from wallet_contract.errors import ErrorCode, make_error
+from wallet_contract.models.live import LiveFeed
+from wallet_contract.models.loadgen import LoadgenStatus, RunMode, RunState
 
 from loadgen import metrics
 from loadgen.records import wall_from_ns
@@ -43,6 +52,9 @@ class StartRequest(BaseModel):
     seed: int
     scenario: Literal["steady", "switchover"]
     meta: dict[str, Any] | None = None
+    # 0.3.0 (D368). Declared because extra fields are forbidden; a 0.2.0 body
+    # without it starts an evaluation run, as before.
+    mode: RunMode = RunMode.EVALUATION
 
 
 class StartResponse(BaseModel):
@@ -73,7 +85,7 @@ class Controller:
     def start(self, req: StartRequest) -> Run:
         if self.active:
             raise HTTPException(status_code=409, detail="a run is active")
-        run = Run(RunParams(req.seconds, req.rate, req.seed, req.scenario, req.meta), self.cfg)
+        run = Run(RunParams(req.seconds, req.rate, req.seed, req.scenario, req.meta, req.mode), self.cfg)
         self.run = run
         self.task = asyncio.create_task(self._own(run), name=f"run-{run.run_id}")
         return run
@@ -102,12 +114,20 @@ class Controller:
                 state=RunState.RUNNING,
                 run_id=run.run_id,
                 ends_at=wall_from_ns(run.ends_at_wall_ns) if run.ends_at_wall_ns else None,
+                mode=run.params.mode,
                 started=run.started,
                 finished=run.finished,
                 in_flight=run.in_flight,
                 **common,
             )
-        return RunStatus(state=RunState.IDLE, run_id=None, ends_at=None, **common)
+        return RunStatus(state=RunState.IDLE, run_id=None, ends_at=None, mode=None, **common)
+
+    def live_run(self) -> Run | None:
+        """The active run if it is a demo run, else None."""
+        run = self.run
+        if self.active and run is not None and run.live is not None:
+            return run
+        return None
 
     def stop(self) -> Run:
         if not self.active or self.run is None:
@@ -138,10 +158,11 @@ def create_app(cfg: Settings) -> FastAPI:
     app = FastAPI(title="fyp-loadgen", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.controller = controller
     Local = Annotated[None, Depends(local_only)]
+    version = importlib.metadata.version("fyp-loadgen")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": version}
 
     @app.get("/metrics")
     async def prometheus() -> Response:
@@ -153,6 +174,16 @@ def create_app(cfg: Settings) -> FastAPI:
     @app.get("/api/loadgen/status", response_model=LoadgenStatus)
     async def loadgen_status() -> RunStatus:
         return controller.status()
+
+    # The live feed (D372). No Local dependency: the Control API reads it over
+    # the loadgen Service. Synchronous work only, so no lock is needed.
+    @app.get("/api/loadgen/live", response_model=LiveFeed, responses={404: {}})
+    async def loadgen_live(after_s: int | None = None) -> LiveFeed | JSONResponse:
+        run = controller.live_run()
+        if run is None or run.live is None:
+            body = make_error(ErrorCode.DEMO_NOT_RUNNING, "no demo run is active")
+            return JSONResponse(status_code=404, content=body.model_dump(mode="json"))
+        return run.live.feed(run.run_id, after_s, time.monotonic_ns())
 
     @app.post("/runs", status_code=201)
     async def start(req: StartRequest, _: Local) -> StartResponse:

@@ -22,12 +22,14 @@ from typing import Any, Literal
 
 import httpx2
 from wallet_contract.events import REQUEST_ID_HEADER, RUN_ID_HEADER, new_run_id
+from wallet_contract.models.loadgen import RunMode
 from wallet_contract.models.transactions import TransferCreate
 from wallet_contract.seed import seed_account_id
 
 from loadgen import client as http
 from loadgen import metrics
 from loadgen import settings as s
+from loadgen.live import LiveState
 from loadgen.records import (
     OPS,
     OUTCOMES,
@@ -64,6 +66,7 @@ class RunParams:
     seed: int
     scenario: Literal["steady", "switchover"]
     meta: dict[str, Any] | None = None
+    mode: RunMode = RunMode.EVALUATION
 
     @property
     def slots(self) -> int:
@@ -109,6 +112,8 @@ class Run:
         self.counts = {op: dict.fromkeys(OUTCOMES, 0) for op in OPS}
         self.end_reason: EndReason | None = None
         self.ends_at_wall_ns: int | None = None
+        # Only a demo run keeps the live feed (D372); an evaluation run's path is 0.2.0's.
+        self.live: LiveState | None = LiveState() if params.mode == RunMode.DEMO else None
         self._tasks: set[asyncio.Task[None]] = set()
 
     @property
@@ -131,6 +136,8 @@ class Run:
         try:
             start = clock_reading()
             schedule_start = start.mono_ns + s.START_LEAD_NS
+            if self.live is not None:
+                self.live.s0 = schedule_start
             manifest = self._start_manifest(client, start, schedule_start)
             self.ends_at_wall_ns = start.wall_ns + s.START_LEAD_NS + self.params.seconds * 1_000_000_000
             await asyncio.to_thread(write_manifest, self.manifest_path, manifest)
@@ -243,6 +250,8 @@ class Run:
         self.finished += 1
         metrics.IN_FLIGHT.set(self.in_flight)
         self.counts[draw.op][r.outcome] += 1
+        if self.live is not None:
+            self.live.record(draw.op, r.outcome, r.sent_mono_ns, r.done_mono_ns)
         metrics.REQUESTS.labels(op=draw.op, outcome=r.outcome).inc()
         if r.sent_mono_ns is not None:
             metrics.SCHEDULE_LAG.observe((r.sent_mono_ns - due_ns) / 1e9)
@@ -281,6 +290,7 @@ class Run:
         return Manifest(
             run_id=self.run_id,
             scenario=p.scenario,
+            mode=p.mode,
             workload=Workload(
                 rate=p.rate,
                 seconds=p.seconds,

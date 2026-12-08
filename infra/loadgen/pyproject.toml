@@ -1,7 +1,7 @@
 [project]
 name = "fyp-loadgen"
 # The image tag is <this version>-<sha7> (D184); bump it when the program changes.
-version = "0.2.0"
+version = "0.3.0"
 description = "Open-loop Load Generator for the FYP wallet services (D109 to D111, D180)."
 requires-python = "==3.13.*"
 dependencies = [
@@ -29,10 +29,10 @@ build-backend = "hatchling.build"
 packages = ["loadgen"]
 
 [tool.uv.sources]
-wallet-contract = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git", subdirectory = "contract", rev = "contract-v0.3.0" }
+wallet-contract = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git", subdirectory = "contract", rev = "contract-v0.4.0" }
 
 [dependency-groups]
-# pytest at the contract's pin (contract/pyproject.toml at contract-v0.3.0).
+# pytest at the contract's pin (contract/pyproject.toml at contract-v0.4.0).
 dev = [
     "pytest==9.1.1",
 ]
