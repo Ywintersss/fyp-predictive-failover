@@ -4,7 +4,12 @@ models, plan 4.3), for tests/demo-run/run.sh.
     python3 -I check_out.py <stdout file>
 
 Every line must be one JSON object of one of the six types, with exactly its
-keys and value types. Prints, on success:
+keys and value types, under 1 MiB. For A5's parser (demo-a5.md 4 item 4):
+every `at` UTC with milliseconds and a Z; phases only preparing to resetting
+(the contract's idle and blocked are the API's); milestone kinds only the
+contract's 11 (wallet_contract.models.demo.MilestoneKind, contract-v0.4.0)
+less fault_injected, which the script never sends (the anchor is the
+injection line). Prints, on success:
     EVENTS=<tokens in order: run_id, phase:<p>, milestone:<k>, injection, report, error>
     AT_<kind>=<at of the last milestone of that kind>   (and AT_injection)
     REPORT=<the report object>
@@ -18,9 +23,10 @@ import sys
 
 ISO = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
 RUN_ID = re.compile(r"^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$")
-PHASES = {"idle", "preparing", "warming_up", "fault_armed", "observing", "reporting", "resetting", "blocked"}
-KINDS = {"load_started", "fault_ready", "fault_pressed", "fault_injected", "act", "primary_frozen", "promotion",
-         "first_failed_write", "first_ack_after_promotion", "window_closed", "load_stopped"}
+PHASES = {"preparing", "warming_up", "fault_armed", "observing", "reporting", "resetting"}
+CONTRACT_KINDS = {"load_started", "fault_ready", "fault_pressed", "fault_injected", "act", "primary_frozen", "promotion",
+                  "first_failed_write", "first_ack_after_promotion", "window_closed", "load_stopped"}
+KINDS = CONTRACT_KINDS - {"fault_injected"}
 REPORT = {"run_id": str, "arm": str, "scenario": str, "theta": (float, type(None)), "outcome": str, "injected_at": str,
           "window_s": float, "failed_transfers": int, "first_failed_at": (str, type(None)),
           "first_ack_after_promotion_at": (str, type(None)), "mttr_estimate_s": (float, int, type(None)),
@@ -35,6 +41,8 @@ def bad(n, why, line):
 def main(path):
     events, at, report, errors = [], {}, None, []
     for n, line in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+        if len(line.encode()) >= 1 << 20:
+            bad(n, "1 MiB or more", line)
         try:
             o = json.loads(line)
         except ValueError:

@@ -115,6 +115,14 @@ kv() { [[ -f "$2" ]] || return 0; sed -n "s/^$1=//p" "$2" | tail -n 1; }
 zzz() { sleep "$1" & wait $! 2>/dev/null; return 0; }
 sleep_until_ns() { local r; r=$(( $1 - $(now_ns) )); (( r > 0 )) || return 0; zzz "$(( r / 1000000000 )).$(printf '%09d' $(( r % 1000000000 )))"; }
 
+# The first TERM/INT trap, set before anything can be written to fd 3 (A5's
+# report 4 item 5: a signal before the trap kills bash with no line). Until
+# preparing nothing has been started, so it only says so and exits 3; the
+# full trap (on_signal, below) replaces it before the preparing line.
+early_signal() { emit_phase resetting "aborted: $1 before preparing: nothing started, nothing to reset"; log "exit 3"; exit 3; }
+trap 'early_signal SIGTERM' TERM
+trap 'early_signal SIGINT' INT
+
 # ---------------------------------------------------------------- arguments
 ARM=""; SCEN=""; DIR_ARG=""; DESIGNATED=""; FAULT_TIMEOUT_S=180
 while [[ $# -gt 0 ]]; do
@@ -567,7 +575,12 @@ READY_NS="$(now_ns)"
 emit_milestone fault_ready "$(iso_ms "${READY_NS}")"
 deadline=$(( READY_NS + FAULT_TIMEOUT_S * 1000000000 ))
 until [[ -e "${DIR}/inject" ]]; do
-  (( $(now_ns) < deadline )) || abort_run "Inject fault not pressed within ${FAULT_TIMEOUT_S} s"
+  if (( $(now_ns) >= deadline )); then
+    # The API takes a press until its own fault_ready + timeout, so one can
+    # land between the check above and this one: look once more.
+    [[ -e "${DIR}/inject" ]] && { log "inject found at the deadline: pressed"; break; }
+    abort_run "Inject fault not pressed within ${FAULT_TIMEOUT_S} s"
+  fi
   zzz 0.2
 done
 PRESSED_NS="$(now_ns)"
@@ -710,18 +723,30 @@ print(d.strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z")' "$1"
 }
 FF="$(norm "$(jq -r '.first_failed_at // "null"' "${DIR}/summary.json")")" || fail_run "summary first_failed_at unreadable"
 FA="$(norm "$(jq -r '.first_ack_after_promotion_at // "null"' "${DIR}/summary.json")")" || fail_run "summary first_ack_after_promotion_at unreadable"
-[[ "${FF}" == null ]] || emit_milestone first_failed_write "${FF}"
-[[ "${FA}" == null ]] || emit_milestone first_ack_after_promotion "${FA}"
+# A2's report 3 item 3: summary copies the analysis, so first_failed_at can be
+# a run-end cancellation (loadgen stop at injection + 83.041 s) and
+# mttr_estimate_s null or negative. The two milestones go out only with an
+# MTTR >= 0 (as C1's ghosts); otherwise first_failed_at only when transfers
+# failed, mttr null, first_ack_after_promotion_at as summary gives it.
+MTTR="$(jq -c 'if (.mttr_estimate_s | type) == "number" and .mttr_estimate_s >= 0 then .mttr_estimate_s else null end' "${DIR}/summary.json")"
+NFAIL="$(jq -r '.failed_transfers' "${DIR}/summary.json")"
+if [[ "${MTTR}" != null ]]; then
+  [[ "${FF}" == null ]] || emit_milestone first_failed_write "${FF}"
+  [[ "${FA}" == null ]] || emit_milestone first_ack_after_promotion "${FA}"
+else
+  log "summary: no MTTR (mttr_estimate_s $(jq -c '.mttr_estimate_s' "${DIR}/summary.json"), failed_transfers ${NFAIL}): no first_failed_write or first_ack_after_promotion milestone$( (( NFAIL > 0 )) || echo "; first_failed_at ${FF} left out (no failed transfer)")"
+  (( NFAIL > 0 )) || FF=null
+fi
 if [[ -n "${PROMOTED}" ]]; then
   OUTCOME=failover; [[ "${SCEN}" == slow-recovers ]] && OUTCOME=false_failover
 else
   OUTCOME=no_failover
 fi
 REPORT="$(jq -cn --arg run "${RUN_ID}" --arg arm "${ARM}" --arg sc "${SCEN}" --argjson theta "${THETA_JSON}" --arg out "${OUTCOME}" \
-  --arg inj "$(iso_ms "${INJ_NS}")" --argjson w "${WINDOW_S}" --slurpfile s "${DIR}/summary.json" --arg ff "${FF}" --arg fa "${FA}" --arg pm "${PROMOTED}" \
+  --arg inj "$(iso_ms "${INJ_NS}")" --argjson w "${WINDOW_S}" --slurpfile s "${DIR}/summary.json" --arg ff "${FF}" --arg fa "${FA}" --arg pm "${PROMOTED}" --argjson mttr "${MTTR}" \
   '{run_id: $run, arm: $arm, scenario: $sc, theta: $theta, outcome: $out, injected_at: $inj, window_s: $w,
     failed_transfers: $s[0].failed_transfers, first_failed_at: (if $ff == "null" then null else $ff end),
-    first_ack_after_promotion_at: (if $fa == "null" then null else $fa end), mttr_estimate_s: ($s[0].mttr_estimate_s // null),
+    first_ack_after_promotion_at: (if $fa == "null" then null else $fa end), mttr_estimate_s: $mttr,
     promoted_member: (if $pm == "" then null else $pm end), basis: "live_estimate"}')" || fail_run "the report could not be built"
 printf '%s\n' "${REPORT}" > "${DIR}/report.json"
 emit "$(jq -cn --argjson r "${REPORT}" '{type: "report", report: $r}')"
