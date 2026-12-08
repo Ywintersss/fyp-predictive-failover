@@ -75,6 +75,9 @@ class PackFigure:
     section: int
     text: str  # found verbatim in the section
     shown: str  # how the value is written inside `text`
+    # Further texts the label relies on, each found verbatim in its section
+    # (the scenarios behind a mixed rate's n). Named in the source.
+    also: tuple[tuple[int, str], ...] = ()
 
 
 # The plan's Appendix A, mapped as answered on 7 Dec (C1 conflict list, answer 2
@@ -132,7 +135,17 @@ PACK: dict[str, tuple[PackFigure, ...]] = {
             "Failed transfers, value 3 of 3", 124, "transfers", 1, "single_run", 7, "76, 107, 124 (0.25)", "124"
         ),
         PackFigure(
-            "Detection at threshold 0.25: true positive rate (5 of 10 failing references)",
+            "Crossed 0.25: 5 of 5 slow-then-crash references",
+            5,
+            "references",
+            5,
+            "count",
+            3,
+            "| \u03b8 0.25 TPs | all 5 slow-then-crash references; crash 0 of 5 |",
+            "5",
+        ),
+        PackFigure(
+            "TP rate at 0.25, 5 of 10 failing references (5 slow-then-crash, 5 crash)",
             0.5,
             "ratio",
             10,
@@ -140,6 +153,7 @@ PACK: dict[str, tuple[PackFigure, ...]] = {
             3,
             "1.000 (10/10); 0.500 (5/10)",
             "0.500",
+            also=((1, "| References, failed | 10: slow-then-crash 5, crash 5 |"),),
         ),
     ),
     "slow-recovers-proactive": (
@@ -164,7 +178,18 @@ PACK: dict[str, tuple[PackFigure, ...]] = {
             "3.188",
         ),
         PackFigure(
-            "Detection at threshold 0.25: false positive rate (10 of 10 surviving references)",
+            "Crossed 0.25: 5 of 5 slow-recovers references",
+            5,
+            "references",
+            5,
+            "count",
+            3,
+            "all 5 slow-recovers (inj + 13.5 to 23.2 s, during the fault)",
+            "5",
+            also=((3, "| \u03b8 0.25 FPs | all 5 blips"),),
+        ),
+        PackFigure(
+            "FP rate at 0.25, 10 of 10 surviving references (5 slow-recovers, 5 blip)",
             1.0,
             "ratio",
             10,
@@ -172,6 +197,7 @@ PACK: dict[str, tuple[PackFigure, ...]] = {
             3,
             "1.000 (10/10); 0.500 (5/10)",
             "1.000",
+            also=((1, "| References, survived | 10: slow-recovers 5, blip 5 |"),),
         ),
     ),
     "slow-recovers-reactive": (
@@ -227,7 +253,14 @@ def pack_figures(ghost_id: str, pack_text: str) -> list[dict[str, Any]]:
             raise GhostError(f"{f.label!r}: {f.text!r} is not in results pack Section {f.section}")
         if not _number_in(f.shown, f.text) or not math.isclose(float(f.shown), f.value, abs_tol=1e-9):
             raise GhostError(f"{f.label!r}: value {f.value} is not written as {f.shown!r} in {f.text!r}")
-        out.append(_figure(f.label, f.value, f.unit, f.n, f.stat, f"results pack Section {f.section}"))
+        for sn, txt in f.also:
+            if txt not in secs.get(sn, ""):
+                raise GhostError(f"{f.label!r}: {txt!r} is not in results pack Section {sn}")
+        src = f"results pack Section {f.section}"
+        extra = sorted({sn for sn, _ in f.also} - {f.section})
+        if extra:
+            src += "; scenarios, Section " + ", ".join(map(str, extra))
+        out.append(_figure(f.label, f.value, f.unit, f.n, f.stat, src))
     return out
 
 

@@ -189,3 +189,93 @@ no act line and no `act_t_s`.
 
 None. (B3 and the user: the four files in 4.1 go to the application repository's
 `frontend/public/ghosts/`, as plan Section 12 says.)
+
+## 6. Follow-up (detection figure labels)
+
+Asked after the report was accepted: the detection rates mix scenarios; add the pack's
+per-scenario crossings at 0.25 and name what each rate counts. Commit `1f52f3a`
+(`demo-c1/4: detection figure labels`), on `demo/c1` after fast-forwarding it to main `f500886`.
+
+### 6.1 What the pack states
+
+- Section 3, "theta 0.25 TPs" (the pack writes the Greek letter): "all 5 slow-then-crash references; crash 0 of 5".
+- Section 3, "theta 0.25 FPs": "all 5 blips (3.3 to 7.7 s after the thaw) and all 5 slow-recovers
+  (inj + 13.5 to 23.2 s, during the fault)".
+- Section 1: "References, failed | 10: slow-then-crash 5, crash 5"; "References, survived | 10:
+  slow-recovers 5, blip 5". These give the scenarios behind each rate's n 10.
+- Item 3 does not apply: the pack states per-scenario counts at 0.25.
+
+### 6.2 What changed
+
+- Two new Figures, stat count: "Crossed 0.25: 5 of 5 slow-then-crash references" (value 5, n 5,
+  unit references) in slow-then-crash-proactive; "Crossed 0.25: 5 of 5 slow-recovers references"
+  (value 5, n 5) in slow-recovers-proactive. Each is found verbatim in Section 3; the
+  slow-recovers one also checks "| theta 0.25 FPs | all 5 blips" (Greek letter in the pack) so the text is the 0.25 row.
+- The rates relabelled: "TP rate at 0.25, 5 of 10 failing references (5 slow-then-crash, 5
+  crash)" and "FP rate at 0.25, 10 of 10 surviving references (5 slow-recovers, 5 blip)". The
+  scenario split in each label is checked against Section 1's text (`PackFigure.also`); source
+  "results pack Section 3; scenarios, Section 1". A miss in either section refuses.
+- In each proactive file the crossing comes before the rate.
+- The reactive ghosts still carry no detection figure (answer 3); the crossings were added to
+  the proactive ghosts only, beside the rates they explain. Say if the reactive ghosts should
+  carry their scenario's crossing too.
+
+### 6.3 Tests
+
+| Suite | After 6 (FYP_EVIDENCE set) | After 6 (no evidence) |
+|---|---|---|
+| infra/analysis, all | 134 passed | 102 passed, 32 skipped |
+| of which test_ghost.py | 27 passed | 19 passed, 8 skipped |
+
+New: `test_detection_figures_name_their_scenarios` (labels, values, n, stat, sources; none on the
+reactive ghosts; no old "Detection at threshold" label left), `test_detection_figure_misses_refuse`
+(each of the five texts changed in turn refuses). ruff check and format: clean.
+
+### 6.4 The four files, regenerated
+
+Same folder and commands as 4.1. Nothing written under `runs/` (`find -newer` lists no file).
+
+| File | Bytes | sha256 | Changed |
+|---|---|---|---|
+| slow-then-crash-reactive.json | 13313 | `47856458c561276fd60c826cd3557a97f334d4f4e812c19ed2e205c31f717648` | no (same bytes) |
+| slow-then-crash-proactive.json | 13938 | `6c9d3bd9568f5238ad5f8baf816a0e779eb4c2c4b809a9de81a6cefe072a12a8` | yes |
+| slow-recovers-proactive.json | 13516 | `0428e28f8caa5c5d53db8fc3dfd1289d7dc03ee6bd78d9a8b4ce158bb2ada42e` | yes |
+| slow-recovers-reactive.json | 12343 | `e51317aefdde6a03239b4cce888bce1617a66a58c61fa7ecacb81dae4205b018` | no (same bytes) |
+
+The copies already taken from 4.1 for the two proactive files are out of date.
+
+### 6.5 pack_figures per file
+
+slow-then-crash-reactive (038d), unchanged:
+
+| Label | Value | Unit | Stat | n | Source |
+|---|---|---|---|---|---|
+| MTTR, mean of 5 runs (19.228 to 20.234 s) | 19.46 | s | mean | 5 | results pack Section 2 |
+| Failed transfers, lowest of 5 runs | 766 | transfers | single_run | 1 | results pack Section 2 |
+| Failed transfers, highest of 5 runs | 783 | transfers | single_run | 1 | results pack Section 2 |
+
+slow-then-crash-proactive (a87c):
+
+| Label | Value | Unit | Stat | n | Source |
+|---|---|---|---|---|---|
+| MTTR, mean of 3 runs (2.102 to 3.094 s) | 2.76 | s | mean | 3 | results pack Section 7 |
+| Failed transfers, value 1 of 3 | 76 | transfers | single_run | 1 | results pack Section 7 |
+| Failed transfers, value 2 of 3 | 107 | transfers | single_run | 1 | results pack Section 7 |
+| Failed transfers, value 3 of 3 | 124 | transfers | single_run | 1 | results pack Section 7 |
+| Crossed 0.25: 5 of 5 slow-then-crash references | 5 | references | count | 5 | results pack Section 3 |
+| TP rate at 0.25, 5 of 10 failing references (5 slow-then-crash, 5 crash) | 0.5 | ratio | rate | 10 | results pack Section 3; scenarios, Section 1 |
+
+slow-recovers-proactive (90b8):
+
+| Label | Value | Unit | Stat | n | Source |
+|---|---|---|---|---|---|
+| Failed transfers, run 90b8 | 107 | transfers | single_run | 1 | results pack Section 7 |
+| Disruption, run 90b8 | 3.188 | s | single_run | 1 | results pack Section 7 |
+| Crossed 0.25: 5 of 5 slow-recovers references | 5 | references | count | 5 | results pack Section 3 |
+| FP rate at 0.25, 10 of 10 surviving references (5 slow-recovers, 5 blip) | 1.0 | ratio | rate | 10 | results pack Section 3; scenarios, Section 1 |
+
+slow-recovers-reactive (ee8a), unchanged:
+
+| Label | Value | Unit | Stat | n | Source |
+|---|---|---|---|---|---|
+| Failed transfers in each of 5 runs | 0 | transfers | count | 5 | results pack Section 2 |
