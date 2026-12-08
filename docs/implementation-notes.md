@@ -1045,3 +1045,26 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - `loadgen summary --run --from --promotion`: copies (does not import) `outcome.py`'s window count, `metrics.first_failed_transfer`, `fault_timing.compute`'s end point and MTTR, and `issue_time.Placer.locate`'s near placement with the anchor fallback; adds `placement` and `placement_gap_ms`. Parity on 038d (781, 19.276938258 s) and a87c (124, 3.084783233 s): exact (test skips unless `FYP_EVIDENCE`).
 - Copied on purpose: `first_failed_transfer` keeps `CancelledAtRunEnd` while the window count drops it, so a run with only a run-end cancellation gives a negative MTTR estimate. The live feed counts every non-ack as failed.
 - Tests 37 -> 58 passed, 2 skipped (60 with evidence). ruff 0.17.6: no new findings; pre-existing 5 lint findings and 6 unformatted files at length 120 left alone. Value-file pins stay at 0.2.0 until the CI build.
+
+## 2026-12-08 · DEMO-A4 · build
+
+- `infra/scripts/experiment/demo-run.sh` (`9ada8e4`, `33004ad`): one demo console run (plan 5.3, 6), with the six leaf scripts only. It is in `eks-run.sh` ALLOWED, with a header line. stdout carries only the 5.3 JSON lines, through fd 3. Exit codes: 0 completed, 1 error, 2 gate, 3 aborted. The trap never thaws and deletes only `data/demo-delay-*`.
+- User answers 1-8 (7 Dec) are applied as stated:
+  - the run ID is the Load Generator's;
+  - `FYP_CLUSTER=kind|eks` is required in incluster mode;
+  - the issuer starts just before the apply, with `--timeout 60`;
+  - act from `cp-ctl.sh fetch` at wall_ns;
+  - `EV_DIR_NAME=demo/<folder>`;
+  - experiment/lib/scenario.py;
+  - the quiet state is `<dir>/demo-run.state`, seeded from the newest sibling;
+  - non-stale evaluations exclude skip_stale and action_result (loop.py:77/123/140, D312).
+- Deviations, listed in the stop report section 3:
+  - `fault_ready` comes with the `fault_armed` phase;
+  - two promotion milestones, live and history;
+  - a drain wait before `loadgen summary` (A2's report 4.1);
+  - SIGPIPE ignored;
+  - background leaf calls are waited for, not killed.
+- Tests: `infra/scripts/tests/demo-run/run.sh` (`0ad0fc2`) gives 72 PASS offline, and 74 with FYP_EVIDENCE. The act time on a87c and 90b8 equals the near-placed act to 0.000 ms. Every other suite has the same exit code and PASS count before and after.
+- A2 is not merged (main `a3f3f1e`). The tests were not rerun against merged A2. The CLI was checked by reading `demo/a2` `aa4ecc4`.
+- Expected delay from fault_pressed to injection on EKS is about 8.5-11 s: issuer start 6.1-6.5 s plus apply to netem-seen 1.9-4.5 s.
+- Stop report: `docs/checkpoints/demo-a4.md`.
