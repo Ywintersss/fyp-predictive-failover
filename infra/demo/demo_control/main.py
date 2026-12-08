@@ -1,4 +1,13 @@
-"""Entry point: `demo-control` (the image's command) or `python -m demo_control.main`."""
+"""Entry point (the image's command).
+
+  demo-control              serve the API (settings from the environment)
+  demo-control self-check   print the image check as JSON; exit 0 only if it passes
+
+Shutdown timing (ruling P6): uvicorn waits up to UVICORN_GRACEFUL_S for open
+requests, then the lifespan's end sends SIGTERM to a running demo-run.sh group
+and waits up to runner.SHUTDOWN_WAIT_S (210 s). The chart's
+terminationGracePeriodSeconds (280) covers both plus a 30 s margin.
+"""
 
 import asyncio
 import contextlib
@@ -15,8 +24,13 @@ from demo_control.app import create_app
 from demo_control.keyguard import KeyGuard
 from demo_control.portforward import PortForward
 from demo_control.recovery import RecoveryCheck
-from demo_control.runner import Controller
+from demo_control.runner import SHUTDOWN_WAIT_S, Controller
 from demo_control.settings import Settings, SettingsError
+
+UVICORN_GRACEFUL_S = 40
+SHUTDOWN_MARGIN_S = 30
+# The chart's terminationGracePeriodSeconds must be at least this (tests/test_chart.py).
+POD_GRACE_S = UVICORN_GRACEFUL_S + int(SHUTDOWN_WAIT_S) + SHUTDOWN_MARGIN_S
 
 
 def build(settings: Settings) -> FastAPI:
@@ -46,6 +60,14 @@ def build(settings: Settings) -> FastAPI:
 
 
 def main() -> None:
+    args = sys.argv[1:]
+    if args == ["self-check"]:
+        from demo_control import selfcheck
+
+        sys.exit(selfcheck.main())
+    if args:
+        print("usage: demo-control [self-check]", file=sys.stderr)
+        sys.exit(2)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
     try:
         settings = Settings.from_env()
@@ -58,7 +80,7 @@ def main() -> None:
         settings.loadgen_url, settings.key_file,
     )
     uvicorn.run(build(settings), host=settings.bind, port=settings.port, log_level="info",
-                timeout_graceful_shutdown=40)
+                timeout_graceful_shutdown=UVICORN_GRACEFUL_S)
 
 
 if __name__ == "__main__":

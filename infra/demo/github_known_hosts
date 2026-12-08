@@ -1,0 +1,5 @@
+# GitHub's SSH host key (ssh-ed25519), from https://api.github.com/meta (ssh_keys)
+# on 5 Nov 2026. Its fingerprint must be the one GitHub documents:
+#   SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU
+# Committed, never fetched at build time (D184, brief Section 6, mistake 11).
+github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
