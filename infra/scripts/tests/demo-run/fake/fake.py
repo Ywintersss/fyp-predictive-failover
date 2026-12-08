@@ -216,16 +216,18 @@ def kubectl(d, a):
             d["load"] = {"run_id": rid, "start_ns": t, "stop_ns": None, "args": a[7:]}
             print(rid)
             return 0
-        running = load and load["stop_ns"] is None and t < load["start_ns"] + 420 * NS
+        # A stopped run drains for 5 s before it is idle (A2: up to 45 s).
+        running = load and (load["stop_ns"] is None or t < load["stop_ns"] + 5 * NS) and t < load["start_ns"] + 420 * NS
         if cmd == "stop":
-            if not running:
+            if not running or load["stop_ns"] is not None:
                 print("stop refused (409): no run", file=sys.stderr)
                 return 1
             load["stop_ns"] = t
             print(load["run_id"])
             return 0
         if cmd == "status":
-            print(json.dumps({"state": "running" if running else "idle", "run_id": load["run_id"] if running else None}))
+            print(json.dumps({"state": "running" if running else "idle", "run_id": load["run_id"] if running else None,
+                              "last_run_id": None if running or not load else load["run_id"]}))
             return 0
         if cmd == "summary":
             fr = a[a.index("--from") + 1]

@@ -80,6 +80,7 @@ EVAL_POLL_S=5
 NETEM_WAIT_S=90              # after the apply starts: the netem-seen stamp
 ISSUER_END_WAIT_S=120        # after the kill is due: the issuer's exit_code
 REJOIN_WAIT_S=150            # a killed member back to streaming
+DRAIN_WAIT_S=60              # after loadgen stop: the run idle, its acks on disk (A2: drain up to 45 s)
 DESIGNATED_ZONE="us-east-1b" # correction 49.1.3
 T=20
 # The run ID pattern of cp-ctl.sh:41 (the contract's, events.py:40).
@@ -683,7 +684,15 @@ else
   PROMOTED="${PROMO_SEEN}"
 fi
 [[ -z "${PROMO_NS}" ]] || emit_milestone promotion "$(iso_ms "${PROMO_NS}")"
-# The live estimate: loadgen summary inside the pod (plan 7 item 3).
+# The live estimate: loadgen summary inside the pod (plan 7 item 3), once
+# the run has ended: after loadgen stop the open requests drain (up to 45 s,
+# A2's report 4.1) and summary counts only what is on disk.
+end=$(( $(now_ns) + DRAIN_WAIT_S * 1000000000 ))
+until k -n experiment exec loadgen-0 -- loadgen status > "${DIR}/loadgen-status-end.json" 2>/dev/null \
+      && [[ "$(jq -r '.state // ""' "${DIR}/loadgen-status-end.json")" == idle && "$(jq -r '.last_run_id // ""' "${DIR}/loadgen-status-end.json")" == "${RUN_ID}" ]]; do
+  (( $(now_ns) < end )) || { emit_error "run ${RUN_ID} not ended ${DRAIN_WAIT_S} s after loadgen stop: summary counts only the acks on disk"; break; }
+  zzz 2
+done
 PROMO_ARG=none; [[ -z "${PROMO_NS}" ]] || PROMO_ARG="$(iso_us "${PROMO_NS}")"
 log "+ kubectl -n experiment exec loadgen-0 -- loadgen summary --run ${RUN_ID} --from $(iso_us "${INJ_NS}") --promotion ${PROMO_ARG}"
 if ! k -n experiment exec loadgen-0 -- loadgen summary --run "${RUN_ID}" --from "$(iso_us "${INJ_NS}")" --promotion "${PROMO_ARG}" \

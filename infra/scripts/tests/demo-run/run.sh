@@ -174,8 +174,8 @@ why="$(order "${S}/calls.log" "netchaos.sh check" "freeze-kill.sh --check patron
   "cp-ctl.sh config act 0.25" "loadgen start --mode demo --seconds 420 --rate 50 --seed 20261105 --scenario steady" "cp-ctl.sh arm r-" \
   "freeze-kill.sh --watch-freeze patroni-0 --delay 45 --kill-delay 30 --timeout 60 --label d" "netchaos.sh apply 5 180" "freeze-kill.sh --result d" \
   "loadgen stop" "netchaos.sh delete demo-delay-5ms-" "netchaos.sh check" "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result d" \
-  "cp-ctl.sh fetch r-" "patronictl history -f json" "loadgen summary --run r-" "switchover.sh --candidate patroni-0")" \
-  && ok "A1 the leaf calls in order, with the evaluation's numbers (Fe 5 ms 180 s, freeze 45 s, kill ttl+10 = 30 s, rate 50, seed 20261105)" \
+  "cp-ctl.sh fetch r-" "patronictl history -f json" "loadgen status" "loadgen summary --run r-" "switchover.sh --candidate patroni-0")" \
+  && ok "A1 the leaf calls in order, with the evaluation's numbers (Fe 5 ms 180 s, freeze 45 s, kill ttl+10 = 30 s, rate 50, seed 20261105); summary once the run is idle" \
   || { bad "A1 calls: ${why}"; }
 i="$(ns_of "$(at injection)")"; w="$(ns_of "$(at window_closed)")"; r="$(ns_of "$(at fault_ready)")"; p="$(ns_of "$(at fault_pressed)")"
 [[ $(( w - i )) -eq 83041 ]] && ok "A1 window_closed = injection + 83.041 s" || bad "A1 window: $(( w - i )) ms"
