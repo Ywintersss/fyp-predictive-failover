@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the seven values-eks.yaml files and the Traefik EKS layer before any
+# Checks the eight values-eks.yaml files and the Traefik EKS layer before any
 # EKS install (D223, brief P5-S2 4.4; plan Section 10.1 for Traefik and the
 # tunnel). Read-only and offline: `helm template` of the local charts only, no
 # cluster, no AWS call, no network (Traefik's chart is an OCI chart, so it is
@@ -54,7 +54,8 @@ observability observability monitoring instruments
 wallet wallet wallet workload
 loadgen loadgen experiment instruments
 control-plane control-plane experiment instruments
-tunnel tunnel ingress workload"
+tunnel tunnel ingress workload
+demo-control demo-control experiment instruments"
 
 failed=0
 while read -r chart rel ns role; do

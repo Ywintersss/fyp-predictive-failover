@@ -28,8 +28,8 @@
 #   13. Helm release control-plane, --timeout 10m (D266): mode log, threshold
 #       1.0; cp-ctl.sh status must say so (cp_status_check below: a failed
 #       status read is tried once more 10 s later, P6 correction 24.2)
-#   14. demo-control: PLACEHOLDER, does nothing until package A5 asks for the
-#       real install step (plan 9.2, 13.3)
+#   14. Helm release demo-control: the Experiment Control API (plan 9.2);
+#       skipped, and repeated at the end, while its digest is the placeholder
 #   15. Chaos Mesh 2.8.8                            (chaos-mesh-install.sh, D240:
 #       sha256-checked chart, render check, namespace through eks_apply,
 #       install once, webhook check with a PodChaos that selects no pod)
@@ -437,14 +437,39 @@ fi
 kubectl -n experiment rollout status statefulset/control-plane --timeout=600s
 cp_status_check "${SCRIPTS}/cp-ctl.sh"
 
-# ---------------------------------------------------------------- 14. demo-control (placeholder)
-estep "14/20 demo-control (placeholder)"
-# >>> PLACEHOLDER for package A5 (plan 9.2, 13.3): the demo-control install
-# step goes here, after the Load Generator and the control plane, when A5's
-# stop report asks for it. Until then this step installs nothing, whether or
-# not infra/charts/demo-control/ exists.
-echo "demo-control: skipped (placeholder; package A5's install step is not in yet)"
-# <<< PLACEHOLDER for package A5
+# ---------------------------------------------------------------- 14. demo-control
+estep "14/20 Helm release 'demo-control'"
+# >>> demo-control functions (package A5; infra/demo/tests/test_bootstrap_step.py cuts this block out)
+# demo_control_step <apply-fn> <manifests-dir> <chart-dir> <values-file> <rollout-timeout> [helm install args...]
+# Release demo-control (plan 9.2), after the Load Generator and the control
+# plane. While <values-file> still holds the all-zero placeholder digest it
+# installs nothing and sets DEMO_CONTROL_SKIPPED, which the closing summary
+# repeats. Otherwise it applies namespace-chaos-mesh.yaml first (the chart has
+# a Role in chaos-mesh, and on EKS Chaos Mesh comes later, at step 15;
+# chaos-mesh-install.sh applies the same manifest again, which changes
+# nothing), installs the release once (never upgraded here, D176) and waits
+# for the rollout. The pod's recovery check reports blocked until Chaos Mesh
+# and the rest of the cluster are ready, then clears within 30 s.
+DEMO_CONTROL_SKIPPED=""
+demo_control_step() {
+  local apply_fn="$1" manifests="$2" chart="$3" values="$4" rollout="$5"
+  shift 5
+  if grep -Eq '^[[:space:]]+digest:[[:space:]]+sha256:0{64}[[:space:]]*$' "${values}"; then
+    DEMO_CONTROL_SKIPPED="SKIPPED: demo-control image digest is the placeholder; pin it first"
+    echo "${DEMO_CONTROL_SKIPPED}"
+    return 0
+  fi
+  "${apply_fn}" "${manifests}/namespace-chaos-mesh.yaml"
+  if needs_install demo-control experiment; then
+    helm install demo-control "${chart}" -n experiment -f "${values}" "$@"
+  fi
+  kubectl -n experiment rollout status deployment/demo-control --timeout="${rollout}"
+}
+# shellcheck disable=SC2317  # the kind apply function; unused in bootstrap-eks.sh (the block is the same in both)
+demo_control_kubectl_apply() { kubectl apply -f "$1"; }
+# <<< demo-control functions
+demo_control_step eks_apply "${MANIFESTS}" "${CHARTS}/demo-control" "${CHARTS}/demo-control/values-eks.yaml" 600s \
+  --timeout 10m --disable-openapi-validation
 
 # ---------------------------------------------------------------- 15. Chaos Mesh
 estep "15/20 Chaos Mesh (chaos-mesh-install.sh)"
@@ -545,6 +570,7 @@ The public hostnames (plan 10.2): infra/scripts/demo-key.sh new, then
 Patroni starts at its default timing (C0, nothing in the DCS): apply a
 candidate with eks-run.sh patroni-config.sh <C0|C1|C2|C3> before any run.
 EOF
+[[ -z "${DEMO_CONTROL_SKIPPED}" ]] || printf '\n%s\n' "${DEMO_CONTROL_SKIPPED}"
 if [[ "${RELEASES_RC}" -ne 0 ]]; then
   echo "ERROR: release check failed (exit ${RELEASES_RC}, see RELEASES above)" >&2
 fi
