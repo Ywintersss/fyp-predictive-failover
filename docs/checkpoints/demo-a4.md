@@ -387,3 +387,145 @@ so the issuer start should be faster (not measured).
     no docker or kind call between the two records.
 - Worktrees at the end: main a3f3f1e; a1 c6357d6; a2 aa4ecc4; a4 33004ad; a5 f441cba;
   c1 2159396.
+
+## 13. Follow-up (review of 8 Dec: accepted, F1-F6)
+
+Code commit `92b0773` demo-a4/5. Before it, `demo/a4` was fast-forwarded to main `5b820a3`
+(A2 and A5 merged), with no history rewritten. The rulings accept deviations 1 to 7,
+Section 7, the test count of 72 and the issue-time baseline.
+
+### Label fix (ruling 6)
+
+The Control API is package A5, not A3:
+
+- Section 4, "The API's side (A3)", should read "(A5)".
+- Section 11, the "A3:" list, should read "A5 (Control API)". The "A5:" list below it (image,
+  chart, RBAC) stays with A5 as its Part 2.
+
+Sections 4 and 11 are left as committed.
+
+### F1. Summary without an MTTR (A2's report 3 item 3 and Section 5)
+
+With S the summary output:
+
+- S.mttr_estimate_s a number >= 0: `first_failed_write` and `first_ack_after_promotion` are
+  emitted at S's times, and the report copies S.
+- Otherwise:
+  - neither milestone is emitted;
+  - report `mttr_estimate_s` is null;
+  - `first_failed_at` is as S gives it when S.failed_transfers > 0, else null;
+  - `first_ack_after_promotion_at` is as S gives it;
+  - one stderr line, `summary: no MTTR (mttr_estimate_s <v>, failed_transfers <n>): ...`,
+    and no error line.
+
+The code is demo-run.sh, after `norm`, at the `MTTR=` and `NFAIL=` lines; the report takes
+`--argjson mttr`.
+
+Tests:
+
+- H F1 cancel: reactive slow-recovers, with a fake summary giving `failed_transfers` 0, a
+  run-end `first_failed_at` (injection + 83.041 s), no MTTR, and promotion none. Result: no
+  failure milestones; report `first_failed_at` null, `first_ack_after_promotion_at` null,
+  `mttr_estimate_s` null.
+- H F1 negative: reactive slow-then-crash with a promotion and `mttr_estimate_s` -3.29.
+  Result: no failure milestones; report mttr null, `failed_transfers` 3, `first_failed_at` at
+  promotion + 5.000 s and `first_ack_after_promotion_at` at + 1.710 s, as S gives them.
+- Mutation check: with the rule removed, both cases fail.
+
+### F2. The trap before the first write to fd 3
+
+- Before the change, the TERM/INT trap was set at line 439 (now 447). The first possible fd-3
+  write was the argument checks' `usage_error`, now line 131. So a SIGTERM during the
+  argument, target or values checks killed bash with no line (exit 143).
+- Now: `early_signal` (line 122) is trapped on TERM and INT at lines 123-124, before the
+  argument checks. Above line 123 there are only `exec 3>&1 1>&2`, `trap '' PIPE` and
+  function definitions, with no write to fd 3.
+- `early_signal` emits one `phase` line, `resetting`, with the message
+  `aborted: SIG... before preparing: nothing started, nothing to reset`, and exits 3. The EXIT
+  trap removes the work folder.
+- The full trap (`on_signal`, lines 447-448) replaces it before the first line of a normal
+  run, `emit_phase preparing` at line 458.
+- Test H F2: SIGTERM while held in `kubectl config view` (the target check) gives exit 3, one
+  resetting line, and no other call. Mutation check: without the early trap, the result is
+  exit 143.
+
+### F3. A5's parser rules (demo-a5.md 4 item 4), each confirmed
+
+- Every `at` is timezone-aware with a Z. All come from `iso_ms` (`date -u ... +%Y-%m-%dT%H:%M:%S.%3NZ`)
+  or `norm` (UTC, ends in Z). Example from a test run (golden/a1.jsonl, line 2):
+  `{"type":"phase","phase":"warming_up","at":"2026-12-03T03:21:00.000Z",...}`.
+- Phases are only preparing to resetting. The script's `emit_phase` calls are preparing,
+  warming_up, fault_armed, observing, reporting and resetting (three sites: the end, the abort
+  and the early trap). Never idle or blocked.
+- Milestone kinds are only the contract's 11, checked against
+  `wallet_contract.models.demo.MilestoneKind` at contract-v0.4.0. The script sends 10:
+  load_started, fault_ready, fault_pressed, act, primary_frozen, promotion, first_failed_write,
+  first_ack_after_promotion, window_closed and load_stopped.
+- The anchor goes out as an `injection` line (line 625), never as a `fault_injected`
+  milestone; the string does not occur in the script.
+- `fault_pressed` is sent by the script, at the time it saw `inject`.
+- One object per line, from `jq -cn` plus `printf '%s\n'`.
+- `fake/check_out.py` now holds every line of every run to these rules: the 6 phases only;
+  the 11 kinds less fault_injected; the ms Z pattern; under 1 MiB.
+
+### F4. A press inside the last poll interval
+
+At the deadline, `<dir>/inject` is checked once more; if it exists, the run goes on as
+pressed, with the stderr line `inject found at the deadline: pressed`.
+
+The loop already checked the file after every 0.2 s sleep. The new check closes the gap
+between that check and the deadline test.
+
+Test H F4: `--fault-timeout-s 30`. A fake `date` creates `inject` at the first clock read
+after 30.0 s of polls, which falls between the two checks. Result: fault_pressed is exactly
+fault_ready + 30.000 s, and exit 0. Mutation check: without the recheck, exit 3.
+
+Remaining gap: the API counts its 180 s from when the `fault_ready` line reaches it, a few ms
+after the script's own `at`. A press accepted in those ms after the script's deadline still
+ends the run with exit 3.
+
+### F5. In the pod on kind
+
+Test H F5:
+
+- Setup: FYP_TARGET=incluster, KUBERNETES_SERVICE_HOST set, FYP_CLUSTER=kind,
+  slow-recovers, proactive.
+- The gate expects `kind-placeholder-3` and the control plane reports it.
+- The designated member is patroni-0, with no node or kubeconfig read.
+- Phase order and report: act, promotion, false_failover, theta 0.25, exit 0.
+
+### F6. Golden stdout
+
+`infra/scripts/tests/demo-run/golden/`:
+
+| File | Case | Lines |
+|---|---|---|
+| `a1.jsonl` | A1 | 20 |
+| `a2.jsonl` | A2 | 14 |
+| `a3.jsonl` | A3 | 19 |
+| `b-fault-timeout.jsonl` | B | 8 |
+| `incluster-kind.jsonl` | F5 | 19 |
+| `sigterm-observing-after-freeze.jsonl` | SIGTERM in observing after the freeze | 14 |
+
+The lines are deterministic, and run.sh compares each one byte for byte on every run
+(`FYP_GOLDEN_WRITE=1` rewrites them).
+
+Determinism needed one fix in the tests. The quiet window mixes the real monotonic clock
+(`scenario.py state-set`) into a state seeded from a sibling run, which moved one case by
+0.1 s between runs. So the six golden cases start with no sibling `demo-run.state`
+(`FRESH_STATE=1`). The run IDs, NetworkChaos names and every `at` come from the virtual clock.
+
+Checked over three runs in a row: identical, 83 PASS each.
+
+### Counts and checks
+
+- tests/demo-run: 83 PASS offline (plus 1 SKIP line), 85 PASS with FYP_EVIDENCE. Was 72 and 74.
+  The 11 new cases are H F1 x2, F4, F5, F2 and F6 x6.
+- The act comparison on a87c and 90b8 is unchanged: +0.000 ms.
+- tests/eks-run: ALL PASS (10).
+- shellcheck `-x` is clean on demo-run.sh, eks-run.sh and tests/demo-run/run.sh.
+
+### Request
+
+A5 (Control API): to close the gap left after F4, stop accepting the fault press at the
+script's own `fault_ready.at` + 180 s, rather than at the line's arrival + 180 s.

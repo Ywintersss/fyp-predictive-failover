@@ -1077,3 +1077,15 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - Runner: folder `docs/evidence/demo/<UTC stamp>-<4 hex>/`, `demo-run.sh` in its own process group, stdout parsed per plan 5.3, stderr to `demo-run.log`, abort SIGTERM to the group, never SIGKILL; exit not 0 or 2 runs one recovery check before idle (answer 5).
 - Recovery: `netchaos.sh check`, `freeze-kill.sh --check patroni-0..2`, `cp-ctl.sh status`, L1 over HTTP, concurrently; blocked "Startup check in progress" until the first round ends (answer 6); every 30 s while blocked. eks mode: 21 AWS CLI calls a round (10 from `lab_guard` in 5 `eks-run.sh` calls, 11 `aws eks get-token`).
 - Tests: 50 passed (fake demo-run.sh, fake A3 scripts, fake kubectl and kind, httpx2 MockTransport); ruff clean. Stop report `docs/checkpoints/demo-a5.md` (Part 1).
+
+## 2026-12-08 · DEMO-A4 · review follow-up
+
+- Review of demo-a4.md accepted. Follow-up code is in `92b0773` (demo-a4/5), and the report is Section 13 of `docs/checkpoints/demo-a4.md`. `demo/a4` was fast-forwarded to main `5b820a3` first.
+- F1: the failure milestones are sent only when `mttr_estimate_s` is >= 0. Otherwise the report has mttr null, and first_failed_at only when transfers failed (A2's report 3 item 3).
+- F2: an early TERM/INT trap at lines 123-124, before the first possible fd-3 write (line 131).
+- F3: A5's parser rules are confirmed and enforced by `check_out.py`.
+- F4: inject is checked once more at the deadline.
+- F5: one full run with incluster and FYP_CLUSTER=kind.
+- F6: golden stdout for six cases is compared on every run. The golden cases start with no sibling quiet state, because a seeded state mixes in the real monotonic clock.
+- The Control API is package A5, not A3. The fix is stated in Section 13; Sections 4 and 11 are unchanged.
+- tests/demo-run: 83 PASS offline and 85 with FYP_EVIDENCE (was 72 and 74). eks-run passes. shellcheck is clean.
