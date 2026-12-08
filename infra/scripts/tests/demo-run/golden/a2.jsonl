@@ -1,0 +1,14 @@
+{"type":"phase","phase":"preparing","at":"2026-12-03T03:20:00.000Z","message":"gate, designated leader, quiet, reset, control plane log 1.0"}
+{"type":"phase","phase":"warming_up","at":"2026-12-03T03:20:00.000Z","message":"loadgen start --mode demo --seconds 420; arm; 6 non-stale evaluations"}
+{"type":"run_id","run_id":"r-20261203T032000Z-a4c0"}
+{"type":"milestone","kind":"load_started","at":"2026-12-03T03:20:00.000Z"}
+{"type":"phase","phase":"fault_armed","at":"2026-12-03T03:20:30.000Z","message":"6 non-stale evaluations since the arm; waiting for docs/evidence/demo/a2/inject, up to 180 s"}
+{"type":"milestone","kind":"fault_ready","at":"2026-12-03T03:20:30.000Z"}
+{"type":"phase","phase":"observing","at":"2026-12-03T03:20:35.000Z","message":"issuer on patroni-1; Fe 5 ms for 120 s; window 83.041 s from netem-seen"}
+{"type":"milestone","kind":"fault_pressed","at":"2026-12-03T03:20:35.000Z"}
+{"type":"injection","at":"2026-12-03T03:20:41.000Z"}
+{"type":"phase","phase":"reporting","at":"2026-12-03T03:22:04.041Z","message":"window closed; stopping the load; reading the evidence"}
+{"type":"milestone","kind":"window_closed","at":"2026-12-03T03:22:04.041Z"}
+{"type":"milestone","kind":"load_stopped","at":"2026-12-03T03:22:04.041Z"}
+{"type":"report","report":{"run_id":"r-20261203T032000Z-a4c0","arm":"reactive","scenario":"slow-recovers","theta":null,"outcome":"no_failover","injected_at":"2026-12-03T03:20:41.000Z","window_s":83.041,"failed_transfers":0,"first_failed_at":null,"first_ack_after_promotion_at":null,"mttr_estimate_s":null,"promoted_member":null,"basis":"live_estimate"}}
+{"type":"phase","phase":"resetting","at":"2026-12-03T03:22:10.041Z","message":"killed member back, switchback to patroni-1, 60 s of quiet"}

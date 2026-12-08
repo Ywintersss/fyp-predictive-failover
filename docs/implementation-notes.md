@@ -1037,6 +1037,38 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
   - delete: delete_rc 0, gone on the first read (0.31 s wall after delete_before), qdisc `noqueue`, DELETE: CLEAN. check: 0 NetworkChaos, exit 0. Afterwards sch_netem is `Live` in /proc/modules (autoloaded by the injection; one extra read-only kernel-check).
   - Evidence (git-ignored, on disk): `docs/evidence/p6/p6kind-delay-5ms-20261128t124000z{.yaml,-apply.txt,-delete.txt}`. Nothing else changed on `fyp`.
 
+## 2026-12-08 · DEMO-A2 · build
+
+- Load Generator 0.3.0 on contract `contract-v0.4.0` (`9ab12cb`), branch `demo/a2` (`c9458d5`, `324e9a2`); stop report `docs/checkpoints/demo-a2.md`.
+- `mode` (D368): `StartRequest`, `RunParams`, the manifest (default evaluation, so 0.2.0 manifests still load; `schema_version` 1) and `Controller.status()`; L1 null while idle. `loadgen start --mode demo|evaluation`. An evaluation run's outputs differ from 0.2.0 only by the new field (before/after diff in the stop report). `/healthz` adds `version` from package metadata.
+- Live feed (D372): `GET /api/loadgen/live?after_s=`, any client, 404 `DEMO_NOT_RUNNING` in the contract envelope unless a demo run is active. Only demo runs keep `LiveState` (`loadgen/live.py`): per-second buckets keyed by `(done_mono_ns - schedule_start_mono_ns) // 1e9` and a `deque(maxlen=20)`; closed seconds only, zero-filled; `totals.t_s` -1 until the first second closes. Single event loop, synchronous reads, no lock.
+- `loadgen summary --run --from --promotion`: copies (does not import) `outcome.py`'s window count, `metrics.first_failed_transfer`, `fault_timing.compute`'s end point and MTTR, and `issue_time.Placer.locate`'s near placement with the anchor fallback; adds `placement` and `placement_gap_ms`. Parity on 038d (781, 19.276938258 s) and a87c (124, 3.084783233 s): exact (test skips unless `FYP_EVIDENCE`).
+- Copied on purpose: `first_failed_transfer` keeps `CancelledAtRunEnd` while the window count drops it, so a run with only a run-end cancellation gives a negative MTTR estimate. The live feed counts every non-ack as failed.
+- Tests 37 -> 58 passed, 2 skipped (60 with evidence). ruff 0.17.6: no new findings; pre-existing 5 lint findings and 6 unformatted files at length 120 left alone. Value-file pins stay at 0.2.0 until the CI build.
+
+## 2026-12-08 · DEMO-A4 · build
+
+- `infra/scripts/experiment/demo-run.sh` (`9ada8e4`, `33004ad`): one demo console run (plan 5.3, 6), with the six leaf scripts only. It is in `eks-run.sh` ALLOWED, with a header line. stdout carries only the 5.3 JSON lines, through fd 3. Exit codes: 0 completed, 1 error, 2 gate, 3 aborted. The trap never thaws and deletes only `data/demo-delay-*`.
+- User answers 1-8 (7 Dec) are applied as stated:
+  - the run ID is the Load Generator's;
+  - `FYP_CLUSTER=kind|eks` is required in incluster mode;
+  - the issuer starts just before the apply, with `--timeout 60`;
+  - act from `cp-ctl.sh fetch` at wall_ns;
+  - `EV_DIR_NAME=demo/<folder>`;
+  - experiment/lib/scenario.py;
+  - the quiet state is `<dir>/demo-run.state`, seeded from the newest sibling;
+  - non-stale evaluations exclude skip_stale and action_result (loop.py:77/123/140, D312).
+- Deviations, listed in the stop report section 3:
+  - `fault_ready` comes with the `fault_armed` phase;
+  - two promotion milestones, live and history;
+  - a drain wait before `loadgen summary` (A2's report 4.1);
+  - SIGPIPE ignored;
+  - background leaf calls are waited for, not killed.
+- Tests: `infra/scripts/tests/demo-run/run.sh` (`0ad0fc2`) gives 72 PASS offline, and 74 with FYP_EVIDENCE. The act time on a87c and 90b8 equals the near-placed act to 0.000 ms. Every other suite has the same exit code and PASS count before and after.
+- A2 is not merged (main `a3f3f1e`). The tests were not rerun against merged A2. The CLI was checked by reading `demo/a2` `aa4ecc4`.
+- Expected delay from fault_pressed to injection on EKS is about 8.5-11 s: issuer start 6.1-6.5 s plus apply to netem-seen 1.9-4.5 s.
+- Stop report: `docs/checkpoints/demo-a4.md`.
+
 ## 2026-12-08 · DEMO-A5 · part 1
 
 - Experiment Control API in `infra/demo/` (uv, Python 3.13, `fyp-demo-control` 0.1.0): contract `contract-v0.4.0`, starlette 1.7.0, httpx2 2.13.1, uvicorn 0.54.0 (loadgen's pins); dev pytest 9.1.1, ruff 0.17.6. No dependency log in this repository; reasons are in `pyproject.toml`.
@@ -1045,6 +1077,18 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - Runner: folder `docs/evidence/demo/<UTC stamp>-<4 hex>/`, `demo-run.sh` in its own process group, stdout parsed per plan 5.3, stderr to `demo-run.log`, abort SIGTERM to the group, never SIGKILL; exit not 0 or 2 runs one recovery check before idle (answer 5).
 - Recovery: `netchaos.sh check`, `freeze-kill.sh --check patroni-0..2`, `cp-ctl.sh status`, L1 over HTTP, concurrently; blocked "Startup check in progress" until the first round ends (answer 6); every 30 s while blocked. eks mode: 21 AWS CLI calls a round (10 from `lab_guard` in 5 `eks-run.sh` calls, 11 `aws eks get-token`).
 - Tests: 50 passed (fake demo-run.sh, fake A3 scripts, fake kubectl and kind, httpx2 MockTransport); ruff clean. Stop report `docs/checkpoints/demo-a5.md` (Part 1).
+
+## 2026-12-08 · DEMO-A4 · review follow-up
+
+- Review of demo-a4.md accepted. Follow-up code is in `92b0773` (demo-a4/5), and the report is Section 13 of `docs/checkpoints/demo-a4.md`. `demo/a4` was fast-forwarded to main `5b820a3` first.
+- F1: the failure milestones are sent only when `mttr_estimate_s` is >= 0. Otherwise the report has mttr null, and first_failed_at only when transfers failed (A2's report 3 item 3).
+- F2: an early TERM/INT trap at lines 123-124, before the first possible fd-3 write (line 131).
+- F3: A5's parser rules are confirmed and enforced by `check_out.py`.
+- F4: inject is checked once more at the deadline.
+- F5: one full run with incluster and FYP_CLUSTER=kind.
+- F6: golden stdout for six cases is compared on every run. The golden cases start with no sibling quiet state, because a seeded state mixes in the real monotonic clock.
+- The Control API is package A5, not A3. The fix is stated in Section 13; Sections 4 and 11 are unchanged.
+- tests/demo-run: 83 PASS offline and 85 with FYP_EVIDENCE (was 72 and 74). eks-run passes. shellcheck is clean.
 
 ## 2026-12-08 · DEMO-A5 · part 2
 

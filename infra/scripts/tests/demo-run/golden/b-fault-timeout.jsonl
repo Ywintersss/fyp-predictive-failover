@@ -1,0 +1,8 @@
+{"type":"phase","phase":"preparing","at":"2026-12-03T03:20:00.000Z","message":"gate, designated leader, quiet, reset, control plane log 1.0"}
+{"type":"phase","phase":"warming_up","at":"2026-12-03T03:20:00.000Z","message":"loadgen start --mode demo --seconds 420; arm; 6 non-stale evaluations"}
+{"type":"run_id","run_id":"r-20261203T032000Z-a4c0"}
+{"type":"milestone","kind":"load_started","at":"2026-12-03T03:20:00.000Z"}
+{"type":"phase","phase":"fault_armed","at":"2026-12-03T03:20:30.000Z","message":"6 non-stale evaluations since the arm; waiting for docs/evidence/demo/b1/inject, up to 30 s"}
+{"type":"milestone","kind":"fault_ready","at":"2026-12-03T03:20:30.000Z"}
+{"type":"phase","phase":"resetting","at":"2026-12-03T03:21:00.000Z","message":"aborted: Inject fault not pressed within 30 s"}
+{"type":"milestone","kind":"load_stopped","at":"2026-12-03T03:21:00.000Z"}

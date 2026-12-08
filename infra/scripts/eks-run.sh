@@ -20,9 +20,10 @@
 #             candidate-summary.sh link-probe.sh cp-ctl.sh
 #             create-exporter-secret.sh netchaos.sh
 #             experiment/scenario-run.sh (P7 brief Section 6 item 3)
+#             experiment/demo-run.sh (demo console plan Section 6 rule 5)
 set -euo pipefail
 
-ALLOWED="loadgen-run.sh pre-run-gate.sh gate-snapshot.sh routing-check.sh switchover.sh db-reset.sh wallet-check.sh node-clock-check.sh prom-export.sh patroni-config.sh freeze-kill.sh candidate-summary.sh link-probe.sh cp-ctl.sh create-exporter-secret.sh netchaos.sh experiment/scenario-run.sh"
+ALLOWED="loadgen-run.sh pre-run-gate.sh gate-snapshot.sh routing-check.sh switchover.sh db-reset.sh wallet-check.sh node-clock-check.sh prom-export.sh patroni-config.sh freeze-kill.sh candidate-summary.sh link-probe.sh cp-ctl.sh create-exporter-secret.sh netchaos.sh experiment/scenario-run.sh experiment/demo-run.sh"
 
 usage() { printf 'usage: %s <script> [args...]\n  <script>: %s\n' "$0" "${ALLOWED}" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage

@@ -254,7 +254,7 @@ jobs:
             # The four values the brief fixes (A2), plus the contract version and ok.
             if ! jq -e '.ok == true
                         and (.python | startswith("3.13."))
-                        and .wallet_contract == "0.3.0"
+                        and .wallet_contract == "0.4.0"
                         and .seed_account_1 == "b26e716d-611b-5249-80e3-ef020da47b16"
                         and .starlette == "1.7.0"
                         and .uvloop_importable == false' <<< "$report" > /dev/null; then
