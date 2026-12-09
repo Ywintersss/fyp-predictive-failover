@@ -1114,3 +1114,13 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - Version tag updated: `fyp/wallet-services:0.2.2-a0f3b25`, index `sha256:1b2b17d5bf4643b292dd2875f44ef84204ae281d501bb4fb1e3f180b1817a7f0` (amd64 + arm64). Pinned in `values-local.yaml` (`597a0e9`); copied to `values-eks.yaml` and `Chart.yaml` appVersion (`147df61`). `check-eks-values.sh` PASS.
 - Rolled out on `fyp` only (`helm upgrade`, release wallet revision 2), straight from 0.2.0-256e24e, so the 0.2.1 changes came in too. db-init changed nothing; all four Deployments Ready. Checks: no-match `q` gives an empty page, `q=seed account` gives only "Seed account ..." names, empty `q` gives 422, the Query Service reports `db_role` replica. EKS not touched. Rollback: `helm rollback wallet 1 -n wallet` and revert both commits.
 - Outdated in the Demo Console Phase Plan (v1.4): Section 3 says the wallet services image `0.2.0-256e24e` stays deployed, and Section 4.5 item 5 says the services pin is 0.4.0 and version 0.2.1 (built, not deployed). Both are now superseded by contract 0.5.0 and services 0.2.2 deployed on kind; the plan needs a revision.
+
+## 2026-12-09 · DEMO-I1 · integration on kind
+
+- Load Generator upgraded to 0.3.0-5b820a3 on kind (release revision 2; running digest = pin); demo-control 0.1.0-cdd5304 installed with bootstrap-local.sh step 14's commands; self-check ok; `rbac-check-demo.sh kind` PASS (76 rows).
+- Recovery check: a staged NetworkChaos and a running evaluation probe each blocked after a restart and cleared (14.3 s and 13.7 s). Freeze probe: the wallet froze for the evaluation run and unfroze after it; not for demo runs; the demo-run banner showed on /status.
+- Four demo runs through Vercel and the tunnel, each completed with a valid DemoReport: slow-recovers reactive no_failover (twice), slow-recovers proactive false_failover (109 failed, MTTR 3.036 s), slow-then-crash proactive failover (111, 3.065 s), slow-then-crash reactive failover (816, 19.427 s). No ignored stdout line. Act milestone equal to its control-plane.jsonl line (+0.000 ms). Fault press to injection 0.8 to 1.1 s; drain under 0.5 s; Start to idle 211 to 282 s.
+- Abort in preparing, fault_armed, warming_up, observing before and after the freeze; fault timeout at fault_ready + 180.15 s; double Start 202/409; lockout 401 x5 then 429 for 60 s; lost contact with 0 replicas. Clean state after each.
+- OQ91: Vercel rewrites median about 100 ms, JSON, x-vercel-cache MISS on every answer, no challenge page.
+- On kind the node's wall clock gains 6 to 8 % on CLOCK_MONOTONIC, so live bars sit 2 to 8 s left of their markers; not seen on EKS.
+- 13 run folders in the i1 worktree's docs/evidence/demo/ (git-ignored). Stop report `docs/checkpoints/demo-i1.md`; kind lock released.
