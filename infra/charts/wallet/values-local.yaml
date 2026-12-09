@@ -6,9 +6,9 @@
 
 services:
   image:
-    # public.ecr.aws/i6w7o2q3/fyp/wallet-services:0.2.0-256e24e, index lists linux/amd64 + linux/arm64.
-    # Checked with `docker buildx imagetools inspect` on 14 Nov 2026.
-    digest: sha256:80f575a8ac253d14fe970ac21e8e274c9ec0a44add6357b991dd234234a6dee2
+    # public.ecr.aws/i6w7o2q3/fyp/wallet-services:0.2.2-a0f3b25, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 9 Dec 2026.
+    digest: sha256:1b2b17d5bf4643b292dd2875f44ef84204ae281d501bb4fb1e3f180b1817a7f0
 
 # Patroni on kind has two streaming replicas (patroni-0..2, D64).
 dbReset:
