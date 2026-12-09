@@ -11,8 +11,8 @@
 
 services:
   image:
-    # Same as values-local.yaml services.image.digest (wallet-services:0.2.0-256e24e index).
-    digest: sha256:80f575a8ac253d14fe970ac21e8e274c9ec0a44add6357b991dd234234a6dee2
+    # Same as values-local.yaml services.image.digest (wallet-services:0.2.2-a0f3b25 index).
+    digest: sha256:1b2b17d5bf4643b292dd2875f44ef84204ae281d501bb4fb1e3f180b1817a7f0
 
 # Streaming replicas db-reset waits for: Patroni has two on EKS as on kind.
 dbReset:
