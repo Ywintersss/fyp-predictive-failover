@@ -1107,3 +1107,10 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - Seam test `tests/test_seam_demo_run.py` (P11): A4's six golden files, each line by line through the parser (none refused, phases as listed) and end to end through Start with the case's exit code (no ignored line, milestones, t_inj_s from the file's own times, DemoReport, end reason). 13 passed; a mutation fails the 3 files it touches.
 - Second local amd64 build with the real demo-run.sh: self-check ok; demo-run.sh and scenario.py byte-identical to the repo; scenario.py imports only the standard library; demo-run.sh refuses in a plain container (not a pod) and without FYP_CLUSTER. Image deleted.
 - infra/demo: 167 passed. Stop report `docs/checkpoints/demo-a5.md` Sections 15 to 17.
+
+## 2026-12-09 · wallet-services 0.2.2 on kind
+
+- The user updated the wallet services so Q1 (`GET /api/query/accounts`) can find accounts by name: an optional `q` (1 to 100 chars) filters on `owner_name`, case-insensitive substring. App repo `a0f3b25`, tag `contract-v0.5.0`; contract 0.4.0 to 0.5.0, services 0.2.1 to 0.2.2. No new migration.
+- Version tag updated: `fyp/wallet-services:0.2.2-a0f3b25`, index `sha256:1b2b17d5bf4643b292dd2875f44ef84204ae281d501bb4fb1e3f180b1817a7f0` (amd64 + arm64). Pinned in `values-local.yaml` (`597a0e9`); copied to `values-eks.yaml` and `Chart.yaml` appVersion (`147df61`). `check-eks-values.sh` PASS.
+- Rolled out on `fyp` only (`helm upgrade`, release wallet revision 2), straight from 0.2.0-256e24e, so the 0.2.1 changes came in too. db-init changed nothing; all four Deployments Ready. Checks: no-match `q` gives an empty page, `q=seed account` gives only "Seed account ..." names, empty `q` gives 422, the Query Service reports `db_role` replica. EKS not touched. Rollback: `helm rollback wallet 1 -n wallet` and revert both commits.
+- Outdated in the Demo Console Phase Plan (v1.4): Section 3 says the wallet services image `0.2.0-256e24e` stays deployed, and Section 4.5 item 5 says the services pin is 0.4.0 and version 0.2.1 (built, not deployed). Both are now superseded by contract 0.5.0 and services 0.2.2 deployed on kind; the plan needs a revision.
