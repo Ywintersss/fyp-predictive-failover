@@ -1107,3 +1107,13 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - Seam test `tests/test_seam_demo_run.py` (P11): A4's six golden files, each line by line through the parser (none refused, phases as listed) and end to end through Start with the case's exit code (no ignored line, milestones, t_inj_s from the file's own times, DemoReport, end reason). 13 passed; a mutation fails the 3 files it touches.
 - Second local amd64 build with the real demo-run.sh: self-check ok; demo-run.sh and scenario.py byte-identical to the repo; scenario.py imports only the standard library; demo-run.sh refuses in a plain container (not a pod) and without FYP_CLUSTER. Image deleted.
 - infra/demo: 167 passed. Stop report `docs/checkpoints/demo-a5.md` Sections 15 to 17.
+
+## 2026-12-09 · DEMO-I1 · integration on kind
+
+- Load Generator upgraded to 0.3.0-5b820a3 on kind (release revision 2; running digest = pin); demo-control 0.1.0-cdd5304 installed with bootstrap-local.sh step 14's commands; self-check ok; `rbac-check-demo.sh kind` PASS (76 rows).
+- Recovery check: a staged NetworkChaos and a running evaluation probe each blocked after a restart and cleared (14.3 s and 13.7 s). Freeze probe: the wallet froze for the evaluation run and unfroze after it; not for demo runs; the demo-run banner showed on /status.
+- Four demo runs through Vercel and the tunnel, each completed with a valid DemoReport: slow-recovers reactive no_failover (twice), slow-recovers proactive false_failover (109 failed, MTTR 3.036 s), slow-then-crash proactive failover (111, 3.065 s), slow-then-crash reactive failover (816, 19.427 s). No ignored stdout line. Act milestone equal to its control-plane.jsonl line (+0.000 ms). Fault press to injection 0.8 to 1.1 s; drain under 0.5 s; Start to idle 211 to 282 s.
+- Abort in preparing, fault_armed, warming_up, observing before and after the freeze; fault timeout at fault_ready + 180.15 s; double Start 202/409; lockout 401 x5 then 429 for 60 s; lost contact with 0 replicas. Clean state after each.
+- OQ91: Vercel rewrites median about 100 ms, JSON, x-vercel-cache MISS on every answer, no challenge page.
+- On kind the node's wall clock gains 6 to 8 % on CLOCK_MONOTONIC, so live bars sit 2 to 8 s left of their markers; not seen on EKS.
+- 13 run folders in the i1 worktree's docs/evidence/demo/ (git-ignored). Stop report `docs/checkpoints/demo-i1.md`; kind lock released.
