@@ -8,8 +8,8 @@
 
 demoControl:
   image:
-    # Same as values-local.yaml demoControl.image.digest (demo-control:0.1.0-cdd5304 index).
-    digest: sha256:9b358db4ba04861767b820dcb07477f37e111585cb70ff5d7f47b0e1de83994b
+    # Same as values-local.yaml demoControl.image.digest (demo-control:0.2.0-af63c75 index).
+    digest: sha256:071ebfcf7ff141c3817d70ca10e3ce2f58d4139ac60084f792af328c19e33898
 
 # FYP_CLUSTER for demo-run.sh: eks-cal-1 from values-eks.yaml (D383).
 cluster: eks

@@ -4,4 +4,4 @@ description: The Experiment Control API (plan 9.2, D365) as a one-replica Deploy
 type: application
 version: 0.1.0
 # Informational only: the digest in the values files decides what actually runs.
-appVersion: "demo-control-0.1.0"
+appVersion: "demo-control-0.2.0"
