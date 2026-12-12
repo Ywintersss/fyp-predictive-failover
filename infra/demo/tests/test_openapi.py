@@ -1,4 +1,4 @@
-"""A5's routes use the contract's models and match the contract's stub routes (contract-v0.4.0)."""
+"""A5's routes use the contract's models and match the contract's stub routes (contract-v0.6.0)."""
 
 import pytest
 from conftest import Harness
@@ -13,6 +13,7 @@ DEMO_PATHS = [
     "/api/demo/auth",
     "/api/demo/runs",
     "/api/demo/runs/current/fault",
+    "/api/demo/runs/current/decision",
     "/api/demo/runs/current/abort",
 ]
 
@@ -39,9 +40,10 @@ def test_components_match_the_contract(ours):
 def test_response_models_are_the_contracts_classes(ours):
     routes = {(r.path, next(iter(r.methods))): r for r in ours.routes if isinstance(r, APIRoute)}
     for path in ("/api/demo/status", "/api/demo/runs", "/api/demo/runs/current/fault",
-                 "/api/demo/runs/current/abort"):
+                 "/api/demo/runs/current/decision", "/api/demo/runs/current/abort"):
         method = "GET" if path.endswith("status") else "POST"
         assert routes[(path, method)].response_model is DemoStatus
     assert routes[("/api/demo/live", "GET")].response_model is LiveFeed
-    for path in ("/api/demo/runs", "/api/demo/runs/current/fault", "/api/demo/runs/current/abort"):
+    for path in ("/api/demo/runs", "/api/demo/runs/current/fault", "/api/demo/runs/current/decision",
+                 "/api/demo/runs/current/abort"):
         assert routes[(path, "POST")].status_code == 202

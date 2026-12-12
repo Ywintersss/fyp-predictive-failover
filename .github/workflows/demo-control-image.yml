@@ -295,7 +295,7 @@ jobs:
             # ~/.kube/config, writable HOME and TMPDIR.
             if ! jq -e '.ok == true
                         and (.python | startswith("3.13."))
-                        and .wallet_contract == "0.4.0"
+                        and .wallet_contract == "0.6.0"
                         and .kubectl == "v1.36.4"
                         and .uid == 10001
                         and .files_missing == []

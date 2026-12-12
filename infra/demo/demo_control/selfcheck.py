@@ -1,7 +1,7 @@
 """`demo-control self-check`: what the image must hold (plan 9.1; rulings P4, P5, P9, item 6).
 
 Prints one JSON object and exits 0 only when every check passes. CI runs it on
-both platforms and also requires wallet_contract == "0.4.0".
+both platforms and also requires wallet_contract == "0.6.0".
 
 REQUIRED_FILES is the one list of repository files the image copies under
 FYP_REPO_ROOT: A3's (demo-a3.md 4.1) and A4's (demo-a4.md Section 5). The

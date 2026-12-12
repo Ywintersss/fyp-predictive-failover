@@ -1,7 +1,7 @@
 """The routes (plan 5.2), with the contract's models and its standard error envelope.
 
 The decorators copy the contract's stub routes (wallet_contract/app.py,
-contract-v0.4.0), so this API's openapi.json describes the demo routes exactly
+contract-v0.6.0), so this API's openapi.json describes the demo routes exactly
 as the contract does; tests/test_openapi.py checks it path by path.
 """
 
@@ -14,7 +14,7 @@ from fastapi import FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from wallet_contract.errors import ErrorCode, make_error
-from wallet_contract.models.demo import DemoStartRequest, DemoStatus
+from wallet_contract.models.demo import DemoDecisionRequest, DemoStartRequest, DemoStatus
 from wallet_contract.models.live import LiveFeed
 from wallet_contract.responses import error_responses
 
@@ -49,7 +49,7 @@ def create_app(
         async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             yield
 
-    app = FastAPI(title="Experiment Control API", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Experiment Control API", version="0.2.0", lifespan=lifespan)
     app.state.ctl = ctl
     app.state.guard = guard
 
@@ -149,6 +149,20 @@ def create_app(
     )
     async def demo_fault(x_demo_key: DemoKey) -> JSONResponse:
         return await act(x_demo_key, ctl.fault)
+
+    @app.post(
+        "/api/demo/runs/current/decision",
+        status_code=202,
+        response_model=DemoStatus,
+        description=(
+            "Approves or declines the recommend arm's pending recommendation (D608, D609). Works once, "
+            "only while a recommendation is pending and before its deadline; else 409 DEMO_WRONG_PHASE."
+        ),
+        responses=error_responses({**_KEYED_ERRORS, 409: [E.DEMO_WRONG_PHASE]}),
+        tags=["demo"],
+    )
+    async def demo_decision(body: DemoDecisionRequest, x_demo_key: DemoKey) -> JSONResponse:
+        return await act(x_demo_key, lambda: ctl.decide(body.decision))
 
     @app.post(
         "/api/demo/runs/current/abort",

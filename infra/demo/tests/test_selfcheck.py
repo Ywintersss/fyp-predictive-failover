@@ -54,7 +54,7 @@ def test_all_present_passes(tree: dict[str, str]) -> None:
     assert rep["files_missing"] == []
     assert rep["files_checked"] == len(REQUIRED_FILES)
     assert rep["kubectl"] == "v1.36.4"
-    assert rep["wallet_contract"] == "0.4.0"
+    assert rep["wallet_contract"] == "0.6.0"
     assert rep["date_ns_digits"] is True
     assert rep["fyp_image_rev"] == "0123abc"
     assert rep["home_kube_config"] is False

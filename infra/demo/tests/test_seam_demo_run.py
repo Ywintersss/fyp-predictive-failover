@@ -8,7 +8,8 @@ read here only. Each file is checked twice:
      file as the child's stdout, then exiting with the case's exit code (A4's
      report: 0 completed, 3 aborted). Then: no line ignored, the milestones as
      listed, t_inj_s = milestone.at - injection.at from the file's own times,
-     the report validated as DemoReport (or absent), and the end reason.
+     the last recommendation line's object in X1 (R1), the report validated as
+     DemoReport (or absent), and the end reason.
 """
 
 import json
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from conftest import Harness, write_plan
-from wallet_contract.models.demo import DemoReport
+from wallet_contract.models.demo import DemoReport, Recommendation
 
 from demo_control.runner import Controller, parse_at
 
@@ -50,6 +51,56 @@ CASES = {
         {"load_started", "fault_ready", "fault_pressed", "fault_injected", "load_stopped", "primary_frozen"},
         False, "aborted", "a NetworkChaos remains (see netchaos-check-final.txt)"),
 }
+# R1: the recommend arm. ALWAYS are the kinds of every run that reaches its report.
+ALWAYS = {"load_started", "fault_ready", "fault_pressed", "fault_injected", "window_closed", "load_stopped"}
+MOVED = {"promotion", "first_failed_write", "first_ack_after_promotion"}
+BACK = "killed member back, switchback to patroni-0, 60 s of quiet"
+ABORTED = ("preparing", "warming_up", "fault_armed", "observing", "resetting")
+CASES |= {
+    "recommend-approve": (0, "recommend", FULL, ALWAYS | MOVED | {"recommended", "act", "primary_frozen"},
+                          True, "completed", BACK),
+    "recommend-approve-slow-recovers": (0, "recommend", FULL, ALWAYS | MOVED | {"recommended", "act"},
+                                        True, "completed", BACK),
+    "recommend-decline": (0, "recommend", FULL, ALWAYS | {"recommended"}, True, "completed", BACK),
+    "recommend-expired": (0, "recommend", FULL, ALWAYS | MOVED | {"recommended", "primary_frozen"},
+                          True, "completed", BACK),
+    "recommend-too-late": (0, "recommend", FULL, ALWAYS | MOVED | {"recommended", "primary_frozen"},
+                           True, "completed", BACK),
+    "recommend-none": (0, "recommend", FULL, ALWAYS, True, "completed", BACK),
+    "recommend-switchover-failed": (0, "recommend", FULL, ALWAYS | MOVED | {"recommended", "act", "primary_frozen"},
+                                    True, "completed", BACK),
+    "recommend-leader-moved": (0, "recommend", FULL, ALWAYS | MOVED | {"recommended"}, True, "completed", BACK),
+    "recommend-abort-pending": (
+        3, "recommend", ABORTED, (ALWAYS - {"window_closed"}) | {"recommended", "primary_frozen"},
+        False, "aborted", "aborted: SIGTERM in phase observing"),
+    "recommend-abort-switching": (
+        3, "recommend", ABORTED, (ALWAYS - {"window_closed"}) | {"recommended", "act", "promotion", "primary_frozen"},
+        False, "aborted", "aborted: SIGTERM in phase observing"),
+}
+# The states each file sends, in order, as state or state:switchover.
+STATES = {
+    "recommend-approve": ["pending", "approved", "approved:ok"],
+    "recommend-approve-slow-recovers": ["pending", "approved", "approved:ok"],
+    "recommend-decline": ["pending", "declined"],
+    "recommend-expired": ["pending", "expired"],
+    "recommend-too-late": ["too_late"],
+    "recommend-none": [],
+    "recommend-switchover-failed": ["pending", "approved", "approved:failed"],
+    "recommend-leader-moved": ["pending", "approved", "approved:failed"],
+    "recommend-abort-pending": ["pending", "expired"],
+    "recommend-abort-switching": ["pending", "approved", "approved:ok"],
+}
+
+
+def recommendations(name: str) -> list[Recommendation]:
+    objs = [json.loads(ln) for ln in lines_of(name)]
+    return [Recommendation.model_validate(o["recommendation"]) for o in objs if o["type"] == "recommendation"]
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_recommendation_lines_are_the_contracts(name: str) -> None:
+    recs = recommendations(name)
+    assert [r.state + (f":{r.switchover}" if r.switchover else "") for r in recs] == STATES.get(name, [])
 
 
 def test_the_table_covers_every_golden_file() -> None:
@@ -120,6 +171,12 @@ def test_end_to_end_through_start(name: str, tmp_path: Path, run_async, monkeypa
     assert s["end_reason"] == end_reason
     assert s["run_id"] == run_id
     assert s["message"] == last_message
+    recs = recommendations(name)
+    last = recs[-1].model_dump(mode="json") if recs else None
+    assert s["recommendation"] == last
+    assert s["theta"] == (None if arm == "reactive" else 0.25)
+    if has_report:
+        assert s["report"]["recommendation"] == last
 
     got = {m["kind"]: m for m in s["milestones"]}
     assert set(got) == kinds

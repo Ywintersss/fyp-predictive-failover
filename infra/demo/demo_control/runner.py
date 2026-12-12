@@ -7,7 +7,8 @@ round). During a run it is whatever demo-run.sh last reported.
 demo-run.sh speaks one JSON object per line on stdout (plan 5.3 item 1):
   run_id, phase, milestone (a repeated kind replaces the earlier one),
   injection (the netem-seen stamp: records fault_injected and anchors every
-  t_inj_s, milestones already held included), report, error.
+  t_inj_s, milestones already held included), recommendation (the recommend
+  arm's current one, whole, at every state change), report, error.
 A line that is not one of these is logged, written to the run's log file, and
 skipped. Stderr goes to <run_dir>/demo-run.log.
 
@@ -36,7 +37,7 @@ from typing import IO, Any, get_args
 
 import httpx2
 from wallet_contract.errors import ErrorCode
-from wallet_contract.models.demo import DemoPhase, DemoReport, DemoStatus, Milestone, MilestoneKind
+from wallet_contract.models.demo import DemoPhase, DemoReport, DemoStatus, Milestone, MilestoneKind, Recommendation
 
 from demo_control.live import LiveCache
 from demo_control.recovery import RecoveryCheck
@@ -44,10 +45,14 @@ from demo_control.settings import FAULT_TIMEOUT_S, Settings
 
 log = logging.getLogger("demo_control.runner")
 
-ARMS = ("reactive", "proactive")
+ARMS = ("reactive", "proactive", "recommend")
 SCENARIOS = ("slow-then-crash", "slow-recovers")
 # Plan 5.2 rule 2: the server decides the threshold from the arm.
-THETA = {"proactive": 0.25, "reactive": None}
+THETA = {"proactive": 0.25, "recommend": 0.25, "reactive": None}
+DECISION_MESSAGE = {
+    "approve": "Approval sent; the switchover starts in a moment.",
+    "decline": "Decline sent.",
+}
 RUN_PHASES: tuple[str, ...] = ("preparing", "warming_up", "fault_armed", "observing", "reporting", "resetting")
 LIVE_PHASES = ("warming_up", "fault_armed", "observing", "reporting")
 MILESTONE_KINDS: tuple[str, ...] = get_args(MilestoneKind)
@@ -122,6 +127,7 @@ class Controller:
         self.injection: datetime | None = None
         self.fault_pressed = False
         self.fault_deadline: datetime | None = None
+        self.recommendation: Recommendation | None = None
         self.end_reason: str | None = None
         self.message: str | None = None
         self.exit_code: int | None = None
@@ -163,6 +169,7 @@ class Controller:
             message=msg,
             report=self.report,
             checked_at=self.now(),
+            recommendation=self.recommendation,
         )
 
     def live_view(self, after_s: int | None):
@@ -259,6 +266,32 @@ class Controller:
         log.info("inject file created for run %s", self.run_id)
         return self.status()
 
+    async def decide(self, decision: str) -> DemoStatus:
+        """The recommend arm's one decision, through <run_dir>/decision (D609; R1 ruling 10)."""
+        def refused(message: str) -> DemoError:
+            return DemoError(ErrorCode.DEMO_WRONG_PHASE, 409, message)
+
+        rec, proc = self.recommendation, self.proc
+        running = self.busy and proc is not None and proc.returncode is None
+        if not running or rec is None or self.run_dir is None:
+            raise refused("No recommendation is waiting for a decision.")
+        path = self.run_dir / "decision"
+        # Before the state: demo-run.sh takes the file within 0.2 s, so a second
+        # press usually finds the state already decided.
+        if path.exists():
+            raise refused("A decision was already sent.")
+        if rec.state != "pending" or rec.deadline is None or self.now() >= rec.deadline:
+            raise refused("The decision window is closed.")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            raise refused("A decision was already sent.") from None
+        with os.fdopen(fd, "w") as fh:
+            fh.write(f"{decision}\n")
+        log.info("decision file created for run %s: %s", self.run_id, decision)
+        self.message = DECISION_MESSAGE[decision]
+        return self.status()
+
     async def abort(self) -> DemoStatus:
         proc = self.proc
         running = self.busy and proc is not None and proc.returncode is None
@@ -277,7 +310,7 @@ class Controller:
             logfh.flush()
 
     def handle_line(self, raw: str, logfh: IO[bytes] | None = None) -> bool:
-        """Apply one stdout line. False (and a note in the log) when it is not one of the six types."""
+        """Apply one stdout line. False (and a note in the log) when it is not one of the seven types."""
         line = raw.strip()
         if not line:
             return True
@@ -327,6 +360,12 @@ class Controller:
             self.injection = at
             self.milestones["fault_injected"] = at
             return True
+        if kind == "recommendation":
+            try:
+                self.recommendation = Recommendation.model_validate(obj.get("recommendation"))
+            except ValueError:
+                return False
+            return True
         if kind == "report":
             try:
                 self.report = DemoReport.model_validate(obj.get("report"))
@@ -366,6 +405,10 @@ class Controller:
             with contextlib.suppress(asyncio.CancelledError):
                 await live
         self.exit_code = rc
+        if self.recommendation is not None and self.recommendation.state == "pending":
+            # Only a script that died leaves one open: nobody can decide it any more.
+            self.recommendation = self.recommendation.model_copy(update={"state": "expired"})
+            self._note(logfh, "the script ended with a pending recommendation: marked expired")
         self.end_reason = EXIT_REASON.get(rc, "error")
         if self.end_reason == "error" and not self.message:
             self.message = f"demo-run.sh ended with exit {rc}" if rc >= 0 else f"demo-run.sh died on signal {-rc}"
