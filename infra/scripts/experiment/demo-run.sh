@@ -5,7 +5,7 @@
 # eks-run.sh. It calls the leaf scripts, never scenario-run.sh or
 # loadgen-run.sh.
 #
-#   demo-run.sh --arm reactive|proactive --scenario slow-then-crash|slow-recovers
+#   demo-run.sh --arm reactive|proactive|recommend --scenario slow-then-crash|slow-recovers
 #               --dir <repo root>/docs/evidence/demo/<folder>
 #               [--designated patroni-N] [--fault-timeout-s 30..180]
 #
@@ -15,7 +15,7 @@
 # is the repository root (the image's /opt/fyp), and is passed to every leaf.
 #
 # stdout carries only JSON lines (plan 5.3 item 1), one per line, written at
-# once: run_id, phase, milestone, injection, report, error. Everything else
+# once: run_id, phase, milestone, injection, recommendation, report, error. Everything else
 # goes to stderr; the leaf scripts' outputs go to files in --dir.
 #
 # Steps (plan Section 6):
@@ -26,7 +26,7 @@
 #                1.4 the designated member leads (switchback, then 1.1 to 1.3
 #                again); the target is the leader; 1.6 60 s of quiet;
 #                db-reset.sh; pre-run-gate.sh; cp-ctl.sh config for the arm
-#                (proactive act 0.25, reactive log 1.0). The designated member
+#                (proactive act 0.25, reactive log 1.0, recommend log 0.25). The designated member
 #                is the Patroni pod on the us-east-1b node on eks, patroni-0 on
 #                kind; --designated overrides. Any failure here: exit 2.
 #   warming_up   loadgen start --mode demo --seconds 420 with the scenario
@@ -53,7 +53,22 @@
 #   resetting    a killed member streams again; switchback to the designated
 #                member; 60 s of quiet; exit 0.
 #
-# Abort (SIGTERM or SIGINT, or the fault timeout): stop the load, delete the
+# The recommend arm (D608 to D611). The control plane only logs, at 0.25. In
+# observing, its latest evaluation is read once a second (cp-ctl.sh status, in
+# the background); the first one at or after the injection with decision
+# would_act raises one recommendation (milestone recommended, at its wall_ns).
+# Seen before injection + 35 s it is offered until min(offered + 15 s,
+# injection + 35 s); later it is too_late. The API writes approve or decline to
+# <dir>/decision, polled every 0.2 s and read once more at the deadline + 0.3 s;
+# no file by then: expired, nothing done. approve runs switchover.sh in the
+# background under timeout 60, so in its own process group: the API's SIGTERM
+# to this group does not reach it. Act is the switchover's own issue time.
+# A failed switchover never changes the exit code. The report waits for a
+# running switchover, then carries the final recommendation (or null).
+#
+# Abort (SIGTERM or SIGINT, or the fault timeout): send a pending
+# recommendation as expired and wait for a running approved switchover, then
+# stop the load, delete the
 # NetworkChaos (this run's, then any other demo-delay-* in data; any other
 # NetworkChaos is reported and left alone), disarm and config log 1.0, then
 # the issuer: freeze-kill.sh cannot cancel a watcher, so the issuer starts
@@ -82,6 +97,9 @@ ISSUER_END_WAIT_S=120        # after the kill is due: the issuer's exit_code
 REJOIN_WAIT_S=150            # a killed member back to streaming
 DRAIN_WAIT_S=60              # after loadgen stop: the run idle, its acks on disk (A2: drain up to 45 s)
 DESIGNATED_ZONE="us-east-1b" # correction 49.1.3
+REC_WINDOW_S=15              # D609: the decision window
+REC_LIMIT_S=35               # D609: no offer, and no open window, from injection + this
+SWITCH_CAP_S=60              # an approved switchover.sh is ended after this
 T=20
 # The run ID pattern of cp-ctl.sh:41 (the contract's, events.py:40).
 RUN_ID_RE='^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$'
@@ -105,10 +123,13 @@ emit()   { printf '%s\n' "$1" >&3 2>/dev/null || true; }
 emit_phase()     { PHASE="$1"; log "phase ${1}: ${2:-}"; emit "$(jq -cn --arg p "$1" --arg at "$(iso_ms "$(now_ns)")" --arg m "${2:-}" '{type: "phase", phase: $p, at: $at, message: $m}')"; }
 emit_milestone() { log "milestone ${1} at ${2}"; emit "$(jq -cn --arg k "$1" --arg at "$2" '{type: "milestone", kind: $k, at: $at}')"; }
 emit_error()     { log "ERROR: $*"; emit "$(jq -cn --arg m "$*" '{type: "error", message: $m}')"; }
-usage_error()    { emit_error "usage: $* (demo-run.sh --arm reactive|proactive --scenario slow-then-crash|slow-recovers --dir <repo>/docs/evidence/demo/<folder> [--designated patroni-N] [--fault-timeout-s 30..180])"; exit 1; }
+usage_error()    { emit_error "usage: $* (demo-run.sh --arm reactive|proactive|recommend --scenario slow-then-crash|slow-recovers --dir <repo>/docs/evidence/demo/<folder> [--designated patroni-N] [--fault-timeout-s 30..180])"; exit 1; }
 
 # x OUT script args...: a leaf script with stdout and stderr to <dir>/OUT.
 x() { local out="$1"; shift; log "+ ${*} > ${out}"; "${SCRIPTS}/$1" "${@:2}" > "${DIR}/${out}" 2>&1; }
+# xg: as x, but only for `xg ... &`: under timeout, in a process group of its
+# own, with the JSON channel closed.
+xg() { local out="$1"; shift; log "+ ${*} > ${out} (background, at most ${SWITCH_CAP_S} s)"; exec timeout -k 5 "${SWITCH_CAP_S}" "${SCRIPTS}/$1" "${@:2}" > "${DIR}/${out}" 2>&1 3>&-; }
 k() { timeout "${T}" kubectl "$@"; }
 kv() { [[ -f "$2" ]] || return 0; sed -n "s/^$1=//p" "$2" | tail -n 1; }
 # zzz s: sleep that a trapped signal interrupts at once.
@@ -140,7 +161,8 @@ done
 case "${ARM}" in
   reactive)  MODE=log; THETA=1.0;  THETA_JSON=null ;;
   proactive) MODE=act; THETA=0.25; THETA_JSON=0.25 ;;
-  *) usage_error "--arm must be reactive or proactive" ;;
+  recommend) MODE=log; THETA=0.25; THETA_JSON=0.25 ;;
+  *) usage_error "--arm must be reactive or proactive, or recommend" ;;
 esac
 case "${SCEN}" in slow-then-crash|slow-recovers) ;; *) usage_error "--scenario must be slow-then-crash or slow-recovers" ;; esac
 [[ -z "${DESIGNATED}" || " ${MEMBERS} " == *" ${DESIGNATED} "* ]] || usage_error "--designated must be one of ${MEMBERS}"
@@ -164,6 +186,7 @@ FOLDER="${DIR##*/}"
   || usage_error "--dir must be a folder directly under ${DEMO_ROOT}/"
 [[ "${FOLDER}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || usage_error "--dir's folder name '${FOLDER}' has characters outside A-Z a-z 0-9 . _ -"
 [[ ! -e "${DIR}/inject" ]] || usage_error "${DIR}/inject exists before the run: use a fresh folder"
+[[ ! -e "${DIR}/decision" ]] || usage_error "${DIR}/decision exists before the run: use a fresh folder"
 export EV_TAG=demo EV_DIR_NAME="demo/${FOLDER}"
 
 # ---------------------------------------------------------------- target
@@ -215,6 +238,12 @@ CONFIG_SET=false; LOAD_MAYBE=false; LOAD_STOPPED=false; ARM_MAYBE=false
 ISSUER_KIND=""; ISSUER_LABEL=""; APPLY_MAYBE=false; APPLY_PID=""; RES_PID=""
 NC_NAME=""; NC_DONE=false; INJ_NS=""; KILLED=false; FROZEN_SENT=false; IN_CLEANUP=false
 LOAD_START_NS=""; LOAD_STOP_NS=""; CLEAN_FAILED=false
+PROMO_SEEN=""; PROMO_SEEN_NS=""
+# The recommend arm: REC_STATE is empty until a recommendation is raised, then
+# the contract's state; REC_SW its switchover field.
+REC_STATE=""; REC_RAISED_NS=""; REC_OFFERED_NS=""; REC_DEADLINE_NS=""; REC_DECIDED_NS=""; REC_SCORE=""; REC_SW=""; REC_JSON=null
+EVAL_PID=""; EVAL_SEQ=""; EVAL_READ=false
+SW_TRIED=false; SW_PREV_PID=""; SW_PID=""; SW_START_NS=""; SW_ACT_SENT=false
 
 # The quiet window's state (scenario.py state-set and quiet): this run's file
 # in --dir, seeded from the newest earlier demo run's file (read only).
@@ -256,6 +285,16 @@ cluster_read() {
   return 1
 }
 leader_of() { jq -r '[.members[] | select(.role == "leader") | .name] | if length == 1 then .[0] else "" end' "${WORK}/cluster.json"; }
+# leader_watch: /cluster, the target asked last; promotion the first time
+# another member leads.
+leader_watch() {
+  local l
+  cluster_read "${TARGET}" 3 || return 0
+  l="$(leader_of)"
+  if [[ -z "${PROMO_SEEN}" && -n "${l}" && "${l}" != "${TARGET}" ]]; then
+    PROMO_SEEN="${l}"; PROMO_SEEN_NS="$(now_ns)"; emit_milestone promotion "$(iso_ms "${PROMO_SEEN_NS}")"; log "/cluster: ${l} leads"
+  fi
+}
 healthy() { # three members, two streaming, no scheduled switchover
   [[ "$(jq '.members | length' "${WORK}/cluster.json")" == 3 && "$(jq '[.members[] | select(.state == "streaming")] | length' "${WORK}/cluster.json")" == 2 \
      && "$(jq -c '.scheduled_switchover // null' "${WORK}/cluster.json")" == null ]]
@@ -309,6 +348,126 @@ act_wall_ns() { # jsonl start_ns stop_ns
   jq -r --argjson a "$2" --argjson b "$3" 'select(.decision == "act" and (.wall_ns | type) == "number" and .wall_ns >= $a and .wall_ns <= $b) | .wall_ns' "$1" 2>/dev/null | head -n 1
 }
 # <<< act line
+
+# ---------------------------------------------------------------- the recommend arm (D608 to D611)
+rec_emit() { # one recommendation line: the contract's Recommendation as it stands now
+  local o=null d=null c=null
+  [[ -z "${REC_OFFERED_NS}" ]] || o="\"$(iso_ms "${REC_OFFERED_NS}")\""
+  [[ -z "${REC_DEADLINE_NS}" ]] || d="\"$(iso_ms "${REC_DEADLINE_NS}")\""
+  [[ -z "${REC_DECIDED_NS}" ]] || c="\"$(iso_ms "${REC_DECIDED_NS}")\""
+  REC_JSON="$(jq -cn --arg r "$(iso_ms "${REC_RAISED_NS}")" --argjson o "${o}" --argjson s "${REC_SCORE}" --argjson th "${THETA_JSON}" \
+    --argjson d "${d}" --arg st "${REC_STATE}" --argjson c "${c}" --arg sw "${REC_SW}" \
+    '{raised_at: $r, offered_at: $o, score: $s, theta: $th, deadline: $d, state: $st, decided_at: $c, switchover: (if $sw == "" then null else $sw end)}')"
+  log "recommendation: ${REC_JSON}"
+  emit "$(jq -cn --argjson r "${REC_JSON}" '{type: "recommendation", recommendation: $r}')"
+}
+rec_watch() { # start one background read of the latest evaluation, until the first crossing
+  [[ "${ARM}" == recommend && -z "${REC_STATE}" && -n "${INJ_NS}" && -z "${EVAL_PID}" ]] || return 0
+  x cp-status-observing.json cp-ctl.sh status &
+  EVAL_PID=$!
+}
+rec_evaluation() { # a finished read: is it the crossing?
+  local e=() seq
+  mapfile -t e < <(jq -r '.body.last_evaluation // empty | .run_id, .seq, .wall_ns, .decision, .score' "${DIR}/cp-status-observing.json" 2>/dev/null)
+  [[ "${#e[@]}" -eq 5 && "${e[0]}" == "${RUN_ID}" && "${e[1]}" =~ ^[0-9]+$ && "${e[2]}" =~ ^[0-9]+$ ]] || { log "no evaluation of ${RUN_ID} in cp-status-observing.json"; return 0; }
+  EVAL_READ=true; seq="${e[1]}"
+  [[ -z "${EVAL_SEQ}" ]] || (( seq <= EVAL_SEQ + 1 )) || log "evaluations $(( EVAL_SEQ + 1 )) to $(( seq - 1 )) were not seen by the 1 s poll"
+  [[ "${seq}" == "${EVAL_SEQ}" ]] || log "evaluation ${seq}: ${e[3]} score ${e[4]}"
+  EVAL_SEQ="${seq}"
+  # would_act: log mode, not stale, score >= threshold (loop.py:163-168).
+  [[ "${e[3]}" == would_act ]] && (( e[2] >= INJ_NS )) || return 0
+  local now limit=$(( INJ_NS + REC_LIMIT_S * 1000000000 )) dl
+  now="$(now_ns)"; dl=$(( now + REC_WINDOW_S * 1000000000 ))
+  REC_RAISED_NS="${e[2]}"; REC_SCORE="${e[4]}"
+  if (( REC_RAISED_NS >= limit || now >= limit )); then
+    REC_STATE=too_late
+  else
+    REC_OFFERED_NS="${now}"; REC_DEADLINE_NS=$(( dl < limit ? dl : limit )); REC_STATE=pending
+  fi
+  emit_milestone recommended "$(iso_ms "${REC_RAISED_NS}")"
+  rec_emit
+}
+rec_decision() { # pending: the decision file, or the end of the window
+  local n d=""
+  n="$(now_ns)"          # before the read: the read at the limit is the last look
+  [[ ! -e "${DIR}/decision" ]] || d="$(head -c 16 "${DIR}/decision" 2>/dev/null)"
+  case "${d}" in
+    approve) REC_DECIDED_NS="$(now_ns)"; REC_STATE=approved; rec_emit; sw_start ;;
+    decline) REC_DECIDED_NS="$(now_ns)"; REC_STATE=declined; rec_emit ;;
+    *) (( n >= REC_DEADLINE_NS + 300000000 )) || return 0
+       [[ ! -e "${DIR}/decision" ]] || emit_error "the decision file holds neither approve nor decline: nothing done"
+       REC_STATE=expired; rec_emit ;;
+  esac
+}
+sw_failed() { REC_SW=failed; emit_error "$1"; rec_emit; }
+sw_start() {
+  # Not if the leader has already moved: a switchover could lead back to the target.
+  leader_watch
+  if [[ -n "${PROMO_SEEN}" ]]; then sw_failed "The leader had already changed; no switchover was sent."; return 0; fi
+  SW_PREV_PID="$!"; SW_TRIED=true; SW_START_NS="$(now_ns)"
+  xg switchover.txt switchover.sh &
+  SW_PID=$!
+}
+sw_act() { # act: the moment switchover.sh sends the request (its host_wall_ns_issue)
+  local t
+  [[ "${SW_ACT_SENT}" == false ]] || return 0
+  t="$(kv host_wall_ns_issue "${DIR}/switchover.txt")"
+  [[ "${t}" =~ ^[0-9]{19}$ ]] || return 0
+  SW_ACT_SENT=true; emit_milestone act "$(iso_ms "${t}")"
+}
+sw_step() { # a running approved switchover: its act, and its end
+  local rc why=""
+  if kill -0 "${SW_PID}" 2>/dev/null; then sw_act; return 0; fi
+  wait "${SW_PID}" 2>/dev/null; rc=$?; SW_PID=""
+  sw_act
+  mark_change db "approved switchover (exit ${rc})"
+  if [[ "${rc}" -eq 0 ]]; then
+    why="switchover.sh exit 0"
+  elif grep -qE '^patronictl returned at .*, exit 0, ' "${DIR}/switchover.txt" 2>/dev/null; then
+    # It also waits for the old leader to stream, which a freeze can prevent.
+    [[ -n "${PROMO_SEEN}" ]] || leader_watch
+    if [[ -n "${PROMO_SEEN}" ]] && (( PROMO_SEEN_NS < SW_START_NS + SWITCH_CAP_S * 1000000000 )); then
+      why="patronictl returned 0 and ${PROMO_SEEN} leads (switchover.sh exit ${rc})"
+    fi
+  fi
+  if [[ -z "${why}" ]]; then sw_failed "the approved switchover failed: switchover.sh exit ${rc} (see switchover.txt)"; return 0; fi
+  log "switchover ok: ${why}"
+  REC_SW=ok; rec_emit
+}
+rec_step() {
+  if [[ -n "${EVAL_PID}" ]] && ! kill -0 "${EVAL_PID}" 2>/dev/null; then
+    wait "${EVAL_PID}" 2>/dev/null; EVAL_PID=""
+    rec_evaluation
+  fi
+  [[ "${REC_STATE}" != pending ]] || rec_decision
+  [[ -z "${SW_PID}" ]] || sw_step
+}
+rec_until() { # ns: instead of sleep_until_ns; steps every 0.2 s while something is open
+  local n s
+  while :; do
+    rec_step
+    n="$(now_ns)"; (( n < $1 )) || return 0
+    s="$1"
+    if [[ -n "${EVAL_PID}${SW_PID}" || "${REC_STATE}" == pending ]] && (( n + 200000000 < s )); then s=$(( n + 200000000 )); fi
+    sleep_until_ns "${s}"
+  done
+}
+rec_settle() { # before the history is read, and first in the cleanup: nothing left open
+  [[ "${ARM}" == recommend ]] || return 0
+  if [[ -n "${EVAL_PID}" ]]; then wait "${EVAL_PID}" 2>/dev/null; EVAL_PID=""; fi
+  if [[ "${REC_STATE}" == pending ]]; then REC_STATE=expired; rec_emit; fi
+  [[ "${REC_STATE}" == approved && -z "${REC_SW}" ]] || return 0
+  # A signal between the start and SW_PID=$! leaves only $!.
+  if [[ "${SW_TRIED}" == true && -z "${SW_PID}" && "$!" != "${SW_PREV_PID}" ]]; then SW_PID="$!"; fi
+  if [[ -z "${SW_PID}" ]]; then sw_failed "the run stopped before the approved switchover was sent"; return 0; fi
+  log "waiting for the approved switchover (at most ${SWITCH_CAP_S} s from its start)"
+  local next=0
+  while [[ -n "${SW_PID}" ]]; do
+    if [[ -z "${PROMO_SEEN}" ]] && (( $(now_ns) >= next )); then leader_watch; next=$(( $(now_ns) + 1000000000 )); fi
+    sw_step
+    [[ -z "${SW_PID}" ]] || zzz 0.2
+  done
+}
 
 # ---------------------------------------------------------------- cleanup steps
 stop_load() {
@@ -430,6 +589,7 @@ cleanup_and_reset() {
   for p in ${APPLY_PID} ${RES_PID}; do wait "${p}" 2>/dev/null; done
   APPLY_PID=""; RES_PID=""
   emit_phase resetting "$1"
+  rec_settle
   stop_load   || CLEAN_FAILED=true
   nc_clean    || CLEAN_FAILED=true
   cp_back     || CLEAN_FAILED=true
@@ -604,7 +764,7 @@ APPLY_NS="$(now_ns)"
 x fault-apply.txt netchaos.sh apply "${LAT_MS}" "${DUR_S}" &
 APPLY_PID=$!
 mark_change db "fault apply"
-PROMO_SEEN=""; APPLY_RC=""
+APPLY_RC=""
 while :; do
   tick="$(now_ns)"
   if [[ -n "${APPLY_PID}" ]] && ! kill -0 "${APPLY_PID}" 2>/dev/null; then
@@ -635,16 +795,12 @@ while :; do
     fi
     (( tick < APPLY_NS + NETEM_WAIT_S * 1000000000 )) || fail_run "no netem-seen stamp ${NETEM_WAIT_S} s after the apply"
   fi
-  if cluster_read "${TARGET}" 3; then
-    l="$(leader_of)"
-    if [[ -z "${PROMO_SEEN}" && -n "${l}" && "${l}" != "${TARGET}" ]]; then
-      PROMO_SEEN="${l}"; emit_milestone promotion "$(iso_ms "$(now_ns)")"; log "/cluster: ${l} leads"
-    fi
-  fi
+  rec_watch
+  leader_watch
   if [[ -n "${INJ_NS}" && -z "${APPLY_PID}" ]] && (( $(now_ns) >= INJ_NS + WINDOW_NS )); then break; fi
   next=$(( tick + 1000000000 ))
   [[ -z "${INJ_NS}" ]] || (( next <= INJ_NS + WINDOW_NS )) || next=$(( INJ_NS + WINDOW_NS ))
-  sleep_until_ns "${next}"
+  if [[ "${ARM}" == recommend ]]; then rec_until "${next}"; else sleep_until_ns "${next}"; fi
 done
 
 # ---------------------------------------------------------------- 5. reporting
@@ -659,7 +815,13 @@ issuer_settle || CLEAN_FAILED=true
 # The act (deviation, conflict 4): cp-ctl.sh fetch, then the first act line
 # inside the load.
 ACT_NS=""
-if x cp-fetch.txt cp-ctl.sh fetch "${RUN_ID}" "${DIR}/control-plane.jsonl"; then
+if [[ "${ARM}" == recommend ]]; then
+  # Log mode writes no act line: the act is the approved switchover's own. The
+  # evaluations are fetched as evidence.
+  x cp-fetch.txt cp-ctl.sh fetch "${RUN_ID}" "${DIR}/control-plane.jsonl" || emit_error "cp-ctl.sh fetch ${RUN_ID} failed (see cp-fetch.txt)"
+  rec_settle
+  [[ -n "${REC_STATE}" || "${EVAL_READ}" == true ]] || emit_error "no evaluation could be read in the window: no recommendation was possible"
+elif x cp-fetch.txt cp-ctl.sh fetch "${RUN_ID}" "${DIR}/control-plane.jsonl"; then
   ACT_NS="$(act_wall_ns "${DIR}/control-plane.jsonl" "${LOAD_START_NS}" "${LOAD_STOP_NS}")"
   [[ -z "${ACT_NS}" ]] || emit_milestone act "$(iso_ms "${ACT_NS}")"
 else
@@ -748,6 +910,7 @@ REPORT="$(jq -cn --arg run "${RUN_ID}" --arg arm "${ARM}" --arg sc "${SCEN}" --a
     failed_transfers: $s[0].failed_transfers, first_failed_at: (if $ff == "null" then null else $ff end),
     first_ack_after_promotion_at: (if $fa == "null" then null else $fa end), mttr_estimate_s: $mttr,
     promoted_member: (if $pm == "" then null else $pm end), basis: "live_estimate"}')" || fail_run "the report could not be built"
+[[ "${ARM}" != recommend ]] || REPORT="$(jq -c --argjson r "${REC_JSON}" '. + {recommendation: $r}' <<< "${REPORT}")" || fail_run "the report could not be built"
 printf '%s\n' "${REPORT}" > "${DIR}/report.json"
 emit "$(jq -cn --argjson r "${REPORT}" '{type: "report", report: $r}')"
 

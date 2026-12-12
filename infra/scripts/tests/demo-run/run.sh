@@ -25,6 +25,12 @@
 #   F. Every stdout line of every run is valid JSON of a 5.3 type (fake/
 #      check_out.py); no forbidden script, aws or kind call in any run; the
 #      script names only the six leaf scripts.
+#   R. The recommend arm (package R1; D608 to D611): approve, decline and
+#      expiry on both scenarios; too late, by the crossing and by its
+#      detection; no crossing; the leader already moved; a switchover that is
+#      refused, fails, or hangs with and without a new leader; a decision file
+#      after the deadline, or with other content; an abort while pending and
+#      while the switchover runs; a stale decision file.
 #   G. The two extracted blocks: the non-stale evaluation count and the act
 #      line. With FYP_EVIDENCE=<docs/evidence/runs folder>, the act time on
 #      a87c and 90b8 against the near-placed act (skipped without it).
@@ -97,8 +103,40 @@ if [[ "\${a}" == 0.2 && -n "\${FAKE_INJECT_FILE:-}" ]]; then
 fi
 w="\${a%%.*}"; f=""; [[ "\${a}" == *.* ]] && f="\${a#*.}"; f="\${f}000000000"; f="\${f:0:9}"
 ns=\$(( 10#\${w:-0} * 1000000000 + 10#\${f} ))
+# FAKE_SYNC=1: the clock moves only once every background child of this run
+# has ended or waits for a later virtual time, before and after the step, so
+# the recommend runs are the same every time.
+sync() {
+  local sid pid stat args until_ns n busy
+  [[ "\${FAKE_SYNC:-}" == 1 ]] || return 0
+  sid="\$(ps -o sid= -p \$\$ | tr -d ' ')"
+  for n in {1..400}; do
+    busy=0
+    while read -r pid stat args; do
+      [[ "\${stat}" == Z* || "\${pid}" == "\$\$" || "\${pid}" == "\${sid}" || "\${args}" == timeout\ -k* ]] && continue
+      case "\${args}" in *fake.py*|*demo-run.sh*|*switchover.sh*|*cp-ctl.sh*|*freeze-kill.sh*|*netchaos.sh*) ;; *) continue ;; esac
+      until_ns="\$(cat "\${FAKE_STATE}/hold.\${pid}" 2>/dev/null || echo 0)"
+      (( until_ns > \$(cat "\${FAKE_STATE}/clock") )) || busy=1
+    done < <(ps -s "\${sid}" -o pid=,stat=,args=)
+    (( busy )) || return 0
+    "${REAL_SLEEP}" 0.01
+  done
+}
+sync
 exec 9>"\${FAKE_STATE}/clock.lock"; flock 9
 c="\$(cat "\${FAKE_STATE}/clock")"; echo \$(( c + ns )) > "\${FAKE_STATE}/clock.tmp"; mv "\${FAKE_STATE}/clock.tmp" "\${FAKE_STATE}/clock"
+exec 9>&-
+# The recommend arm's user: FAKE_DECISION written to FAKE_DECISION_FILE
+# FAKE_DECIDE_AFTER_S after the first step that finds a pending recommendation.
+if [[ -n "\${FAKE_DECISION:-}" && ! -e "\${FAKE_DECISION_FILE}" ]] && grep -q '"state":"pending"' "\${FAKE_STATE}/out"; then
+  [[ -e "\${FAKE_STATE}/pending-at" ]] || echo "\${c}" > "\${FAKE_STATE}/pending-at"
+  (( c + ns < \$(cat "\${FAKE_STATE}/pending-at") + FAKE_DECIDE_AFTER_S * 1000000000 )) || echo "\${FAKE_DECISION}" > "\${FAKE_DECISION_FILE}"
+fi
+sync
+# FAKE_HOLD_OUT: the first step that finds this text on stdout blocks for real.
+if [[ -n "\${FAKE_HOLD_OUT:-}" && ! -e "\${FAKE_STATE}/held" ]] && grep -qF -- "\${FAKE_HOLD_OUT}" "\${FAKE_STATE}/out"; then
+  : > "\${FAKE_STATE}/held"; exec "${REAL_SLEEP}" 300
+fi
 EOF
 chmod +x "${TMP}/bin/"*
 T0=1796268000000000000   # 2026-12-03T00:40:00Z
@@ -140,9 +178,9 @@ kill_at_hold() {
 ALL_OUT_OK=true
 check_stdout() {
   if python3 -I "${CHECK}" "${S}/out" > "${S}/check" 2>&1; then
-    EVENTS="$(sed -n 's/^EVENTS=//p' "${S}/check")"; REPORT="$(sed -n 's/^REPORT=//p' "${S}/check")"; ERRORS="$(sed -n 's/^ERRORS=//p' "${S}/check")"
+    EVENTS="$(sed -n 's/^EVENTS=//p' "${S}/check")"; REPORT="$(sed -n 's/^REPORT=//p' "${S}/check")"; ERRORS="$(sed -n 's/^ERRORS=//p' "${S}/check")"; REC="$(sed -n 's/^REC=//p' "${S}/check")"
   else
-    ALL_OUT_OK=false; EVENTS=""; REPORT=""; ERRORS=""; echo "    stdout of ${S##*/}: $(cat "${S}/check")"
+    ALL_OUT_OK=false; EVENTS=""; REPORT=""; ERRORS=""; REC=""; echo "    stdout of ${S##*/}: $(cat "${S}/check")"
   fi
 }
 at() { sed -n "s/^AT_$1=//p" "${S}/check"; }
@@ -394,10 +432,119 @@ if kill_at_hold; then
     || { bad "H F2: rc ${RC}"; show; }
 else bad "H F2: never reached the hold"; fi
 
+# ---------------------------------------------------------------- R. the recommend arm
+rec() { # NAME scenario env...: a run with --arm recommend
+  local name="$1" sc="$2"; shift 2
+  FRESH_STATE=1 start "${name}" FYP_TARGET=incluster KUBERNETES_SERVICE_HOST=10.96.0.1 FYP_CLUSTER=kind FAKE_SYNC=1 "$(inj "${name}")" FAKE_CROSS_S=14.588 \
+    FAKE_DECISION_FILE="${R}/docs/evidence/demo/${name}/decision" "$@" -- --arm recommend --scenario "${sc}" --dir "${R}/docs/evidence/demo/${name}"
+}
+recs() { grep -o 'rec:[a-z_:]*' <<< "${EVENTS}" | tr '\n' ' '; }
+since() { echo $(( $(ns_of "$1") - $(ns_of "$(at injection)") )); } # ms from the injection
+sw_calls() { grep -c 'switchover.sh *$' "${S}/calls.log"; }
+rj() { jq -r ".$1" <<< "${REC}"; }
+want() { # label rc recs-in-order outcome: the parts every case has
+  if [[ "${RC}" -eq "$2" && "$(recs)" == "$3 " && "$(jq -r '.outcome // "-"' <<< "${REPORT:-null}")" == "$4" ]]; then ok "R $1: exit $2, $3, outcome $4"
+  else bad "R $1: rc ${RC}, recs $(recs), report ${REPORT}"; show; fi
+}
+quiet_errors() { [[ -z "${ERRORS}" ]] && ok "R $1: no error line" || bad "R $1: errors ${ERRORS}"; }
+
+for c in slow-then-crash:stc:failover:patroni-1 slow-recovers:sr:false_failover:patroni-1; do
+  IFS=: read -r sc n out pm <<< "${c}"
+  rec "r-approve-${n}" "${sc}" FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=5; finish
+  want "${sc} approve" 0 "rec:pending rec:approved rec:approved:ok" "${out}"; quiet_errors "${sc} approve"
+  o="$(since "$(rj offered_at)")"; d="$(since "$(rj decided_at)")"; a="$(since "$(at act)")"; p="$(since "$(at promotion)")"
+  [[ "$(since "$(rj raised_at)")" -eq 14588 && "$(since "$(at recommended)")" -eq 14588 && "${o}" -ge 14588 && "${o}" -le 16000 \
+     && "${d}" -ge $(( o + 5000 )) && "${d}" -le $(( o + 5500 )) && "${a}" -ge "${d}" && "${a}" -le $(( d + 400 )) && "${p}" -eq $(( a + 2500 )) ]] \
+    && ok "R ${sc} approve: raised +14.588, offered +${o} ms, decided +${d}, act +${a} (the switchover's issue time), promotion act + 2.500 (history)" \
+    || bad "R ${sc} approve times: o ${o} d ${d} a ${a} p ${p} rec ${REC}"
+  [[ "$(sw_calls)" -eq 1 ]] && grep -q 'switchover ok: switchover.sh exit 0' "${S}/err" \
+    && why="$(order "${S}/calls.log" "cp-ctl.sh config log 0.25" "cp-ctl.sh arm r-" "netchaos.sh apply" "cp-ctl.sh status" "switchover.sh" "loadgen stop" \
+         "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "cp-ctl.sh fetch r-" "loadgen summary" "switchover.sh --candidate patroni-0")" \
+    && ok "R ${sc} approve: log 0.25; one switchover without a candidate; log 1.0 after; the reset switches back" || bad "R ${sc} approve calls: ${why}"
+  jq -e --arg pm "${pm}" '.arm == "recommend" and .theta == 0.25 and .promoted_member == $pm and .recommendation.switchover == "ok"' <<< "${REPORT}" >/dev/null \
+    && ok "R ${sc} approve report: arm recommend, theta 0.25, promoted ${pm}, recommendation.switchover ok" || bad "R ${sc} approve report ${REPORT}"
+
+  # Not approved on slow-then-crash: Patroni fails over by itself.
+  own=(); out=no_failover; [[ "${n}" == stc ]] && { own=(FAKE_PROMO_S=66.579); out=failover; }
+  rec "r-decline-${n}" "${sc}" FAKE_DECISION=decline FAKE_DECIDE_AFTER_S=3 "${own[@]}"; finish
+  want "${sc} decline" 0 "rec:pending rec:declined" "${out}"; quiet_errors "${sc} decline"
+  [[ "$(sw_calls)" -eq 0 && " ${EVENTS} " != *" milestone:act "* && "$(rj decided_at)" != null && "$(rj switchover)" == null ]] \
+    && ok "R ${sc} decline: no switchover, no act" || bad "R ${sc} decline: ${REC}"
+  # Expiry, with crossings before the injection as well: they raise nothing.
+  rec "r-expire-${n}" "${sc}" FAKE_PRE_CROSS=1 "${own[@]}"; finish
+  want "${sc} expiry" 0 "rec:pending rec:expired" "${out}"; quiet_errors "${sc} expiry"
+  [[ "$(sw_calls)" -eq 0 && "$(since "$(rj raised_at)")" -eq 14588 && "$(rj decided_at)" == null \
+     && $(( $(since "$(rj deadline)") - $(since "$(rj offered_at)") )) -eq 15000 ]] \
+    && ok "R ${sc} expiry: the crossings before the injection raise nothing; deadline offered + 15 s; nothing done" || bad "R ${sc} expiry: ${REC}"
+done
+
+rec r-cap slow-recovers FAKE_CROSS_S=28; finish
+want "window capped" 0 "rec:pending rec:expired" no_failover
+[[ "$(since "$(rj deadline)")" -eq 35000 ]] && ok "R window capped: crossing +28 s, deadline injection + 35.000 s" || bad "R cap ${REC}"
+rec r-too-late slow-then-crash FAKE_CROSS_S=36 FAKE_PROMO_S=66.579 FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=0; finish
+want "too late" 0 "rec:too_late" failover; quiet_errors "too late"
+[[ "$(sw_calls)" -eq 0 && "$(since "$(rj raised_at)")" -eq 36000 ]] && ok "R too late: raised +36.000, recommended sent, no window, no switchover" || bad "R too late ${REC}"
+rec r-late-seen slow-recovers FAKE_CROSS_S=34.999; finish
+want "crossing at +34.999 s seen after +35 s" 0 "rec:too_late" no_failover
+[[ "$(since "$(rj raised_at)")" -eq 34999 ]] && ok "R seen late: raised_at stays +34.999, offered_at and deadline null" || bad "R seen late ${REC}"
+rec r-none slow-recovers FAKE_CROSS_S=; finish
+[[ "${RC}" -eq 0 && -z "$(recs | tr -d ' ')" && -z "${ERRORS}" && " ${EVENTS} " != *" milestone:recommended "* ]] && jq -e 'has("recommendation") and .recommendation == null' <<< "${REPORT}" >/dev/null \
+  && ok "R no crossing: no recommendation line, report.recommendation null, exit 0" || { bad "R none"; show; }
+
+rec r-moved slow-recovers FAKE_PROMO_S=17 FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=6; finish
+want "leader already moved" 0 "rec:pending rec:approved rec:approved:failed" false_failover
+[[ "$(sw_calls)" -eq 0 && "${ERRORS}" == "The leader had already changed; no switchover was sent." && " ${EVENTS} " != *" milestone:act "* ]] \
+  && ok "R leader already moved: no switchover sent, the error line, no act" || bad "R moved: errors ${ERRORS}"
+rec r-refused slow-recovers FAKE_SWITCH=refuse FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=2; finish
+want "switchover refused" 0 "rec:pending rec:approved rec:approved:failed" no_failover
+[[ " ${EVENTS} " != *" milestone:act "* && "${ERRORS}" == *"switchover.sh exit 1"* ]] && ok "R refused before the request: no act, one error line, exit 0" || bad "R refused: ${ERRORS}"
+rec r-fail slow-then-crash FAKE_SWITCH=fail FAKE_PROMO_S=66.579 FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=2; finish
+want "switchover fails" 0 "rec:pending rec:approved rec:approved:failed" failover
+[[ " ${EVENTS} " == *" milestone:act "* && "${ERRORS}" == *"switchover.sh exit 1"* ]] && ok "R fails after the request: act sent, one error line, exit 0" || bad "R fail: ${ERRORS}"
+
+# A hang ends at timeout's cap, in real time: shortened to 6 s in the scratch copy.
+SCR="${R}/infra/scripts/experiment/demo-run.sh"
+sed -i 's/^SWITCH_CAP_S=60 /SWITCH_CAP_S=6 /' "${SCR}"; grep -q '^SWITCH_CAP_S=6 ' "${SCR}" || bad "R the cap was not shortened"
+rec r-hang-ok slow-then-crash FAKE_SWITCH=hang FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=2; finish
+want "switchover hangs after the leader moved" 0 "rec:pending rec:approved rec:approved:ok" failover; quiet_errors "hang after the move"
+grep -q 'switchover ok: patronictl returned 0 and patroni-1 leads (switchover.sh exit 124)' "${S}/err" \
+  && ok "R hang after the move: ok by the second rule, logged" || bad "R hang-ok: $(grep 'switchover ok' "${S}/err")"
+rec r-hang slow-recovers FAKE_SWITCH=hang-request FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=2; finish
+want "switchover hangs, no new leader" 0 "rec:pending rec:approved rec:approved:failed" no_failover
+[[ "${ERRORS}" == *"switchover.sh exit 124"* ]] && ! pgrep -f "${R}/infra/scripts/switchover.sh" >/dev/null \
+  && ok "R hang: ended at the cap (exit 124), no switchover process left" || bad "R hang: ${ERRORS}"
+cp "${SRC}" "${SCR}"
+
+rec r-late-file slow-recovers FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=16; finish
+want "decision after the deadline" 0 "rec:pending rec:expired" no_failover
+[[ -e "${D}/decision" && "$(sw_calls)" -eq 0 ]] && ok "R decision file 16 s after the offer: ignored, no switchover" || bad "R late file"
+rec r-junk slow-recovers FAKE_DECISION=maybe FAKE_DECIDE_AFTER_S=2; finish
+want "other content" 0 "rec:pending rec:expired" no_failover
+[[ "$(sw_calls)" -eq 0 && "${ERRORS}" == *"neither approve nor decline"* ]] && ok "R a decision file with other content: nothing done, one error line" || bad "R junk: ${ERRORS}"
+
+rec r-abort-pending slow-then-crash FAKE_HOLD_OUT='"state":"pending"' FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=99
+trap_case "recommend, pending" "loadgen stop" "netchaos.sh delete" "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result d"
+[[ "$(recs)" == "rec:pending rec:expired " && "$(sw_calls)" -eq 0 ]] && ev_order rec:pending phase:resetting rec:expired milestone:load_stopped >/dev/null \
+  && ok "R abort while pending: sent once as expired, before the trap's steps; no switchover" || { bad "R abort pending $(recs)"; show; }
+rec r-abort-switching slow-then-crash FAKE_HOLD_OUT='"kind":"act"' FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=2
+trap_case "recommend, switching over" "loadgen stop" "netchaos.sh delete" "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result d" "switchover.sh --candidate patroni-0"
+t_sw="$(awk '$2 == "switchover.sh" && NF == 2 {print $1}' "${S}/calls.log")"; t_stop="$(awk '/loadgen stop/ {print $1; exit}' "${S}/calls.log")"
+[[ "$(recs)" == "rec:pending rec:approved rec:approved:ok " ]] && ev_order milestone:act phase:resetting rec:approved:ok milestone:load_stopped >/dev/null \
+  && awk -v a="${t_sw}" -v b="${t_stop}" 'BEGIN {exit !(b - a >= 4.2 && b - a < 6)}' \
+  && ok "R abort while the switchover runs: the group's SIGTERM spares it; the trap waits for it (issued ${t_sw}, loadgen stop ${t_stop}), then its steps" \
+  || { bad "R abort switching $(recs) ${t_sw} ${t_stop}"; show; }
+rm -f "${R}/docs/evidence/demo/x/inject"; : > "${R}/docs/evidence/demo/x/decision"
+refuse "stale decision" "decision exists before the run"      FYP_TARGET=kind KUBECONFIG=x -- --arm recommend --scenario slow-recovers --dir "${R}/docs/evidence/demo/x"
+! grep -l '"recommendation"' "${TMP}"/s-{a1,a2,a3,b1,h1,h2,h3,h4}/out 2>/dev/null | grep -q . \
+  && ok "R the other arms send no recommendation line and no report.recommendation" || bad "R a recommendation on another arm"
+
 # F6: golden stdout for A5's seam test. The virtual clock makes every line
 # deterministic; FYP_GOLDEN_WRITE=1 rewrites the files.
 GOLD="${HERE}/golden"
-for g in a1:a1 a2:a2 a3:a3 b1:b-fault-timeout h4:incluster-kind c-after:sigterm-observing-after-freeze; do
+for g in a1:a1 a2:a2 a3:a3 b1:b-fault-timeout h4:incluster-kind c-after:sigterm-observing-after-freeze \
+  r-approve-stc:recommend-approve r-approve-sr:recommend-approve-slow-recovers r-decline-sr:recommend-decline r-expire-stc:recommend-expired \
+  r-too-late:recommend-too-late r-none:recommend-none r-fail:recommend-switchover-failed r-moved:recommend-leader-moved \
+  r-abort-pending:recommend-abort-pending r-abort-switching:recommend-abort-switching; do
   src="${TMP}/s-${g%%:*}/out"; dst="${GOLD}/${g##*:}.jsonl"
   if [[ "${FYP_GOLDEN_WRITE:-}" == 1 ]]; then mkdir -p "${GOLD}"; cp "${src}" "${dst}"; echo "WROTE ${dst#"${SCRIPTS}"/}"; continue; fi
   if cmp -s "${src}" "${dst}"; then ok "H F6 golden/${g##*:}.jsonl: stdout identical ($(wc -l < "${dst}") lines)"

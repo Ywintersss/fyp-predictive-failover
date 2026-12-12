@@ -27,6 +27,16 @@ lists once an apply was called; delete removes those in data.
 FAKE_SUMMARY=cancel: loadgen summary gives 0 failed transfers with a run-end
 cancellation as first_failed_at and no MTTR; =negative (with a promotion): 3
 failed, the first after the first ack, MTTR -3.29 (A2's report 3 item 3).
+
+The recommend arm (R1). FAKE_CROSS_S: the evaluations from that many seconds
+after netem-seen score 0.2929, would_act in log mode at 0.25 (the ones between
+netem-seen and it score 0.1); FAKE_PRE_CROSS=1: so do those before netem-seen.
+switchover.sh without --candidate (an approved switchover) takes the first
+streaming replica, and on the virtual clock: the request at once, the new
+leader after 2.5 s, complete after 4.3 s. It waits for that clock in real
+time, saying so in FAKE_STATE/hold.<pid> for the fake sleep's FAKE_SYNC.
+FAKE_SWITCH: refuse (no request, exit 1), fail (patronictl exit 1), hang
+(patronictl returned 0, never complete), hang-request (never returns).
 """
 
 import fcntl
@@ -136,6 +146,7 @@ def history_rows(d):
     if p is not None and p <= now():
         rows.append([p, leader_at(d, p)])
     out = []
+    rows = [r for r in rows if r[0] <= now()]
     for tl, (w, who) in enumerate(sorted(rows), 1):
         out.append({"TL": tl, "LSN": 1000 * tl, "Reason": "test",
                     "Timestamp": iso(w) + "+00:00", "New Leader": who})
@@ -274,7 +285,22 @@ def cp_status(d):
     ev = {"skip_stale": n} if env("FAKE_STALE") == "1" else {"none": n, "skip_stale": 2, "action_result": 1}
     params = scenario.values_params(env("FAKE_VALUES"))
     return {"http_status": 200, "body": {"params": params, "mode": cp["mode"], "threshold": cp["threshold"],
-                                         "armed": cp["run_id"] is not None, "run_id": cp["run_id"], "evaluations": ev}}
+                                         "armed": cp["run_id"] is not None, "run_id": cp["run_id"], "evaluations": ev,
+                                         "last_evaluation": last_evaluation(d, t)}}
+
+
+def last_evaluation(d, t):
+    """One every 5 s; once FAKE_CROSS_S is set, on a grid with one exactly at the crossing."""
+    cp, n = d["cp"], netem_ns(d)
+    if not cp["run_id"]:
+        return None
+    anchor = d["t0"] if n is None or not env("FAKE_CROSS_S") else n + int(float(env("FAKE_CROSS_S")) * NS)
+    w = anchor + (t - anchor) // (5 * NS) * 5 * NS
+    high = env("FAKE_PRE_CROSS") == "1" if n is None or w < n else bool(env("FAKE_CROSS_S")) and w >= anchor
+    score = 0.2929 if high else 0.1
+    dec = "would_act" if cp["mode"] == "log" and score >= cp["threshold"] else "none"
+    return {"run_id": cp["run_id"], "seq": max(1, (w - cp["arm_ns"]) // (5 * NS) + 2), "wall_ns": w, "decision": dec,
+            "score": score, "crossed": score >= cp["threshold"], "threshold": cp["threshold"], "mode": cp["mode"]}
 
 
 def cp_ctl(d, a):
@@ -425,11 +451,48 @@ def freeze_kill(d, a):
 
 def switchover(d, a):
     t = now()
+    if "--candidate" not in a:
+        return approved_switchover(d, t)
     cand = a[a.index("--candidate") + 1]
     d["leaders"].append([t, cand])
     d["history"].append([t, cand])
     print(f"switchover to {cand}: done")
     return 0
+
+
+def approved_switchover(d, t):
+    how, lead = env("FAKE_SWITCH"), leader_at(d, t)
+    if how == "refuse":
+        print("ERROR: no streaming replica: refusing to switch over", file=sys.stderr)
+        return 1
+    cand = next(m for m in MEMBERS if m != lead and not down(d, m, t))
+    print(f"leader {lead}, candidate {cand}")
+    print(f"host_wall_ns_issue={t}", flush=True)
+    if how == "hang-request":
+        return "wait", [(None, "", 0)]
+    if how == "fail":
+        return "wait", [(t + 2 * NS, f"patronictl returned at {iso(t + 2 * NS, 3)}Z, exit 1, +2.000 s after issue (monotonic)\n"
+                         "ERROR: patronictl switchover failed (exit 1)", 1)]
+    d["leaders"].append([t + 5 * NS // 2, cand])
+    d["history"].append([t + 5 * NS // 2, cand])
+    back = (t + 5 * NS // 2, f"patronictl returned at {iso(t + 5 * NS // 2, 3)}Z, exit 0, +2.500 s after issue (monotonic)", 0)
+    if how == "hang":
+        return "wait", [back, (None, "", 0)]
+    return "wait", [back, (t + 43 * NS // 10, f"switchover complete: {lead} -> {cand}", 0)]
+
+
+def wait_steps(steps):
+    """(virtual ns or None for never, text, rc) in order, outside the state lock."""
+    hold_file = f"{S}/hold.{os.getpid()}"
+    rc = 0
+    for until, text, rc in steps:
+        open(hold_file + ".tmp", "w").write(str(until or 9 * 10**18))
+        os.replace(hold_file + ".tmp", hold_file)
+        while until is None or now() < until:
+            time.sleep(0.005)
+        print(text, flush=True)
+    os.remove(hold_file)
+    return rc
 
 
 def main():
@@ -460,6 +523,8 @@ def main():
             rc = 0
         else:
             rc = 96
+    if isinstance(rc, tuple):
+        rc = wait_steps(rc[1])
     if rc == "block":
         block_now()
         rc = 1
