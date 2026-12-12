@@ -522,14 +522,14 @@ rec r-junk slow-recovers FAKE_DECISION=maybe FAKE_DECIDE_AFTER_S=2; finish
 want "other content" 0 "rec:pending rec:expired" no_failover
 [[ "$(sw_calls)" -eq 0 && "${ERRORS}" == *"neither approve nor decline"* ]] && ok "R a decision file with other content: nothing done, one error line" || bad "R junk: ${ERRORS}"
 
-rec r-abort-pending slow-then-crash FAKE_HOLD_OUT='"state":"pending"' FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=99
+rec r-abort-pending slow-then-crash FAKE_PROMO_S=66.579 FAKE_HOLD_OUT='"state":"pending"' FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=99
 trap_case "recommend, pending" "loadgen stop" "netchaos.sh delete" "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result d"
-[[ "$(recs)" == "rec:pending rec:expired " && "$(sw_calls)" -eq 0 ]] && ev_order rec:pending phase:resetting rec:expired milestone:load_stopped >/dev/null \
+[[ "$(recs)" == "rec:pending rec:expired " && "$(sw_calls)" -eq 0 && -z "${ERRORS}" ]] && ev_order rec:pending phase:resetting rec:expired milestone:load_stopped >/dev/null \
   && ok "R abort while pending: sent once as expired, before the trap's steps; no switchover" || { bad "R abort pending $(recs)"; show; }
 rec r-abort-switching slow-then-crash FAKE_HOLD_OUT='"kind":"act"' FAKE_DECISION=approve FAKE_DECIDE_AFTER_S=2
 trap_case "recommend, switching over" "loadgen stop" "netchaos.sh delete" "cp-ctl.sh disarm" "cp-ctl.sh config log 1.0" "freeze-kill.sh --result d" "switchover.sh --candidate patroni-0"
 t_sw="$(awk '$2 == "switchover.sh" && NF == 2 {print $1}' "${S}/calls.log")"; t_stop="$(awk '/loadgen stop/ {print $1; exit}' "${S}/calls.log")"
-[[ "$(recs)" == "rec:pending rec:approved rec:approved:ok " ]] && ev_order milestone:act phase:resetting rec:approved:ok milestone:load_stopped >/dev/null \
+[[ "$(recs)" == "rec:pending rec:approved rec:approved:ok " && -z "${ERRORS}" ]] && ev_order milestone:act phase:resetting rec:approved:ok milestone:load_stopped >/dev/null \
   && awk -v a="${t_sw}" -v b="${t_stop}" 'BEGIN {exit !(b - a >= 4.2 && b - a < 6)}' \
   && ok "R abort while the switchover runs: the group's SIGTERM spares it; the trap waits for it (issued ${t_sw}, loadgen stop ${t_stop}), then its steps" \
   || { bad "R abort switching $(recs) ${t_sw} ${t_stop}"; show; }
