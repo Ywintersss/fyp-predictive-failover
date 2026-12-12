@@ -1,7 +1,7 @@
 [project]
 name = "fyp-demo-control"
 # The image tag is <this version>-<sha7> (D184); bump it when the program changes.
-version = "0.1.0"
+version = "0.2.0"
 description = "Experiment Control API for the FYP live demo console (plan Section 5, D365)."
 requires-python = "==3.13.*"
 dependencies = [
@@ -28,7 +28,7 @@ build-backend = "hatchling.build"
 packages = ["demo_control"]
 
 [tool.uv.sources]
-wallet-contract = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git", subdirectory = "contract", rev = "contract-v0.4.0" }
+wallet-contract = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git", subdirectory = "contract", rev = "contract-v0.6.0" }
 
 [dependency-groups]
 # pytest at the contract's pin, as the Load Generator; ruff at the analysis package's pin;

@@ -1,0 +1,18 @@
+{"type":"phase","phase":"preparing","at":"2026-12-03T03:20:00.000Z","message":"gate, designated leader, quiet, reset, control plane log 0.25"}
+{"type":"phase","phase":"warming_up","at":"2026-12-03T03:20:00.000Z","message":"loadgen start --mode demo --seconds 420; arm; 6 non-stale evaluations"}
+{"type":"run_id","run_id":"r-20261203T032000Z-a4c0"}
+{"type":"milestone","kind":"load_started","at":"2026-12-03T03:20:00.000Z"}
+{"type":"phase","phase":"fault_armed","at":"2026-12-03T03:20:30.000Z","message":"6 non-stale evaluations since the arm; waiting for docs/evidence/demo/r-abort-switching/inject, up to 180 s"}
+{"type":"milestone","kind":"fault_ready","at":"2026-12-03T03:20:30.000Z"}
+{"type":"phase","phase":"observing","at":"2026-12-03T03:20:33.000Z","message":"issuer on patroni-0; Fe 5 ms for 180 s; window 83.041 s from netem-seen"}
+{"type":"milestone","kind":"fault_pressed","at":"2026-12-03T03:20:33.000Z"}
+{"type":"injection","at":"2026-12-03T03:20:39.000Z"}
+{"type":"milestone","kind":"recommended","at":"2026-12-03T03:20:53.588Z"}
+{"type":"recommendation","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"pending","decided_at":null,"switchover":null}}
+{"type":"recommendation","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"approved","decided_at":"2026-12-03T03:20:56.000Z","switchover":null}}
+{"type":"milestone","kind":"act","at":"2026-12-03T03:20:56.000Z"}
+{"type":"phase","phase":"resetting","at":"2026-12-03T03:20:56.200Z","message":"aborted: SIGTERM in phase observing"}
+{"type":"milestone","kind":"promotion","at":"2026-12-03T03:20:59.200Z"}
+{"type":"recommendation","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"approved","decided_at":"2026-12-03T03:20:56.000Z","switchover":"ok"}}
+{"type":"milestone","kind":"load_stopped","at":"2026-12-03T03:21:00.400Z"}
+{"type":"milestone","kind":"primary_frozen","at":"2026-12-03T03:21:24.000Z"}

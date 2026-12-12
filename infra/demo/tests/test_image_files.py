@@ -83,7 +83,7 @@ def test_workflow_push_paths_and_inputs_match_the_list() -> None:
 def test_workflow_self_check_conditions() -> None:
     text = WORKFLOW.read_text()
     for cond in (
-        '.wallet_contract == "0.4.0"',
+        '.wallet_contract == "0.6.0"',
         '.kubectl == "v1.36.4"',
         ".uid == 10001",
         ".files_missing == []",

@@ -1,0 +1,23 @@
+{"type":"phase","phase":"preparing","at":"2026-12-03T03:20:00.000Z","message":"gate, designated leader, quiet, reset, control plane log 0.25"}
+{"type":"phase","phase":"warming_up","at":"2026-12-03T03:20:00.000Z","message":"loadgen start --mode demo --seconds 420; arm; 6 non-stale evaluations"}
+{"type":"run_id","run_id":"r-20261203T032000Z-a4c0"}
+{"type":"milestone","kind":"load_started","at":"2026-12-03T03:20:00.000Z"}
+{"type":"phase","phase":"fault_armed","at":"2026-12-03T03:20:30.000Z","message":"6 non-stale evaluations since the arm; waiting for docs/evidence/demo/r-approve-sr/inject, up to 180 s"}
+{"type":"milestone","kind":"fault_ready","at":"2026-12-03T03:20:30.000Z"}
+{"type":"phase","phase":"observing","at":"2026-12-03T03:20:33.000Z","message":"issuer on patroni-0; Fe 5 ms for 120 s; window 83.041 s from netem-seen"}
+{"type":"milestone","kind":"fault_pressed","at":"2026-12-03T03:20:33.000Z"}
+{"type":"injection","at":"2026-12-03T03:20:39.000Z"}
+{"type":"milestone","kind":"recommended","at":"2026-12-03T03:20:53.588Z"}
+{"type":"recommendation","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"pending","decided_at":null,"switchover":null}}
+{"type":"recommendation","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"approved","decided_at":"2026-12-03T03:20:59.000Z","switchover":null}}
+{"type":"milestone","kind":"act","at":"2026-12-03T03:20:59.000Z"}
+{"type":"milestone","kind":"promotion","at":"2026-12-03T03:21:02.000Z"}
+{"type":"recommendation","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"approved","decided_at":"2026-12-03T03:20:59.000Z","switchover":"ok"}}
+{"type":"phase","phase":"reporting","at":"2026-12-03T03:22:02.041Z","message":"window closed; stopping the load; reading the evidence"}
+{"type":"milestone","kind":"window_closed","at":"2026-12-03T03:22:02.041Z"}
+{"type":"milestone","kind":"load_stopped","at":"2026-12-03T03:22:02.041Z"}
+{"type":"milestone","kind":"promotion","at":"2026-12-03T03:21:01.500Z"}
+{"type":"milestone","kind":"first_failed_write","at":"2026-12-03T03:20:41.145Z"}
+{"type":"milestone","kind":"first_ack_after_promotion","at":"2026-12-03T03:21:03.210Z"}
+{"type":"report","report":{"run_id":"r-20261203T032000Z-a4c0","arm":"recommend","scenario":"slow-recovers","theta":0.25,"outcome":"false_failover","injected_at":"2026-12-03T03:20:39.000Z","window_s":83.041,"failed_transfers":124,"first_failed_at":"2026-12-03T03:20:41.145Z","first_ack_after_promotion_at":"2026-12-03T03:21:03.210Z","mttr_estimate_s":3.085,"promoted_member":"patroni-1","basis":"live_estimate","recommendation":{"raised_at":"2026-12-03T03:20:53.588Z","offered_at":"2026-12-03T03:20:54.000Z","score":0.2929,"theta":0.25,"deadline":"2026-12-03T03:21:09.000Z","state":"approved","decided_at":"2026-12-03T03:20:59.000Z","switchover":"ok"}}}
+{"type":"phase","phase":"resetting","at":"2026-12-03T03:22:08.041Z","message":"killed member back, switchback to patroni-0, 60 s of quiet"}

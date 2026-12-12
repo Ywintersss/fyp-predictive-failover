@@ -1124,3 +1124,11 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - OQ91: Vercel rewrites median about 100 ms, JSON, x-vercel-cache MISS on every answer, no challenge page.
 - On kind the node's wall clock gains 6 to 8 % on CLOCK_MONOTONIC, so live bars sit 2 to 8 s left of their markers; not seen on EKS.
 - 13 run folders in the i1 worktree's docs/evidence/demo/ (git-ignored). Stop report `docs/checkpoints/demo-i1.md`; kind lock released.
+
+## 2026-12-12 · DEMO-R1 · build
+
+- `demo-run.sh --arm recommend` (D608 to D611): control plane `log` 0.25; the first would_act evaluation at or after the injection raises one recommendation, offered until min(offered + 15 s, injection + 35 s); approve runs `switchover.sh` in the background under `timeout 60`; decline, expiry and too_late do nothing. A failed switchover does not change the exit code.
+- demo-control 0.2.0, contract v0.6.0: `POST /api/demo/runs/current/decision` writes `<run_dir>/decision` once; X1 carries `recommendation`; a recommendation still pending when the script exits becomes expired. The image workflow's self-check requires wallet_contract 0.6.0.
+- `switchover` is ok on exit 0, or when patronictl returned 0 and another member leads: `switchover.sh` also waits for the old leader to stream and can hang on a frozen member.
+- Tests, offline only: demo-run 83 to 146 (148 with FYP_EVIDENCE), golden files 6 to 16, demo-control 166 to 215. The switchover under the 5 ms fault is not measured (R3 on kind, E1 on EKS).
+- Stop report `docs/checkpoints/demo-r1.md`. The image pin follows on `demo/r1-pin`.

@@ -8,6 +8,7 @@ KEYED = [
     ("GET", "/api/demo/auth", None),
     ("POST", "/api/demo/runs", {"arm": "reactive", "scenario": "slow-recovers"}),
     ("POST", "/api/demo/runs/current/fault", None),
+    ("POST", "/api/demo/runs/current/decision", {"decision": "approve"}),
     ("POST", "/api/demo/runs/current/abort", None),
 ]
 
@@ -99,7 +100,7 @@ def test_missing_key_is_422_on_every_keyed_route_and_not_counted(tmp_path, run_a
                 for method, path, body in KEYED:
                     err = assert_envelope(await call(h, method, path, body, None), 422, "VALIDATION_ERROR")
                     assert "X-Demo-Key" in err["message"]
-            # 12 missing keys later: no lockout.
+            # 15 missing keys later: no lockout.
             assert (await h.get("/api/demo/auth", key=KEY)).status_code == 204
         finally:
             await h.close()

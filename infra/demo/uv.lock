@@ -69,7 +69,7 @@ wheels = [
 
 [[package]]
 name = "fyp-demo-control"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx2" },
@@ -90,7 +90,7 @@ requires-dist = [
     { name = "httpx2", specifier = "==2.13.1" },
     { name = "starlette", specifier = "==1.7.0" },
     { name = "uvicorn", specifier = "==0.54.0" },
-    { name = "wallet-contract", git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git?subdirectory=contract&rev=contract-v0.4.0" },
+    { name = "wallet-contract", git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git?subdirectory=contract&rev=contract-v0.6.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -349,8 +349,8 @@ wheels = [
 
 [[package]]
 name = "wallet-contract"
-version = "0.4.0"
-source = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git?subdirectory=contract&rev=contract-v0.4.0#9ab12cbf79a8cbb603b04a6cea38efd610fcb659" }
+version = "0.6.0"
+source = { git = "ssh://git@github.com/Ywintersss/fyp-predictive-failover-wallet-app.git?subdirectory=contract&rev=contract-v0.6.0#fc762574f23d52f76fdc0da705751697b0d44287" }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },
