@@ -9,9 +9,9 @@
 
 demoControl:
   image:
-    # public.ecr.aws/i6w7o2q3/fyp/demo-control:0.1.0-cdd5304, index lists linux/amd64 + linux/arm64.
-    # Checked with `docker buildx imagetools inspect` on 8 Dec 2026.
-    digest: sha256:9b358db4ba04861767b820dcb07477f37e111585cb70ff5d7f47b0e1de83994b
+    # public.ecr.aws/i6w7o2q3/fyp/demo-control:0.2.0-af63c75, index lists linux/amd64 + linux/arm64.
+    # Checked with `docker buildx imagetools inspect` on 12 Dec 2026.
+    digest: sha256:071ebfcf7ff141c3817d70ca10e3ce2f58d4139ac60084f792af328c19e33898
 
 # FYP_CLUSTER for demo-run.sh: the kind cluster's values (D383).
 cluster: kind
