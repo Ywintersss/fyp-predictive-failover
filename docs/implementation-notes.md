@@ -1132,3 +1132,12 @@ Correction 25 (28 Nov, `netchaos.sh` and `--cp-arm`):
 - `switchover` is ok on exit 0, or when patronictl returned 0 and another member leads: `switchover.sh` also waits for the old leader to stream and can hang on a frozen member.
 - Tests, offline only: demo-run 83 to 146 (148 with FYP_EVIDENCE), golden files 6 to 16, demo-control 166 to 215. The switchover under the 5 ms fault is not measured (R3 on kind, E1 on EKS).
 - Stop report `docs/checkpoints/demo-r1.md`. The image pin follows on `demo/r1-pin`.
+
+## 2026-12-13 · DEMO-R3 · kind check
+
+- demo-control 0.2.0-af63c75 on kind (release revision 2, running digest = pin; rollback target revision 1); self-check ok with contract 0.6.0; `rbac-check-demo.sh kind` PASS (76 rows).
+- Five runs through Vercel and the tunnel: slow-recovers reactive no_failover; slow-then-crash recommend approved, failover (111 failed, MTTR 3.091 s); slow-recovers recommend declined, no_failover (0 failed); slow-then-crash recommend expired, failover (804, 19.328 s); slow-then-crash proactive failover (84, 2.141 s). All reports valid, no ignored stdout line. VERDICT: GO for E1.
+- Recommendation: raised at injection + 17.5 to 20.0 s, offered 0.25 to 0.78 s later, window 14.7 to 15.0 s. Approved switchover under the 5 ms fault: act 0.2 s after the decision, promotion 2.5 s after act, `switchover.sh` complete after 5.26 s.
+- One proactive run ended in `error` with a valid report: the target's container was in the kubelet's restart back-off (killed 9 min 9 s after its last restart), so `netchaos.sh delete` could not read the qdisc. The fault was gone. Not from 0.2.0. Rule: more than 10 min between slow-then-crash runs; the repeat after 12 min 38 s was clean.
+- The page pauses its polls while the tab is hidden and holds the live seconds in memory only: keep `/demo` in front from Start to idle and do not reload before the chart is captured.
+- Stop report `docs/checkpoints/demo-r3.md`; run folders in the r3 worktree's docs/evidence/demo/ (git-ignored); tunnel down; kind lock released.
